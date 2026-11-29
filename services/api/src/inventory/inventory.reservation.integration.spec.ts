@@ -4885,48 +4885,46 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
     expect(quarantineEvent.rows[0]?.count).toBe('1');
   }, 30000);
 
-  it('uses traceability_settings FEFO fallback when no material, sector, or factory override exists', async () => {
+  it('uses traceability_settings FEFO fallback with posted-GRN expiry and FIFO tie-breaks under competing demand', async () => {
     const token = randomUUID().slice(0, 8).toUpperCase();
     const factoryResult = await adminPool.query<{ id: string }>(
-      `INSERT INTO factories (tenant_id, code, name, status)
-       VALUES ($1,$2,$3,'ACTIVE') RETURNING id::text AS id`,
-      [tenantId, 'WP02-SETTINGS-FEFO-' + token, 'WP02 traceability-settings FEFO fallback site'],
+      "INSERT INTO factories (tenant_id, code, name, status) " +
+      "VALUES ($1,$2,$3,'ACTIVE') RETURNING id::text AS id",
+      [tenantId, 'WP02-SETTINGS-FEFO-GRN-' + token, 'WP02 traceability-settings FEFO posted-GRN site'],
     );
     const scopedFactoryId = factoryResult.rows[0]?.id;
-    if (!scopedFactoryId) throw new Error('Traceability-settings FEFO fallback factory was not created');
+    if (!scopedFactoryId) throw new Error('Traceability-settings FEFO posted-GRN factory was not created');
     factoryIds.push(scopedFactoryId);
 
     const defaultLocationResult = await adminPool.query<{ id: string }>(
-      `SELECT id::text AS id FROM inventory_locations
-       WHERE tenant_id=$1 AND factory_id=$2 AND is_default=TRUE AND status='ACTIVE'`,
+      "SELECT id::text AS id FROM inventory_locations " +
+      "WHERE tenant_id=$1 AND factory_id=$2 AND is_default=TRUE AND status='ACTIVE'",
       [tenantId, scopedFactoryId],
     );
     const defaultLocationId = defaultLocationResult.rows[0]?.id;
-    if (!defaultLocationId) throw new Error('Traceability-settings FEFO fallback default location was not seeded');
+    if (!defaultLocationId) throw new Error('Traceability-settings FEFO posted-GRN default location was not seeded');
     locationIds.push(defaultLocationId);
 
     const itemResult = await adminPool.query<{ id: string }>(
-      `INSERT INTO inventory_items (
-         tenant_id, factory_id, sku, name, unit, created_by_user_id
-       ) VALUES ($1,$2,$3,$4,'PCS',$5)
-       RETURNING id::text AS id`,
-      [tenantId, scopedFactoryId, 'WP02-SETTINGS-FEFO-ITEM-' + token,
-        'WP02 traceability-settings FEFO fallback material', TEST_USER_ID],
+      "INSERT INTO inventory_items (tenant_id, factory_id, sku, name, unit, created_by_user_id) " +
+      "VALUES ($1,$2,$3,$4,'PCS',$5) RETURNING id::text AS id",
+      [tenantId, scopedFactoryId, 'WP02-SETTINGS-FEFO-GRN-ITEM-' + token,
+        'WP02 traceability-settings FEFO posted-GRN material', TEST_USER_ID],
     );
     const itemId = itemResult.rows[0]?.id;
-    if (!itemId) throw new Error('Traceability-settings FEFO fallback item was not created');
+    if (!itemId) throw new Error('Traceability-settings FEFO posted-GRN item was not created');
     itemIds.push(itemId);
     await adminPool.query(
-      `INSERT INTO inventory_stock_balances (
-         tenant_id, factory_id, item_id, quantity_on_hand, quantity_reserved
-       ) VALUES ($1,$2,$3,6.0000,0)`,
+      "INSERT INTO inventory_stock_balances " +
+      "(tenant_id, factory_id, item_id, quantity_on_hand, quantity_reserved) " +
+      "VALUES ($1,$2,$3,0.0000,0)",
       [tenantId, scopedFactoryId, itemId],
     );
 
     const settingsBefore = await traceabilityService.getSettings(TEST_USER_ID, tenantId, scopedFactoryId);
     const settingsVersion = Number(settingsBefore.version);
     if (!Number.isInteger(settingsVersion) || settingsVersion < 1) {
-      throw new Error('Traceability-settings version is invalid for FEFO fallback fixture');
+      throw new Error('Traceability-settings version is invalid for FEFO posted-GRN fallback fixture');
     }
     const settingsAfter = await traceabilityService.updateSettings(
       TEST_USER_ID, tenantId, scopedFactoryId,
@@ -4938,44 +4936,136 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
     expect(settingsAfter.updated_by_user_id).toBe(TEST_USER_ID);
 
     const overrides = await adminPool.query<{ count: string }>(
-      `SELECT count(*)::text AS count
-       FROM inventory_material_allocation_policies
-       WHERE tenant_id=$1 AND factory_id=$2`,
+      "SELECT count(*)::text AS count FROM inventory_material_allocation_policies " +
+      "WHERE tenant_id=$1 AND factory_id=$2",
       [tenantId, scopedFactoryId],
     );
     expect(overrides.rows[0]?.count).toBe('0');
 
-    const warehouse = await locationService.createLocation(
+    const effectivePolicy = await adminPool.query<{ allocation_policy: string }>(
+      "SELECT COALESCE(" +
+      " (SELECT p.allocation_policy FROM inventory_material_allocation_policies p " +
+      "  WHERE p.tenant_id=i.tenant_id AND p.factory_id=i.factory_id " +
+      "    AND p.policy_scope='MATERIAL' AND p.inventory_item_id=i.id)," +
+      " (SELECT p.allocation_policy FROM inventory_material_allocation_policies p " +
+      "  WHERE p.tenant_id=i.tenant_id AND p.factory_id=i.factory_id " +
+      "    AND p.policy_scope='SECTOR' AND lower(p.sector_code)=lower(i.sector_code))," +
+      " (SELECT p.allocation_policy FROM inventory_material_allocation_policies p " +
+      "  WHERE p.tenant_id=i.tenant_id AND p.factory_id=i.factory_id " +
+      "    AND p.policy_scope='FACTORY')," +
+      " (SELECT ts.allocation_policy FROM traceability_settings ts " +
+      "  WHERE ts.tenant_id=i.tenant_id AND ts.factory_id=i.factory_id)," +
+      " 'FIFO') AS allocation_policy " +
+      "FROM inventory_items i WHERE i.tenant_id=$1 AND i.factory_id=$2 AND i.id=$3",
+      [tenantId, scopedFactoryId, itemId],
+    );
+    expect(effectivePolicy.rows[0]?.allocation_policy).toBe('FEFO');
+
+    const approverId = randomUUID();
+    await adminPool.query('INSERT INTO users (id, display_name) VALUES ($1,$2)', [
+      approverId, 'WP02 traceability-settings FEFO GRN approver ' + token,
+    ]);
+    approverIds.push(approverId);
+
+    const supplier = await procurementService.createSupplier(
+      TEST_USER_ID, tenantId,
+      { code: 'WP02-SETTINGS-FEFO-GRN-SUP-' + token,
+        name: 'WP02 FEFO fallback supplier ' + token,
+        country_code: 'BD', currency: 'BDT' } as never,
+      null, null,
+    );
+    supplierIds.push(supplier.id);
+
+    const po = await procurementService.createPurchaseOrder(
       TEST_USER_ID, tenantId, scopedFactoryId,
-      { location_code: 'WP02-SETTINGS-FEFO-WH-' + token,
-        name: 'Traceability-settings FEFO warehouse', location_type: 'WAREHOUSE' } as never,
+      {
+        supplier_id: supplier.id,
+        po_number: 'WP02-SETTINGS-FEFO-GRN-PO-' + token,
+        currency: 'BDT',
+        lines: [{
+          line_number: 1,
+          inventory_item_id: itemId,
+          description: 'Traceability-settings FEFO posted-GRN chronology material',
+          quantity: 9,
+          unit: 'PCS',
+          unit_price: 1,
+        }],
+      } as never,
+      'wp02-settings-fefo-grn-po-' + token,
       null, randomUUID(),
     );
-    const bin = await locationService.createLocation(
-      TEST_USER_ID, tenantId, scopedFactoryId,
-      { location_code: 'WP02-SETTINGS-FEFO-BIN-' + token,
-        name: 'Traceability-settings FEFO picking BIN', location_type: 'BIN',
-        parent_location_id: warehouse.id } as never,
-      null, randomUUID(),
+    purchaseOrderIds.push(po.id);
+    await procurementService.transitionPurchaseOrder(
+      TEST_USER_ID, tenantId, scopedFactoryId, po.id,
+      'SUBMITTED', 1, 'Submit traceability-settings FEFO posted-GRN PO', null, randomUUID(),
     );
-    locationIds.push(warehouse.id, bin.id);
+    const approved = await procurementService.transitionPurchaseOrder(
+      approverId, tenantId, scopedFactoryId, po.id,
+      'APPROVED', 2, 'Approve traceability-settings FEFO posted-GRN PO', null, randomUUID(),
+    );
+    expect(approved.status).toBe('APPROVED');
+
+    const poLineResult = await adminPool.query<{ id: string }>(
+      "SELECT id::text AS id FROM purchase_order_lines " +
+      "WHERE tenant_id=$1 AND factory_id=$2 AND purchase_order_id=$3 AND line_number=1",
+      [tenantId, scopedFactoryId, po.id],
+    );
+    const poLineId = poLineResult.rows[0]?.id;
+    if (!poLineId) throw new Error('Traceability-settings FEFO posted-GRN PO line was not created');
+
+    const clock = await adminPool.query<{ now: string }>('SELECT clock_timestamp()::text AS now');
+    const now = clock.rows[0]?.now;
+    if (!now) throw new Error('PostgreSQL clock_timestamp is unavailable for FEFO posted-GRN fixture');
+    const firstPostedReceivedAt = new Date(new Date(now).getTime() - 60 * 60 * 1000).toISOString();
+    const secondPostedReceivedAt = new Date(new Date(now).getTime() - 2 * 60 * 60 * 1000).toISOString();
+    const thirdPostedReceivedAt = new Date(new Date(now).getTime() - 3 * 60 * 60 * 1000).toISOString();
+
+    const postGrn = async (label: string, receivedAt: string): Promise<{
+      receiptId: string; receiptLineId: string;
+    }> => {
+      const receipt = await goodsReceiptService.postGoodsReceipt(
+        TEST_USER_ID, tenantId, scopedFactoryId, po.id,
+        {
+          received_at: receivedAt,
+          supplier_delivery_reference: 'WP02-SETTINGS-FEFO-DELIVERY-' + label + '-' + token,
+          notes: 'Supplier-backed traceability-settings FEFO chronology acceptance fixture',
+          lines: [{ purchase_order_line_id: poLineId, received_quantity: 3, rejected_quantity: 0 }],
+        } as never,
+        'wp02-settings-fefo-grn-' + label.toLowerCase() + '-' + token,
+        null, randomUUID(),
+      );
+      goodsReceiptIds.push(receipt.id);
+      expect(receipt.status).toBe('POSTED');
+      expect(receipt.lines[0]?.accepted_quantity).toBe('3.0000');
+      const receiptLineId = receipt.lines[0]?.id;
+      if (!receiptLineId) throw new Error('Traceability-settings FEFO posted-GRN line was not created');
+      return { receiptId: receipt.id, receiptLineId };
+    };
+
+    // A posts first but carries a later received_at. B posts second but carries
+    // an earlier received_at. C posts last and is the earliest-expiry candidate.
+    const olderPostedReceipt = await postGrn('OLDER-POSTED-EQUAL-EXPIRY', firstPostedReceivedAt);
+    await adminPool.query('SELECT pg_sleep(0.05)');
+    const newerPostedReceipt = await postGrn('NEWER-POSTED-EQUAL-EXPIRY', secondPostedReceivedAt);
+    await adminPool.query('SELECT pg_sleep(0.05)');
+    const earliestExpiryReceipt = await postGrn('EARLIEST-EXPIRY-POSTED-LAST', thirdPostedReceivedAt);
 
     const dateResult = await adminPool.query<{ current_date: string }>(
       "SELECT to_char(CURRENT_DATE, 'YYYY-MM-DD') AS current_date",
     );
     const currentDate = dateResult.rows[0]?.current_date;
     if (!currentDate || currentDate.length !== 10 || currentDate[4] !== '-' || currentDate[7] !== '-') {
-      throw new Error('PostgreSQL CURRENT_DATE is unavailable for traceability-settings FEFO fixtures');
+      throw new Error('PostgreSQL CURRENT_DATE is unavailable for FEFO posted-GRN fixture');
     }
     const earlierExpiryDate = new Date(currentDate + 'T00:00:00.000Z');
     earlierExpiryDate.setUTCDate(earlierExpiryDate.getUTCDate() + 30);
-    const laterExpiryDate = new Date(currentDate + 'T00:00:00.000Z');
-    laterExpiryDate.setUTCDate(laterExpiryDate.getUTCDate() + 90);
+    const sharedExpiryDate = new Date(currentDate + 'T00:00:00.000Z');
+    sharedExpiryDate.setUTCDate(sharedExpiryDate.getUTCDate() + 60);
     const earlierExpiry = earlierExpiryDate.toISOString().slice(0, 10);
-    const laterExpiry = laterExpiryDate.toISOString().slice(0, 10);
+    const sharedExpiry = sharedExpiryDate.toISOString().slice(0, 10);
 
-    const createLot = async (label: string, expiresAt: string): Promise<string> => {
-      const unitCode = 'LOT-WP02-SETTINGS-FEFO-' + label + '-' + token;
+    const createLot = async (label: string, receiptLineId: string, expiresAt: string): Promise<string> => {
+      const unitCode = 'LOT-WP02-SETTINGS-FEFO-GRN-' + label + '-' + token;
       const unit = await traceabilityService.createUnit(
         TEST_USER_ID, tenantId, scopedFactoryId,
         {
@@ -4984,68 +5074,121 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
           unit_code: unitCode,
           barcode_value: 'BAR-' + unitCode,
           inventory_item_id: itemId,
+          goods_receipt_line_id: receiptLineId,
           quantity: 3,
           unit: 'PCS',
           expires_at: expiresAt,
           attributes: {},
         } as never,
-        'wp02-settings-fefo-' + label.toLowerCase() + '-' + token,
-        randomUUID(),
-        randomUUID(),
+        'wp02-settings-fefo-grn-lot-' + label.toLowerCase() + '-' + token,
+        randomUUID(), randomUUID(),
       );
-      if (!unit.id) throw new Error('Traceability-settings FEFO LOT fixture was not created');
+      if (!unit.id) throw new Error('Traceability-settings FEFO posted-GRN LOT was not created');
       return unit.id;
     };
 
-    // The oldest receipt deliberately expires later. With no material, sector or
-    // factory override, the allocator must use traceability_settings=FEFO and
-    // choose expiry before the FIFO receipt-time tie-break.
-    const olderReceivedLaterExpiryLotId = await createLot('OLDER-RECEIVED-LATER-EXPIRY', laterExpiry);
+    // Create B's identity before A's even though A's GRN was posted first.
+    // For equal-expiry LOTs, posted_at must beat both received_at and created_at.
+    const newerPostedEqualExpiryLotId = await createLot(
+      'NEWER-POSTED-EQUAL-EXPIRY', newerPostedReceipt.receiptLineId, sharedExpiry,
+    );
     await adminPool.query('SELECT pg_sleep(0.05)');
-    const newerReceivedEarlierExpiryLotId = await createLot('NEWER-RECEIVED-EARLIER-EXPIRY', earlierExpiry);
+    const olderPostedEqualExpiryLotId = await createLot(
+      'OLDER-POSTED-EQUAL-EXPIRY', olderPostedReceipt.receiptLineId, sharedExpiry,
+    );
+    await adminPool.query('SELECT pg_sleep(0.05)');
+    const earliestExpiryLotId = await createLot(
+      'EARLIEST-EXPIRY-POSTED-LAST', earliestExpiryReceipt.receiptLineId, earlierExpiry,
+    );
 
-    const chronology = await adminPool.query<{
-      id: string; expires_at: string; effective_received_at: string;
+    const provenance = await adminPool.query<{
+      lot_id: string; unit_code: string; receipt_id: string; receipt_status: string;
+      supplier_id: string; posted_at: string; received_at: string; identity_created_at: string;
+      expires_at: string; accepted_quantity: string; effective_received_at: string;
     }>(
-      `SELECT tu.id::text AS id, tu.expires_at::text AS expires_at,
-              COALESCE(gr.posted_at, gr.received_at, tu.allocation_received_at_override, tu.created_at)::text AS effective_received_at
-       FROM traceability_units tu
-       LEFT JOIN goods_receipts gr
-         ON gr.id=tu.goods_receipt_id AND gr.tenant_id=tu.tenant_id AND gr.factory_id=tu.factory_id
-       WHERE tu.tenant_id=$1 AND tu.factory_id=$2
-         AND tu.id=ANY($3::uuid[])`,
-      [tenantId, scopedFactoryId, [olderReceivedLaterExpiryLotId, newerReceivedEarlierExpiryLotId]],
+      "SELECT tu.id::text AS lot_id, tu.unit_code, gr.id::text AS receipt_id, gr.status AS receipt_status, " +
+      "po.supplier_id::text AS supplier_id, gr.posted_at::text AS posted_at, " +
+      "gr.received_at::text AS received_at, tu.created_at::text AS identity_created_at, " +
+      "tu.expires_at::text AS expires_at, gl.accepted_quantity::text AS accepted_quantity, " +
+      "COALESCE(gr.posted_at, gr.received_at, tu.allocation_received_at_override, tu.created_at)::text AS effective_received_at " +
+      "FROM traceability_units tu " +
+      "JOIN goods_receipt_lines gl ON gl.id=tu.goods_receipt_line_id " +
+      " AND gl.tenant_id=tu.tenant_id AND gl.factory_id=tu.factory_id " +
+      "JOIN goods_receipts gr ON gr.id=gl.goods_receipt_id " +
+      " AND gr.tenant_id=gl.tenant_id AND gr.factory_id=gl.factory_id " +
+      "JOIN purchase_orders po ON po.id=gr.purchase_order_id " +
+      " AND po.tenant_id=gr.tenant_id AND po.factory_id=gr.factory_id " +
+      "WHERE tu.tenant_id=$1 AND tu.factory_id=$2 AND tu.id=ANY($3::uuid[])",
+      [tenantId, scopedFactoryId, [
+        olderPostedEqualExpiryLotId, newerPostedEqualExpiryLotId, earliestExpiryLotId,
+      ]],
     );
-    const olderChronology = chronology.rows.find((row) => row.id === olderReceivedLaterExpiryLotId);
-    const newerChronology = chronology.rows.find((row) => row.id === newerReceivedEarlierExpiryLotId);
-    expect(olderChronology?.expires_at).toBe(laterExpiry);
-    expect(newerChronology?.expires_at).toBe(earlierExpiry);
-    expect(new Date(olderChronology!.effective_received_at).getTime())
-      .toBeLessThan(new Date(newerChronology!.effective_received_at).getTime());
+    expect(provenance.rows).toHaveLength(3);
+    const provenanceByLot = new Map(provenance.rows.map((row) => [row.lot_id, row]));
+    const olderPosted = provenanceByLot.get(olderPostedEqualExpiryLotId);
+    const newerPosted = provenanceByLot.get(newerPostedEqualExpiryLotId);
+    const earliest = provenanceByLot.get(earliestExpiryLotId);
+    expect(olderPosted).toBeDefined();
+    expect(newerPosted).toBeDefined();
+    expect(earliest).toBeDefined();
+    expect(provenance.rows.every((row) =>
+      row.receipt_status === 'POSTED' && row.accepted_quantity === '3.0000' &&
+      row.supplier_id === supplier.id,
+    )).toBe(true);
+    expect(olderPosted?.receipt_id).toBe(olderPostedReceipt.receiptId);
+    expect(newerPosted?.receipt_id).toBe(newerPostedReceipt.receiptId);
+    expect(earliest?.receipt_id).toBe(earliestExpiryReceipt.receiptId);
+    expect(olderPosted?.expires_at).toBe(sharedExpiry);
+    expect(newerPosted?.expires_at).toBe(sharedExpiry);
+    expect(earliest?.expires_at).toBe(earlierExpiry);
+    expect(new Date(olderPosted!.posted_at).getTime())
+      .toBeLessThan(new Date(newerPosted!.posted_at).getTime());
+    expect(new Date(olderPosted!.received_at).getTime())
+      .toBeGreaterThan(new Date(newerPosted!.received_at).getTime());
+    expect(new Date(olderPosted!.identity_created_at).getTime())
+      .toBeGreaterThan(new Date(newerPosted!.identity_created_at).getTime());
+    expect(new Date(olderPosted!.effective_received_at).getTime())
+      .toBeLessThan(new Date(newerPosted!.effective_received_at).getTime());
+    expect(new Date(earliest!.posted_at).getTime())
+      .toBeGreaterThan(new Date(newerPosted!.posted_at).getTime());
+    expect(new Date(earliest!.received_at).getTime())
+      .toBeLessThan(new Date(newerPosted!.received_at).getTime());
 
-    await locationService.transferStock(
-      TEST_USER_ID, tenantId, scopedFactoryId, itemId,
-      { movement_purpose: 'PUT_AWAY', source_location_id: defaultLocationId,
-        destination_location_id: bin.id, traceability_unit_id: olderReceivedLaterExpiryLotId, quantity: 3 } as never,
-      'wp02-settings-fefo-putaway-older-' + token, null, randomUUID(),
+    const warehouse = await locationService.createLocation(
+      TEST_USER_ID, tenantId, scopedFactoryId,
+      { location_code: 'WP02-SETTINGS-FEFO-GRN-WH-' + token,
+        name: 'Traceability-settings FEFO posted-GRN warehouse', location_type: 'WAREHOUSE' } as never,
+      null, randomUUID(),
     );
-    await locationService.transferStock(
-      TEST_USER_ID, tenantId, scopedFactoryId, itemId,
-      { movement_purpose: 'PUT_AWAY', source_location_id: defaultLocationId,
-        destination_location_id: bin.id, traceability_unit_id: newerReceivedEarlierExpiryLotId, quantity: 3 } as never,
-      'wp02-settings-fefo-putaway-newer-' + token, null, randomUUID(),
+    const bin = await locationService.createLocation(
+      TEST_USER_ID, tenantId, scopedFactoryId,
+      { location_code: 'WP02-SETTINGS-FEFO-GRN-BIN-' + token,
+        name: 'Traceability-settings FEFO posted-GRN picking BIN', location_type: 'BIN',
+        parent_location_id: warehouse.id } as never,
+      null, randomUUID(),
     );
+    locationIds.push(warehouse.id, bin.id);
+
+    for (const lotId of [
+      newerPostedEqualExpiryLotId, olderPostedEqualExpiryLotId, earliestExpiryLotId,
+    ]) {
+      await locationService.transferStock(
+        TEST_USER_ID, tenantId, scopedFactoryId, itemId,
+        { movement_purpose: 'PUT_AWAY', source_location_id: defaultLocationId,
+          destination_location_id: bin.id, traceability_unit_id: lotId, quantity: 3 } as never,
+        'wp02-settings-fefo-grn-putaway-' + lotId,
+        null, randomUUID(),
+      );
+    }
 
     const reserve = (key: string) => service.createReservation(
       TEST_USER_ID, tenantId, scopedFactoryId, itemId,
-      { quantity: 4, location_id: bin.id } as CreateInventoryReservationDto,
-      key,
-      randomUUID(),
-      randomUUID(),
+      { quantity: 5, location_id: bin.id } as CreateInventoryReservationDto,
+      key, randomUUID(), randomUUID(),
     );
     const competing = await Promise.allSettled([
-      reserve('wp02-settings-fefo-competitor-a-' + token),
-      reserve('wp02-settings-fefo-competitor-b-' + token),
+      reserve('wp02-settings-fefo-grn-contender-a-' + token),
+      reserve('wp02-settings-fefo-grn-contender-b-' + token),
     ]);
     expect(competing.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
     expect(competing.filter((result) => result.status === 'rejected')).toHaveLength(1);
@@ -5055,83 +5198,73 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
     expect(String(rejected?.reason?.message ?? rejected?.reason))
       .toContain('Insufficient eligible FEFO lot/serial stock');
 
-    const persistedReservations = await adminPool.query<{
-      id: string; quantity: string; status: string;
-    }>(
-      `SELECT id::text AS id, quantity::text AS quantity, status
-       FROM inventory_reservations
-       WHERE tenant_id=$1 AND factory_id=$2 AND item_id=$3
-       ORDER BY created_at, id`,
+    const reservations = await adminPool.query<{ id: string; quantity: string; status: string }>(
+      "SELECT id::text AS id, quantity::text AS quantity, status FROM inventory_reservations " +
+      "WHERE tenant_id=$1 AND factory_id=$2 AND item_id=$3 ORDER BY created_at, id",
       [tenantId, scopedFactoryId, itemId],
     );
-    expect(persistedReservations.rows).toHaveLength(1);
-    expect(persistedReservations.rows[0]).toMatchObject({
-      quantity: '4.0000', status: 'RESERVED',
-    });
+    expect(reservations.rows).toHaveLength(1);
+    expect(reservations.rows[0]).toMatchObject({ quantity: '5.0000', status: 'RESERVED' });
 
     const allocations = await adminPool.query<{
       traceability_unit_id: string; allocation_sequence: number; allocated_quantity: string;
-      expires_at: string; effective_received_at: string;
+      expires_at: string; posted_at: string; effective_received_at: string;
     }>(
-      `SELECT a.traceability_unit_id::text AS traceability_unit_id,
-              a.allocation_sequence::int AS allocation_sequence,
-              a.allocated_quantity::text AS allocated_quantity,
-              tu.expires_at::text AS expires_at,
-              COALESCE(gr.posted_at, gr.received_at, tu.allocation_received_at_override, tu.created_at)::text AS effective_received_at
-       FROM inventory_reservation_traceability_allocations a
-       JOIN traceability_units tu
-         ON tu.id=a.traceability_unit_id AND tu.tenant_id=a.tenant_id
-        AND tu.factory_id=a.factory_id
-       LEFT JOIN goods_receipts gr
-         ON gr.id=tu.goods_receipt_id AND gr.tenant_id=tu.tenant_id AND gr.factory_id=tu.factory_id
-       WHERE a.tenant_id=$1 AND a.factory_id=$2 AND a.item_id=$3
-         AND a.reservation_id=$4
-       ORDER BY a.allocation_sequence`,
-      [tenantId, scopedFactoryId, itemId, persistedReservations.rows[0]!.id],
+      "SELECT a.traceability_unit_id::text AS traceability_unit_id, " +
+      "a.allocation_sequence::int AS allocation_sequence, a.allocated_quantity::text AS allocated_quantity, " +
+      "tu.expires_at::text AS expires_at, gr.posted_at::text AS posted_at, " +
+      "COALESCE(gr.posted_at, gr.received_at, tu.allocation_received_at_override, tu.created_at)::text AS effective_received_at " +
+      "FROM inventory_reservation_traceability_allocations a " +
+      "JOIN traceability_units tu ON tu.id=a.traceability_unit_id " +
+      " AND tu.tenant_id=a.tenant_id AND tu.factory_id=a.factory_id " +
+      "JOIN goods_receipt_lines gl ON gl.id=tu.goods_receipt_line_id " +
+      " AND gl.tenant_id=tu.tenant_id AND gl.factory_id=tu.factory_id " +
+      "JOIN goods_receipts gr ON gr.id=gl.goods_receipt_id " +
+      " AND gr.tenant_id=gl.tenant_id AND gr.factory_id=gl.factory_id " +
+      "WHERE a.tenant_id=$1 AND a.factory_id=$2 AND a.item_id=$3 AND a.reservation_id=$4 " +
+      "ORDER BY a.allocation_sequence",
+      [tenantId, scopedFactoryId, itemId, reservations.rows[0]!.id],
     );
     expect(allocations.rows).toHaveLength(2);
     expect(allocations.rows.map((row) => row.traceability_unit_id))
-      .toEqual([newerReceivedEarlierExpiryLotId, olderReceivedLaterExpiryLotId]);
+      .toEqual([earliestExpiryLotId, olderPostedEqualExpiryLotId]);
     expect(allocations.rows.map((row) => row.allocation_sequence)).toEqual([1, 2]);
-    expect(allocations.rows.map((row) => row.allocated_quantity)).toEqual(['3.0000', '1.0000']);
-    expect(allocations.rows.map((row) => row.expires_at)).toEqual([earlierExpiry, laterExpiry]);
-    expect(new Date(allocations.rows[0]!.effective_received_at).getTime())
-      .toBeGreaterThan(new Date(allocations.rows[1]!.effective_received_at).getTime());
+    expect(allocations.rows.map((row) => row.allocated_quantity)).toEqual(['3.0000', '2.0000']);
+    expect(allocations.rows.map((row) => row.expires_at)).toEqual([earlierExpiry, sharedExpiry]);
+    expect(new Date(allocations.rows[0]!.posted_at).getTime())
+      .toBeGreaterThan(new Date(allocations.rows[1]!.posted_at).getTime());
+    expect(new Date(allocations.rows[1]!.effective_received_at).getTime())
+      .toBeLessThan(new Date(newerPosted!.effective_received_at).getTime());
 
     const lotBalances = await adminPool.query<{
       traceability_unit_id: string; quantity_on_hand: string; quantity_reserved: string;
     }>(
-      `SELECT traceability_unit_id::text AS traceability_unit_id,
-              quantity_on_hand::text AS quantity_on_hand,
-              quantity_reserved::text AS quantity_reserved
-       FROM inventory_traceability_location_balances
-       WHERE tenant_id=$1 AND factory_id=$2 AND item_id=$3 AND location_id=$4
-       ORDER BY traceability_unit_id`,
+      "SELECT traceability_unit_id::text AS traceability_unit_id, " +
+      "quantity_on_hand::text AS quantity_on_hand, quantity_reserved::text AS quantity_reserved " +
+      "FROM inventory_traceability_location_balances " +
+      "WHERE tenant_id=$1 AND factory_id=$2 AND item_id=$3 AND location_id=$4",
       [tenantId, scopedFactoryId, itemId, bin.id],
     );
-    expect(lotBalances.rows).toHaveLength(2);
+    expect(lotBalances.rows).toHaveLength(3);
     expect(lotBalances.rows).toEqual(expect.arrayContaining([
-      { traceability_unit_id: newerReceivedEarlierExpiryLotId, quantity_on_hand: '3.0000', quantity_reserved: '3.0000' },
-      { traceability_unit_id: olderReceivedLaterExpiryLotId, quantity_on_hand: '3.0000', quantity_reserved: '1.0000' },
+      { traceability_unit_id: earliestExpiryLotId, quantity_on_hand: '3.0000', quantity_reserved: '3.0000' },
+      { traceability_unit_id: olderPostedEqualExpiryLotId, quantity_on_hand: '3.0000', quantity_reserved: '2.0000' },
+      { traceability_unit_id: newerPostedEqualExpiryLotId, quantity_on_hand: '3.0000', quantity_reserved: '0.0000' },
     ]));
 
     const balances = await adminPool.query<{
       stock_on_hand: string; stock_reserved: string; bin_on_hand: string; bin_reserved: string;
     }>(
-      `SELECT s.quantity_on_hand::text AS stock_on_hand,
-              s.quantity_reserved::text AS stock_reserved,
-              b.quantity_on_hand::text AS bin_on_hand,
-              b.quantity_reserved::text AS bin_reserved
-       FROM inventory_stock_balances s
-       JOIN inventory_location_balances b
-         ON b.tenant_id=s.tenant_id AND b.factory_id=s.factory_id AND b.item_id=s.item_id
-       WHERE s.tenant_id=$1 AND s.factory_id=$2 AND s.item_id=$3 AND b.location_id=$4`,
+      "SELECT s.quantity_on_hand::text AS stock_on_hand, s.quantity_reserved::text AS stock_reserved, " +
+      "b.quantity_on_hand::text AS bin_on_hand, b.quantity_reserved::text AS bin_reserved " +
+      "FROM inventory_stock_balances s JOIN inventory_location_balances b " +
+      "ON b.tenant_id=s.tenant_id AND b.factory_id=s.factory_id AND b.item_id=s.item_id " +
+      "WHERE s.tenant_id=$1 AND s.factory_id=$2 AND s.item_id=$3 AND b.location_id=$4",
       [tenantId, scopedFactoryId, itemId, bin.id],
     );
     expect(balances.rows).toEqual([{
-      stock_on_hand: '6.0000', stock_reserved: '4.0000',
-      bin_on_hand: '6.0000', bin_reserved: '4.0000',
+      stock_on_hand: '9.0000', stock_reserved: '5.0000',
+      bin_on_hand: '9.0000', bin_reserved: '5.0000',
     }]);
-  });
-
+  }, 30000);
 });
