@@ -5102,11 +5102,12 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
     );
 
     const provenance = await adminPool.query<{
-      lot_id: string; unit_code: string; receipt_id: string; receipt_status: string;
-      supplier_id: string; posted_at: string; received_at: string; identity_created_at: string;
+      lot_id: string; unit_code: string; receipt_id: string; unit_goods_receipt_id: string;
+      receipt_status: string; supplier_id: string; posted_at: string; received_at: string; identity_created_at: string;
       expires_at: string; accepted_quantity: string; effective_received_at: string;
     }>(
-      "SELECT tu.id::text AS lot_id, tu.unit_code, gr.id::text AS receipt_id, gr.status AS receipt_status, " +
+      "SELECT tu.id::text AS lot_id, tu.unit_code, gr.id::text AS receipt_id, " +
+      "tu.goods_receipt_id::text AS unit_goods_receipt_id, gr.status AS receipt_status, " +
       "po.supplier_id::text AS supplier_id, gr.posted_at::text AS posted_at, " +
       "gr.received_at::text AS received_at, tu.created_at::text AS identity_created_at, " +
       "tu.expires_at::text AS expires_at, gl.accepted_quantity::text AS accepted_quantity, " +
@@ -5114,7 +5115,7 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
       "FROM traceability_units tu " +
       "JOIN goods_receipt_lines gl ON gl.id=tu.goods_receipt_line_id " +
       " AND gl.tenant_id=tu.tenant_id AND gl.factory_id=tu.factory_id " +
-      "JOIN goods_receipts gr ON gr.id=gl.goods_receipt_id " +
+      "JOIN goods_receipts gr ON gr.id=tu.goods_receipt_id AND gr.id=gl.goods_receipt_id " +
       " AND gr.tenant_id=gl.tenant_id AND gr.factory_id=gl.factory_id " +
       "JOIN purchase_orders po ON po.id=gr.purchase_order_id " +
       " AND po.tenant_id=gr.tenant_id AND po.factory_id=gr.factory_id " +
@@ -5133,7 +5134,7 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
     expect(earliest).toBeDefined();
     expect(provenance.rows.every((row) =>
       row.receipt_status === 'POSTED' && row.accepted_quantity === '3.0000' &&
-      row.supplier_id === supplier.id,
+      row.supplier_id === supplier.id && row.unit_goods_receipt_id === row.receipt_id,
     )).toBe(true);
     expect(olderPosted?.receipt_id).toBe(olderPostedReceipt.receiptId);
     expect(newerPosted?.receipt_id).toBe(newerPostedReceipt.receiptId);
@@ -5219,7 +5220,7 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
       " AND tu.tenant_id=a.tenant_id AND tu.factory_id=a.factory_id " +
       "JOIN goods_receipt_lines gl ON gl.id=tu.goods_receipt_line_id " +
       " AND gl.tenant_id=tu.tenant_id AND gl.factory_id=tu.factory_id " +
-      "JOIN goods_receipts gr ON gr.id=gl.goods_receipt_id " +
+      "JOIN goods_receipts gr ON gr.id=tu.goods_receipt_id AND gr.id=gl.goods_receipt_id " +
       " AND gr.tenant_id=gl.tenant_id AND gr.factory_id=gl.factory_id " +
       "WHERE a.tenant_id=$1 AND a.factory_id=$2 AND a.item_id=$3 AND a.reservation_id=$4 " +
       "ORDER BY a.allocation_sequence",
