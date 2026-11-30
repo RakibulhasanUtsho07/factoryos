@@ -145,6 +145,7 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
             WHERE aggregate_id = ANY($1::uuid[])
                OR aggregate_id = ANY($2::uuid[])
                OR aggregate_id = ANY($3::uuid[])
+               OR aggregate_id = ANY($4::uuid[])
                OR aggregate_id IN (
                  SELECT id FROM inventory_reservations WHERE item_id = ANY($1::uuid[])
                  UNION SELECT id FROM inventory_reservation_consumptions WHERE item_id = ANY($1::uuid[])
@@ -158,7 +159,7 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
                    WHERE u.inventory_item_id = ANY($1::uuid[])
                )
             `,
-            [itemIds, [...supplierIds, ...purchaseOrderIds, ...goodsReceiptIds], locationIds],
+            [itemIds, [...supplierIds, ...purchaseOrderIds, ...goodsReceiptIds], locationIds, factoryIds],
           );
           await adminPool.query(
             `DELETE FROM outbox_events
