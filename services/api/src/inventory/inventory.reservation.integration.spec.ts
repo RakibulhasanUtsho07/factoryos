@@ -145,6 +145,7 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
             WHERE aggregate_id = ANY($1::uuid[])
                OR aggregate_id = ANY($2::uuid[])
                OR aggregate_id = ANY($3::uuid[])
+               OR aggregate_id = ANY($4::uuid[])
                OR aggregate_id IN (
                  SELECT id FROM inventory_reservations WHERE item_id = ANY($1::uuid[])
                  UNION SELECT id FROM inventory_reservation_consumptions WHERE item_id = ANY($1::uuid[])
@@ -158,7 +159,7 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
                    WHERE u.inventory_item_id = ANY($1::uuid[])
                )
             `,
-            [itemIds, [...supplierIds, ...purchaseOrderIds, ...goodsReceiptIds], locationIds],
+            [itemIds, [...supplierIds, ...purchaseOrderIds, ...goodsReceiptIds], locationIds, factoryIds],
           );
           await adminPool.query(
             `DELETE FROM outbox_events
@@ -2186,7 +2187,7 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
   });
 
 
-  it('enforces FEFO/FIFO policy per factory and sector across supplier-backed posted GRNs under competing demand', async () => {
+  it('enforces sector policy ahead of conflicting factory and traceability settings under competing demand', async () => {
     const approverId = randomUUID();
     await adminPool.query('INSERT INTO users (id, display_name) VALUES ($1, $2)', [
       approverId, 'WP02 provider-site acceptance approver',
@@ -2235,11 +2236,31 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
       policyIds.push(id);
     };
 
-    // Site A defaults to FEFO; its APPAREL sector overrides that policy with FIFO.
-    // Site B uses FIFO for the same FOOD sector code used at Site A.
+    // Site A defaults to FEFO; its APPAREL sector overrides both FACTORY=FEFO
+    // and traceability_settings=FEFO with FIFO. Site B uses FIFO for the same FOOD
+    // sector code used at Site A.
     await createPolicy(siteA.id, 'FACTORY', 'FEFO');
     await createPolicy(siteA.id, 'SECTOR', 'FIFO', 'APPAREL');
     await createPolicy(siteB.id, 'FACTORY', 'FIFO');
+
+    // Make the lowest-precedence setting conflict with the sector override too.
+    // A resolver that skips SECTOR and falls through to either lower scope must
+    // choose FEFO and fail the APPAREL allocation-order assertion below.
+    const siteASettingsBefore = await traceabilityService.getSettings(
+      TEST_USER_ID, tenantId, siteA.id,
+    );
+    const siteASettingsVersion = Number(siteASettingsBefore.version);
+    if (!Number.isInteger(siteASettingsVersion) || siteASettingsVersion < 1) {
+      throw new Error('Site A traceability-settings version is invalid for sector precedence fixture');
+    }
+    const siteASettingsAfter = await traceabilityService.updateSettings(
+      TEST_USER_ID, tenantId, siteA.id,
+      { expected_version: siteASettingsVersion, allocation_policy: 'FEFO' } as never,
+      randomUUID(), randomUUID(),
+    );
+    expect(siteASettingsAfter.allocation_policy).toBe('FEFO');
+    expect(Number(siteASettingsAfter.version)).toBe(siteASettingsVersion + 1);
+    expect(siteASettingsAfter.updated_by_user_id).toBe(TEST_USER_ID);
 
     const supplierA = await procurementService.createSupplier(
       TEST_USER_ID, tenantId,
@@ -2579,6 +2600,8 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
            (SELECT p.allocation_policy FROM inventory_material_allocation_policies p
             WHERE p.tenant_id=i.tenant_id AND p.factory_id=i.factory_id
               AND p.policy_scope='FACTORY'),
+           (SELECT ts.allocation_policy FROM traceability_settings ts
+            WHERE ts.tenant_id=i.tenant_id AND ts.factory_id=i.factory_id),
            'FIFO'
          ) AS allocation_policy
          FROM inventory_items i
