@@ -145,6 +145,7 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
             WHERE aggregate_id = ANY($1::uuid[])
                OR aggregate_id = ANY($2::uuid[])
                OR aggregate_id = ANY($3::uuid[])
+               OR aggregate_id = ANY($4::uuid[])
                OR aggregate_id IN (
                  SELECT id FROM inventory_reservations WHERE item_id = ANY($1::uuid[])
                  UNION SELECT id FROM inventory_reservation_consumptions WHERE item_id = ANY($1::uuid[])
@@ -158,7 +159,7 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
                    WHERE u.inventory_item_id = ANY($1::uuid[])
                )
             `,
-            [itemIds, [...supplierIds, ...purchaseOrderIds, ...goodsReceiptIds], locationIds],
+            [itemIds, [...supplierIds, ...purchaseOrderIds, ...goodsReceiptIds], locationIds, factoryIds],
           );
           await adminPool.query(
             `DELETE FROM outbox_events
@@ -2236,10 +2237,33 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
     };
 
     // Site A defaults to FEFO; its APPAREL sector overrides that policy with FIFO.
-    // Site B uses FIFO for the same FOOD sector code used at Site A.
+    // Site B has FACTORY=FIFO overriding traceability_settings=FEFO for FOOD;
+    // the Site B FOOD item has no MATERIAL or SECTOR override.
     await createPolicy(siteA.id, 'FACTORY', 'FEFO');
     await createPolicy(siteA.id, 'SECTOR', 'FIFO', 'APPAREL');
     await createPolicy(siteB.id, 'FACTORY', 'FIFO');
+
+    const siteBSettingsBefore = await traceabilityService.getSettings(
+      TEST_USER_ID, tenantId, siteB.id,
+    );
+    const siteBSettingsVersion = Number(siteBSettingsBefore.version);
+    if (!Number.isInteger(siteBSettingsVersion) || siteBSettingsVersion < 1) {
+      throw new Error('Site B traceability-settings version is invalid for factory precedence fixture');
+    }
+    const siteBSettingsAfter = await traceabilityService.updateSettings(
+      TEST_USER_ID, tenantId, siteB.id,
+      { expected_version: siteBSettingsVersion, allocation_policy: 'FEFO' } as never,
+      randomUUID(), randomUUID(),
+    );
+    expect(siteBSettingsAfter.allocation_policy).toBe('FEFO');
+    expect(Number(siteBSettingsAfter.version)).toBe(siteBSettingsVersion + 1);
+    expect(siteBSettingsAfter.updated_by_user_id).toBe(TEST_USER_ID);
+    const siteBSettingsPersisted = await traceabilityService.getSettings(
+      TEST_USER_ID, tenantId, siteB.id,
+    );
+    expect(siteBSettingsPersisted.allocation_policy).toBe('FEFO');
+    expect(Number(siteBSettingsPersisted.version)).toBe(siteBSettingsVersion + 1);
+    expect(siteBSettingsPersisted.updated_by_user_id).toBe(TEST_USER_ID);
 
     const supplierA = await procurementService.createSupplier(
       TEST_USER_ID, tenantId,
@@ -2579,6 +2603,8 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
            (SELECT p.allocation_policy FROM inventory_material_allocation_policies p
             WHERE p.tenant_id=i.tenant_id AND p.factory_id=i.factory_id
               AND p.policy_scope='FACTORY'),
+           (SELECT ts.allocation_policy FROM traceability_settings ts
+            WHERE ts.tenant_id=i.tenant_id AND ts.factory_id=i.factory_id),
            'FIFO'
          ) AS allocation_policy
          FROM inventory_items i
@@ -2586,6 +2612,18 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
         [tenantId, scenario.factoryId, itemId],
       );
       expect(effectivePolicy.rows[0]?.allocation_policy).toBe(scenario.expectedPolicy);
+
+      if (scenario.label === 'SITE-B-FOOD-FACTORY-FIFO') {
+        const higherPrecedenceOverrides = await adminPool.query<{ count: string }>(
+          `SELECT count(*)::text AS count
+           FROM inventory_material_allocation_policies
+           WHERE tenant_id=$1 AND factory_id=$2
+             AND policy_scope IN ('MATERIAL','SECTOR')`,
+          [tenantId, scenario.factoryId],
+        );
+        expect(higherPrecedenceOverrides.rows[0]?.count).toBe('0');
+        expect(siteBSettingsPersisted.allocation_policy).toBe('FEFO');
+      }
 
       const lotBalances = await adminPool.query<{
         unit_id: string;
