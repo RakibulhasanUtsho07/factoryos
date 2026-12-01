@@ -2579,6 +2579,12 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
         [tenantId, scenario.factoryId, itemId, reservations.rows[0]!.id],
       );
       expect(allocations.rows).toHaveLength(2);
+      expect(allocations.rows.map((row) => row.allocation_sequence)).toEqual([1, 2]);
+      expect(allocations.rows.map((row) => row.posted_at)).toEqual(
+        expectedLotOrder.map((lot) =>
+          receiptProvenance.rows.find((receipt) => receipt.id === lot.receiptId)!.posted_at,
+        ),
+      );
       expect(allocations.rows.map((row) => row.traceability_unit_id))
         .toEqual(expectedLotOrder.map((lot) => lot.lotId));
       expect(allocations.rows.map((row) => row.allocated_quantity)).toEqual(['3.0000', '1.0000']);
