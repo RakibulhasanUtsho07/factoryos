@@ -145,6 +145,7 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
             WHERE aggregate_id = ANY($1::uuid[])
                OR aggregate_id = ANY($2::uuid[])
                OR aggregate_id = ANY($3::uuid[])
+               OR aggregate_id = ANY($4::uuid[])
                OR aggregate_id IN (
                  SELECT id FROM inventory_reservations WHERE item_id = ANY($1::uuid[])
                  UNION SELECT id FROM inventory_reservation_consumptions WHERE item_id = ANY($1::uuid[])
@@ -158,7 +159,7 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
                    WHERE u.inventory_item_id = ANY($1::uuid[])
                )
             `,
-            [itemIds, [...supplierIds, ...purchaseOrderIds, ...goodsReceiptIds], locationIds],
+            [itemIds, [...supplierIds, ...purchaseOrderIds, ...goodsReceiptIds], locationIds, factoryIds],
           );
           await adminPool.query(
             `DELETE FROM outbox_events
@@ -2635,7 +2636,7 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
   }, 30000);
 
 
-  it('honors MATERIAL FIFO over conflicting SECTOR and FACTORY FEFO under competing demand', async () => {
+  it('honors MATERIAL FIFO over conflicting SECTOR, FACTORY and traceability-settings FEFO under competing demand', async () => {
     const approverId = randomUUID();
     await adminPool.query('INSERT INTO users (id, display_name) VALUES ($1, $2)', [
       approverId, 'WP02 material policy precedence approver',
@@ -2698,6 +2699,43 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
     await createPolicy('FACTORY', 'FEFO', null, null);
     await createPolicy('SECTOR', 'FEFO', sectorCode, null);
     await createPolicy('MATERIAL', 'FIFO', null, itemId);
+
+    const settingsBefore = await traceabilityService.getSettings(
+      TEST_USER_ID, tenantId, scopedFactoryId,
+    );
+    const settingsVersion = Number(settingsBefore.version);
+    if (!Number.isInteger(settingsVersion) || settingsVersion < 1) {
+      throw new Error('Material precedence traceability-settings version is invalid');
+    }
+    const settingsAfter = await traceabilityService.updateSettings(
+      TEST_USER_ID, tenantId, scopedFactoryId,
+      { expected_version: settingsVersion, allocation_policy: 'FEFO' } as never,
+      randomUUID(), randomUUID(),
+    );
+    expect(settingsAfter.allocation_policy).toBe('FEFO');
+    expect(Number(settingsAfter.version)).toBe(settingsVersion + 1);
+    expect(settingsAfter.updated_by_user_id).toBe(TEST_USER_ID);
+    const settingsPersisted = await traceabilityService.getSettings(
+      TEST_USER_ID, tenantId, scopedFactoryId,
+    );
+    expect(settingsPersisted.allocation_policy).toBe('FEFO');
+    expect(Number(settingsPersisted.version)).toBe(settingsVersion + 1);
+    expect(settingsPersisted.updated_by_user_id).toBe(TEST_USER_ID);
+
+    const configuredPolicies = await adminPool.query<{
+      policy_scope: string; allocation_policy: string;
+    }>(
+      `SELECT policy_scope, allocation_policy
+       FROM inventory_material_allocation_policies
+       WHERE tenant_id=$1 AND factory_id=$2
+       ORDER BY CASE policy_scope WHEN 'MATERIAL' THEN 0 WHEN 'SECTOR' THEN 1 ELSE 2 END`,
+      [tenantId, scopedFactoryId],
+    );
+    expect(configuredPolicies.rows).toEqual([
+      { policy_scope: 'MATERIAL', allocation_policy: 'FIFO' },
+      { policy_scope: 'SECTOR', allocation_policy: 'FEFO' },
+      { policy_scope: 'FACTORY', allocation_policy: 'FEFO' },
+    ]);
 
     const supplierA = await procurementService.createSupplier(
       TEST_USER_ID, tenantId,
@@ -2850,11 +2888,14 @@ describe('Inventory reservation FEFO/partial issue PostgreSQL integration', () =
             AND p.policy_scope='SECTOR' AND lower(p.sector_code)=lower(i.sector_code)),
          (SELECT p.allocation_policy FROM inventory_material_allocation_policies p
           WHERE p.tenant_id=i.tenant_id AND p.factory_id=i.factory_id AND p.policy_scope='FACTORY'),
+         (SELECT ts.allocation_policy FROM traceability_settings ts
+          WHERE ts.tenant_id=i.tenant_id AND ts.factory_id=i.factory_id),
          'FIFO') AS allocation_policy
        FROM inventory_items i WHERE i.tenant_id=$1 AND i.factory_id=$2 AND i.id=$3`,
       [tenantId, scopedFactoryId, itemId],
     );
     expect(effectivePolicy.rows[0]?.allocation_policy).toBe('FIFO');
+    expect(settingsPersisted.allocation_policy).toBe('FEFO');
 
     const reserve = (key: string) => service.createReservation(
       TEST_USER_ID, tenantId, scopedFactoryId, itemId,
