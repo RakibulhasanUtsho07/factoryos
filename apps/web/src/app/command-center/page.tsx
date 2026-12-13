@@ -179,9 +179,10 @@ export default function FactoryCommandCenterPage() {
   const canReadIntegrations = hasPermission("integrations.reconciliation.read");
   const canReadNotifications = hasPermission("notifications.inbox.read");
   const [resources, setResources] = useState<Resources>(emptyResources);
-  const [loading, setLoading] = useState(false);
+  const [loadedRequestKey, setLoadedRequestKey] = useState("");
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [refreshedAt, setRefreshedAt] = useState<number | null>(null);
+  const requestKey = connected ? activeFactoryId + ":" + refreshVersion : "";
 
   useEffect(() => {
     let live = true;
@@ -206,12 +207,6 @@ export default function FactoryCommandCenterPage() {
       { key: "notifications", enabled: canReadNotifications, path: "/notifications/inbox?limit=200", preferredKeys: ["items", "notifications"] },
     ];
 
-    setLoading(true);
-    setResources(Object.fromEntries(sources.map((source) => [
-      source.key,
-      { status: source.enabled ? "loading" : "restricted", rows: [] },
-    ])) as Resources);
-
     void Promise.all(sources.map(async (source) => {
       if (!source.enabled) return [source.key, { status: "restricted", rows: [] }] as const;
       try {
@@ -230,7 +225,7 @@ export default function FactoryCommandCenterPage() {
     })).then((results) => {
       if (!live) return;
       setResources(Object.fromEntries(results) as Resources);
-      setLoading(false);
+      setLoadedRequestKey(requestKey);
       setRefreshedAt(Date.now());
     });
 
@@ -248,26 +243,54 @@ export default function FactoryCommandCenterPage() {
     canReadIntegrations,
     canReadNotifications,
     refreshVersion,
+    requestKey,
+  ]);
+
+  const loading = connected && loadedRequestKey !== requestKey;
+  const resourcesForView = useMemo<Resources>(() => {
+    if (!loading) return resources;
+    return {
+      workOrders: { status: canReadProduction ? "loading" : "restricted", rows: [] },
+      materialShortages: { status: canReadProduction ? "loading" : "restricted", rows: [] },
+      maintenanceWorkOrders: { status: canReadMaintenance ? "loading" : "restricted", rows: [] },
+      incidents: { status: canReadIncidents ? "loading" : "restricted", rows: [] },
+      permits: { status: canReadPermits ? "loading" : "restricted", rows: [] },
+      inspections: { status: canReadQuality ? "loading" : "restricted", rows: [] },
+      utilityAlerts: { status: canReadUtilities ? "loading" : "restricted", rows: [] },
+      integrationCases: { status: canReadIntegrations ? "loading" : "restricted", rows: [] },
+      notifications: { status: canReadNotifications ? "loading" : "restricted", rows: [] },
+    };
+  }, [
+    loading,
+    resources,
+    canReadProduction,
+    canReadMaintenance,
+    canReadIncidents,
+    canReadPermits,
+    canReadQuality,
+    canReadUtilities,
+    canReadIntegrations,
+    canReadNotifications,
   ]);
 
   const input = useMemo(() => ({
-    workOrders: resources.workOrders.rows,
-    materialShortages: resources.materialShortages.rows,
-    maintenanceWorkOrders: resources.maintenanceWorkOrders.rows,
-    incidents: resources.incidents.rows,
-    permits: resources.permits.rows,
-    inspections: resources.inspections.rows,
-    utilityAlerts: resources.utilityAlerts.rows,
-    integrationCases: resources.integrationCases.rows,
-    notifications: resources.notifications.rows,
-  }), [resources]);
+    workOrders: resourcesForView.workOrders.rows,
+    materialShortages: resourcesForView.materialShortages.rows,
+    maintenanceWorkOrders: resourcesForView.maintenanceWorkOrders.rows,
+    incidents: resourcesForView.incidents.rows,
+    permits: resourcesForView.permits.rows,
+    inspections: resourcesForView.inspections.rows,
+    utilityAlerts: resourcesForView.utilityAlerts.rows,
+    integrationCases: resourcesForView.integrationCases.rows,
+    notifications: resourcesForView.notifications.rows,
+  }), [resourcesForView]);
 
   const summary = useMemo(
     () => summarizeFactoryCommandCenter(input, refreshedAt ?? 0),
     [input, refreshedAt],
   );
   const attention = useMemo(
-    () => buildFactoryCommandCenterAttention(input, { now: refreshedAt ?? Date.now(), limit: 12 }),
+    () => buildFactoryCommandCenterAttention(input, { now: refreshedAt ?? 0, limit: 12 }),
     [input, refreshedAt],
   );
 
@@ -282,8 +305,8 @@ export default function FactoryCommandCenterPage() {
     canReadIntegrations,
     canReadNotifications,
   ].some(Boolean);
-  const hasSourceError = Object.values(resources).some((source) => source.status === "error");
-  const loadedSources = Object.values(resources).filter((source) => source.status === "loaded").length;
+  const hasSourceError = Object.values(resourcesForView).some((source) => source.status === "error");
+  const loadedSources = Object.values(resourcesForView).filter((source) => source.status === "loaded").length;
 
   return (
     <main className="min-h-screen bg-slate-50 text-slate-900">
@@ -359,7 +382,7 @@ export default function FactoryCommandCenterPage() {
             >
               <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                 {(Object.keys(RESOURCE_DETAILS) as ResourceKey[]).map((key) => {
-                  const state = resources[key];
+                  const state = resourcesForView[key];
                   return (
                     <article key={key} className="rounded-xl border border-slate-200 p-3">
                       <div className="flex items-center justify-between gap-2">
