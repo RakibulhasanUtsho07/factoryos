@@ -28,6 +28,14 @@ const workspaces = [
     points: ["Agent catalogue", "Task and approval ledger", "Evaluation and Studio evidence"],
   },
   {
+    href: "/saas/backup-assurance",
+    eyebrow: "DATA PROTECTION",
+    title: "Backup & DR Assurance",
+    description:
+      "Inspect independently reviewed provider acceptance, writer inventory, backup copy classes and external copy coverage by dataset category.",
+    points: ["Provider staging evidence", "Writer principal inventory", "Copy-class coverage matrix"],
+  },
+  {
     href: "/wms",
     eyebrow: "WAREHOUSE OPERATIONS",
     title: "WMS Mobile Workbench",
