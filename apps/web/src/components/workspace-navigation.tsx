@@ -42,6 +42,8 @@ const navigation = [
   { href: "/ai/agents", label: "AI Agents" },
   { href: "/ai/evaluations", label: "AI Model Evaluation" },
   { href: "/ai/studio", label: "AI Agent Studio" },
+  { href: "/business-model", label: "Business Model" },
+  { href: "/business-model/access", label: "Business Profiles" },
   { href: "/saas/usage", label: "SaaS Usage & Cost" },
   { href: "/saas/billing", label: "SaaS Billing" },
   { href: "/saas/data-protection", label: "Data Protection" },

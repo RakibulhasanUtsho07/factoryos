@@ -36,6 +36,14 @@ const workspaces = [
     points: ["Provider staging evidence", "Writer principal inventory", "Copy-class coverage matrix"],
   },
   {
+    href: "/business-model/access",
+    eyebrow: "AI / BUSINESS GOVERNANCE",
+    title: "Business Profile Access",
+    description:
+      "Manage factory-scoped role grants for business blueprint targets and field-level visibility using the governed CBB access API.",
+    points: ["READ / EDIT / OWNER profiles", "Target and field scopes", "Audited grant and revoke"],
+  },
+  {
     href: "/wms",
     eyebrow: "WAREHOUSE OPERATIONS",
     title: "WMS Mobile Workbench",
@@ -68,7 +76,7 @@ export default function Home() {
             </p>
           </div>
 
-          <div className="grid gap-5 lg:grid-cols-3">
+          <div className="grid gap-5 lg:grid-cols-3 xl:grid-cols-4">
             {workspaces.map((workspace) => (
               <Link
                 key={workspace.href}
