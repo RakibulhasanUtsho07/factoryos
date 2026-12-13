@@ -186,9 +186,6 @@ export default function FactoryCommandCenterPage() {
   useEffect(() => {
     let live = true;
     if (!connected) {
-      setResources(emptyResources());
-      setLoading(false);
-      setRefreshedAt(null);
       return () => { live = false; };
     }
 
@@ -266,7 +263,7 @@ export default function FactoryCommandCenterPage() {
   }), [resources]);
 
   const summary = useMemo(
-    () => summarizeFactoryCommandCenter(input, refreshedAt ?? Date.now()),
+    () => summarizeFactoryCommandCenter(input, refreshedAt ?? 0),
     [input, refreshedAt],
   );
   const attention = useMemo(
