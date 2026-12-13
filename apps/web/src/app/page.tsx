@@ -12,6 +12,14 @@ import {
 
 const workspaces = [
   {
+    href: "/command-center",
+    eyebrow: "FACTORY OVERVIEW",
+    title: "Operations Command Center",
+    description:
+      "Review factory-scoped work queues across production, materials, safety, maintenance, quality, utilities and integrations.",
+    points: ["Live read-only snapshot", "Critical and overdue queues", "Permission-aware source status"],
+  },
+  {
     href: "/ai/agents",
     eyebrow: "AI GOVERNANCE",
     title: "Agent Control Center",
@@ -52,7 +60,7 @@ export default function Home() {
             </p>
           </div>
 
-          <div className="grid gap-5 lg:grid-cols-2">
+          <div className="grid gap-5 lg:grid-cols-3">
             {workspaces.map((workspace) => (
               <Link
                 key={workspace.href}
@@ -89,7 +97,6 @@ export default function Home() {
             ))}
           </div>
         </section>
-
 
         <section className="mt-9 rounded-2xl border border-blue-200 bg-blue-50 p-5 sm:flex sm:items-center sm:justify-between sm:gap-6">
           <div>

@@ -7,6 +7,7 @@ import { useFactoryOsSession } from "@/components/auth/factoryos-session-provide
 
 const navigation = [
   { href: "/", label: "Overview" },
+  { href: "/command-center", label: "Command Center" },
   { href: "/inventory", label: "Inventory" },
   { href: "/inventory/cycle-counts", label: "Cycle Counts" },
   { href: "/inventory/replenishment", label: "Replenishment" },
