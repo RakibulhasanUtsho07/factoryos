@@ -64,7 +64,7 @@ function clean(value) {
 }
 
 function getStatus(value) {
-  return clean(value?.status ?? value?.lifecycleStatus ?? value?.lifecycle_status).toUpperCase() || "NOT_RECORDED";
+  return clean(value?.status ?? value?.outcome ?? value?.lifecycleStatus ?? value?.lifecycle_status).toUpperCase() || "NOT_RECORDED";
 }
 
 export function backupAssuranceCategories() {

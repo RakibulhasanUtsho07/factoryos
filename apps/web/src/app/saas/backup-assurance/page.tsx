@@ -80,10 +80,6 @@ const TABS: Array<{ id: Tab; label: string; count: number }> = [
   { id: "EXTERNAL_COPIES", label: "External stores", count: STORE_KINDS.length },
 ];
 
-function object(value: unknown): Row {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Row : {};
-}
-
 function valueOf(value: unknown, fallback = "—"): string {
   if (typeof value === "string" && value.trim()) return value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
@@ -102,9 +98,9 @@ function messageOf(error: unknown): string {
 
 function statusClass(value: unknown): string {
   const status = valueOf(value, "NOT RECORDED").toUpperCase();
-  if (["ACCEPTED", "PASS", "SUPPORTED"].includes(status)) return "border-emerald-200 bg-emerald-50 text-emerald-800";
+  if (["ACCEPTED", "PASS", "SUPPORTED", "LOADED"].includes(status)) return "border-emerald-200 bg-emerald-50 text-emerald-800";
   if (["PENDING", "NOT_RUN", "UNRESOLVED"].includes(status)) return "border-amber-200 bg-amber-50 text-amber-900";
-  if (["REJECTED", "FAIL"].includes(status)) return "border-rose-200 bg-rose-50 text-rose-800";
+  if (["REJECTED", "FAIL", "UNAVAILABLE"].includes(status)) return "border-rose-200 bg-rose-50 text-rose-800";
   return "border-slate-200 bg-slate-100 text-slate-700";
 }
 
@@ -512,7 +508,7 @@ export default function BackupAssuranceWorkbenchPage() {
 
             {loadedInContext && !hasAnyEvidence ? (
               <Panel title="No evidence responses available" description="None of the six backup evidence endpoints returned a record for this category. No acceptance is inferred.">
-                <Empty>Open the Data Protection workbench to register governed evidence, or verify the deployment's configured provider and evidence sources.</Empty>
+                <Empty>Open the Data Protection workbench to register governed evidence, or verify the deployment&apos;s configured provider and evidence sources.</Empty>
               </Panel>
             ) : null}
           </>
