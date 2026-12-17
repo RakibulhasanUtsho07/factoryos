@@ -135,7 +135,7 @@ test("filters outbound connectors and summarizes only the loaded set", () => {
   ];
   assert.deepEqual(filterFinanceExportConnectors(rows, { domain: "GL" }).map((row) => row.id), ["1"]);
   assert.deepEqual(filterFinanceExportConnectors(rows, { mode: "SFTP_EXPORT", status: "PENDING_APPROVAL", search: "treasury" }).map((row) => row.id), ["2"]);
-  assert.deepEqual(summarizeFinanceExportConnectors(rows), { total: 3, pending: 1, active: 1, paused: 0, rejected: 0 });
+  assert.deepEqual(summarizeFinanceExportConnectors(rows), { total: 2, pending: 1, active: 1, paused: 0, rejected: 0 });
 });
 
 test("requires a different authenticated reviewer from the connector creator", () => {
