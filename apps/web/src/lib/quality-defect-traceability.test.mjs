@@ -57,7 +57,7 @@ test("rejects zero, negative, excessive precision and malformed affected quantit
   }
 });
 
-test("omits blank optional values and bounds notes and evidence references", () => {
+test("omits blank optional values and rejects oversized notes and evidence references", () => {
   const payload = buildQualityDefectLinkPayload({
     link_type: "WORK_ORDER",
     target_id: targetId,
@@ -66,14 +66,12 @@ test("omits blank optional values and bounds notes and evidence references", () 
     evidence_reference: "  ",
   });
   assert.deepEqual(payload, { link_type: "WORK_ORDER", target_id: targetId });
-  const bounded = buildQualityDefectLinkPayload({
-    link_type: "WORK_ORDER",
-    target_id: targetId,
-    notes: "n".repeat(2100),
-    evidence_reference: "e".repeat(1100),
-  });
-  assert.equal(String(bounded.notes).length, 2000);
-  assert.equal(String(bounded.evidence.reference).length, 1000);
+  assert.throws(() => buildQualityDefectLinkPayload({
+    link_type: "WORK_ORDER", target_id: targetId, notes: "n".repeat(2001),
+  }), /cannot exceed 2,000/);
+  assert.throws(() => buildQualityDefectLinkPayload({
+    link_type: "WORK_ORDER", target_id: targetId, evidence_reference: "e".repeat(1001),
+  }), /cannot exceed 1,000/);
 });
 
 test("normalizes the flattened traceability response and keeps server link metadata", () => {
