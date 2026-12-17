@@ -16,6 +16,7 @@ import {
   buildLegalHoldReleasePayload,
   buildMigrationTransitionPayload,
   buildMigrationValidationPayload,
+  buildSchemaCompatibilityRulePayload,
   buildRetentionPolicyPayload,
   buildRetentionRunPayload,
   buildTenantErasurePayload,
@@ -179,6 +180,15 @@ export default function SaasDataProtectionWorkbenchPage() {
   const [migrationManifest, setMigrationManifest] = useState("{}");
   const [migrationPreservationVerified, setMigrationPreservationVerified] = useState(false);
   const [migrationConfirmed, setMigrationConfirmed] = useState(false);
+  const [migrationToProcess, setMigrationToProcess] = useState<Row | null>(null);
+  const [migrationProcessConfirmed, setMigrationProcessConfirmed] = useState(false);
+
+  const [compatibilitySourceSchema, setCompatibilitySourceSchema] = useState("2.1.0");
+  const [compatibilityTargetSchema, setCompatibilityTargetSchema] = useState("2.2.0");
+  const [compatibilityDecision, setCompatibilityDecision] = useState("COMPATIBLE");
+  const [compatibilityCategories, setCompatibilityCategories] = useState<string[]>(["BUSINESS_DATA", "AUDIT_LOG", "EVIDENCE", "APPROVALS", "EFFECTIVE_DATED_MASTER_DATA", "IAM_ACCESS"]);
+  const [compatibilityMappingReference, setCompatibilityMappingReference] = useState("");
+  const [compatibilityReason, setCompatibilityReason] = useState("");
 
   const [targetId, setTargetId] = useState("");
   const [targetStoreKind, setTargetStoreKind] = useState("OBJECT_STORAGE");
@@ -219,6 +229,8 @@ export default function SaasDataProtectionWorkbenchPage() {
   const targets = canReadRetention ? list(visibleData.targets) : [];
   const exports = canReadTransfers ? list(visibleData.exports) : [];
   const migrations = canReadTransfers ? list(visibleData.migrations) : [];
+  const completedExports = exports.filter((item) => valueOf(item.status, "").toUpperCase() === "COMPLETED");
+  const migrationToProcessInScope = migrationToProcess?.__factoryId === activeFactoryId ? migrationToProcess : null;
   const compatibility = canReadTransfers ? list(visibleData.compatibility) : [];
   const financePolicies = canReadRetention ? list(visibleData.financePolicies) : [];
   const financeRuns = canReadRetention ? list(visibleData.financeRuns) : [];
@@ -540,18 +552,51 @@ export default function SaasDataProtectionWorkbenchPage() {
             source_transfer_id: migrationSourceId, target_schema_version: migrationSchema, reason: migrationReason,
             idempotency_key: idempotencyKey("tenant-migration"),
           })))}>
-            <Field label="Source transfer UUID"><input className={INPUT} value={migrationSourceId} onChange={(event) => setMigrationSourceId(event.target.value)} required /></Field>
+            <Field label="Completed source export"><select className={INPUT} value={migrationSourceId} onChange={(event) => setMigrationSourceId(event.target.value)} required><option value="">Select a completed, attested export</option>{completedExports.map((item, index) => <option key={valueOf(item.transferId ?? item.id, String(index))} value={valueOf(item.transferId ?? item.id)}>{valueOf(item.transferId ?? item.id)} · v{valueOf(item.version)} · {valueOf(item.sourceSchemaVersion ?? item.source_schema_version)}</option>)}</select></Field>
             <Field label="Target schema version"><input className={INPUT} value={migrationSchema} onChange={(event) => setMigrationSchema(event.target.value)} required pattern="^[0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8}$" /></Field>
+            {completedExports.length === 0 ? <p className="text-[10px] text-amber-800 sm:col-span-2">No completed export is available. Create and process an export before validating a migration.</p> : null}
             <Field label="Validation reason"><textarea className={AREA} value={migrationReason} onChange={(event) => setMigrationReason(event.target.value)} required minLength={3} /></Field>
             <button className={PRIMARY} disabled={busy}>Validate migration</button>
           </form>}
         </Panel>
-        <Panel title="Schema compatibility" subtitle="Published compatibility rules are shown as read-only decision evidence.">
-          {compatibility.length ? <div className="space-y-2">{compatibility.map((item, index) => <div key={valueOf(item.id, String(index))} className="rounded-lg border border-slate-200 p-3"><div className="flex flex-wrap items-center justify-between gap-2"><strong className="text-xs">{valueOf(item.sourceSchemaVersion ?? item.source_schema_version)} → {valueOf(item.targetSchemaVersion ?? item.target_schema_version)}</strong><Status value={item.decision} /></div><p className="mt-1 text-[10px] text-slate-500">{valueOf(item.requiredCategories ?? item.required_categories)}</p></div>)}</div> : <Empty>No compatibility rules returned.</Empty>}
+        <Panel title="Schema compatibility" subtitle="Rules are append-only per source/target schema pair. Migration validation uses the latest active server rule; INCOMPATIBLE decisions block migration.">
+          {!canWriteTransfers ? <Empty>Missing permission: saas.data_transfers.write.</Empty> : <form className="mb-4 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3" onSubmit={(event) => submit(event, "Schema compatibility rule registration", () => api().registerCompatibilityRule(buildSchemaCompatibilityRulePayload({
+            source_schema_version: compatibilitySourceSchema,
+            target_schema_version: compatibilityTargetSchema,
+            decision: compatibilityDecision,
+            required_categories: compatibilityCategories,
+            ...(compatibilityDecision === "TRANSFORM_REQUIRED" ? { mapping_reference: compatibilityMappingReference } : {}),
+            reason: compatibilityReason,
+            idempotency_key: idempotencyKey("schema-compatibility"),
+          })))}>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Source schema version"><input className={INPUT} value={compatibilitySourceSchema} onChange={(event) => setCompatibilitySourceSchema(event.target.value)} required pattern="^[0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8}$" /></Field>
+              <Field label="Target schema version"><input className={INPUT} value={compatibilityTargetSchema} onChange={(event) => setCompatibilityTargetSchema(event.target.value)} required pattern="^[0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8}$" /></Field>
+            </div>
+            <Field label="Compatibility decision"><select className={INPUT} value={compatibilityDecision} onChange={(event) => setCompatibilityDecision(event.target.value)}><option value="COMPATIBLE">Compatible</option><option value="TRANSFORM_REQUIRED">Transform required</option><option value="INCOMPATIBLE">Incompatible</option></select></Field>
+            {compatibilityDecision === "TRANSFORM_REQUIRED" ? <Field label="Opaque mapping reference" hint="Use a non-secret registry identifier. URLs and credentials are not accepted."><input className={INPUT} value={compatibilityMappingReference} onChange={(event) => setCompatibilityMappingReference(event.target.value)} required maxLength={200} pattern="^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$" /></Field> : null}
+            <MultiCategories value={compatibilityCategories} onChange={setCompatibilityCategories} label="Required dataset categories (all six preservation categories must remain selected)" />
+            <Field label="Rule reason"><textarea className={AREA} value={compatibilityReason} onChange={(event) => setCompatibilityReason(event.target.value)} required minLength={3} maxLength={1000} /></Field>
+            <button className={PRIMARY} disabled={busy || !canWriteTransfers}>Register immutable rule version</button>
+          </form>}
+          {compatibility.length ? <div className="space-y-2">{compatibility.map((item, index) => <div key={valueOf(item.id, String(index))} className="rounded-lg border border-slate-200 p-3"><div className="flex flex-wrap items-center justify-between gap-2"><strong className="text-xs">{valueOf(item.sourceSchemaVersion ?? item.source_schema_version)} → {valueOf(item.targetSchemaVersion ?? item.target_schema_version)}</strong><Status value={item.decision} /></div><p className="mt-1 text-[10px] text-slate-500">Rule {valueOf(item.ruleKey ?? item.rule_key)} · version {valueOf(item.version)} · {valueOf(item.requiredCategories ?? item.required_categories)}</p><p className="mt-1 text-[10px] text-slate-500">{valueOf(item.mappingReference ?? item.mapping_reference, "No transformation mapping reference")} · {valueOf(item.reason)}</p></div>)}</div> : <Empty>No compatibility rules returned. Migration validation will allow exact schema matches only until a rule is registered.</Empty>}
         </Panel>
       </div>
       <Panel title="Migration operations" subtitle="Each transition is optimistic-version checked. COMPLETE requires a target bundle and explicit preservation verification.">
-        {migrations.length ? <div className="space-y-2">{migrations.map((item, index) => <div key={valueOf(item.id, String(index))} className="rounded-xl border border-slate-200 p-3"><div className="flex flex-wrap items-center justify-between gap-2"><strong className="text-xs">{valueOf(item.transferId ?? item.id)}</strong><Status value={item.status} /></div><p className="mt-1 text-[10px] text-slate-500">Version {valueOf(item.version)} · {valueOf(item.sourceSchemaVersion ?? item.source_schema_version)} → {valueOf(item.targetSchemaVersion ?? item.target_schema_version)}</p><button type="button" className={SECONDARY + " mt-2"} onClick={() => { setSelectedTransfer({ ...item, __factoryId: activeFactoryId }); setMigrationAction("START"); setMigrationActionReason(""); setMigrationConfirmed(false); }}>Prepare transition…</button></div>)}</div> : <Empty>No migration operations returned.</Empty>}
+        {migrations.length ? <div className="space-y-2">{migrations.map((item, index) => {
+          const status = valueOf(item.status, "").toUpperCase();
+          const transferId = valueOf(item.transferId ?? item.id);
+          const processable = status === "VALIDATED" || status === "IN_PROGRESS";
+          return <div key={valueOf(item.id, String(index))} className="rounded-xl border border-slate-200 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2"><strong className="text-xs">{transferId}</strong><Status value={item.status} /></div>
+            <p className="mt-1 text-[10px] text-slate-500">Version {valueOf(item.version)} · {valueOf(item.sourceSchemaVersion ?? item.source_schema_version)} → {valueOf(item.targetSchemaVersion ?? item.target_schema_version)} · compatibility {valueOf(item.compatibilityDecision ?? item.compatibility_decision)}</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button type="button" className={SECONDARY} disabled={busy || !canReadTransfers} onClick={() => { setSelectedTransfer({ ...item, __factoryId: activeFactoryId }); void perform("Migration history", async () => { const value = await api().listTransferHistory(transferId); setTransferHistory({ factoryId: activeFactoryId, data: value }); return value; }, false); }}>History</button>
+              {processable ? <button type="button" className={DANGER} disabled={busy || !canExecuteTransfers} onClick={() => { setMigrationToProcess({ ...item, __factoryId: activeFactoryId }); setMigrationProcessConfirmed(false); }}>Prepare import…</button> : null}
+              <button type="button" className={SECONDARY} onClick={() => { setSelectedTransfer({ ...item, __factoryId: activeFactoryId }); setMigrationAction("START"); setMigrationActionReason(""); setMigrationConfirmed(false); }}>Prepare transition…</button>
+            </div>
+          </div>;
+        })}</div> : <Empty>No migration operations returned.</Empty>}
         {selectedTransferInScope && (selectedTransferInScope.operationType === "MIGRATION" || selectedTransferInScope.operation_type === "MIGRATION") ? <form className="mt-4 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4" onSubmit={(event) => submit(event, "Migration transition", () => api().transitionMigration(valueOf(selectedTransferInScope.transferId ?? selectedTransferInScope.id), buildMigrationTransitionPayload({
           action: migrationAction, expected_version: selectedTransferInScope.version, reason: migrationActionReason,
           idempotency_key: idempotencyKey("migration-transition"),
@@ -569,6 +614,18 @@ export default function SaasDataProtectionWorkbenchPage() {
           <div className="flex flex-wrap gap-2"><button className={migrationAction === "COMPLETE" || migrationAction === "CANCEL" || migrationAction === "FAIL" ? DANGER : PRIMARY} disabled={busy || !canExecuteTransfers || !migrationConfirmed || (migrationAction === "COMPLETE" && !migrationPreservationVerified)}>Apply migration transition</button><button type="button" className={SECONDARY} onClick={() => setSelectedTransfer(null)}>Cancel</button></div>
         </form> : null}
       </Panel>
+      {migrationToProcessInScope ? <Panel title="Authorize tenant migration import" subtitle="The governed worker starts a validated migration when needed, imports its attested source bundle through the registered target adapter, verifies required preservation counts and records the final ledger state.">
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-3">
+          <p className="text-xs font-bold text-amber-950">Migration {valueOf(migrationToProcessInScope.transferId ?? migrationToProcessInScope.id)}</p>
+          <p className="mt-1 text-[11px] leading-5 text-amber-900">Source {valueOf(migrationToProcessInScope.sourceSchemaVersion ?? migrationToProcessInScope.source_schema_version)} → target {valueOf(migrationToProcessInScope.targetSchemaVersion ?? migrationToProcessInScope.target_schema_version)} · current status {valueOf(migrationToProcessInScope.status)} · version {valueOf(migrationToProcessInScope.version)}</p>
+          <p className="mt-2 text-[11px] leading-5 text-amber-900">This invokes the registered migration target adapter and may write tenant data to the destination. If the required adapter or IAM portability checks are unavailable, the API fails closed and records the operation outcome.</p>
+        </div>
+        <label className="mt-3 flex items-start gap-2 text-xs leading-5 text-rose-800"><input type="checkbox" checked={migrationProcessConfirmed} onChange={(event) => setMigrationProcessConfirmed(event.target.checked)} />I independently verified this tenant, the completed source export, target schema and destination authorization. I explicitly authorize the migration import.</label>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" className={DANGER} disabled={busy || !canExecuteTransfers || !migrationProcessConfirmed} onClick={() => { const id = valueOf(migrationToProcessInScope.transferId ?? migrationToProcessInScope.id); void perform("Tenant migration processing", () => api().processMigration(id)).then(() => { setMigrationToProcess(null); setMigrationProcessConfirmed(false); }); }}>Authorize migration import</button>
+          <button type="button" className={SECONDARY} disabled={busy} onClick={() => { setMigrationToProcess(null); setMigrationProcessConfirmed(false); }}>Cancel</button>
+        </div>
+      </Panel> : null}
       {currentTransferHistory !== null ? <Panel title="Selected transfer history"><JsonPanel title="History response" data={currentTransferHistory} /></Panel> : null}
     </div> : null}
 

@@ -2,6 +2,7 @@ const DATASET_CATEGORIES = new Set([
   "BUSINESS_DATA", "AUDIT_LOG", "EVIDENCE", "APPROVALS", "EFFECTIVE_DATED_MASTER_DATA",
   "AI_CONTEXT", "LEARNING_EVALUATION", "INTEGRATION_METADATA", "FILE_REFERENCES", "IAM_ACCESS",
 ]);
+const REQUIRED_TRANSFER_CATEGORIES = ["BUSINESS_DATA", "AUDIT_LOG", "EVIDENCE", "APPROVALS", "EFFECTIVE_DATED_MASTER_DATA", "IAM_ACCESS"];
 const DISPOSITIONS = new Set(["DELETE", "ANONYMIZE", "REVIEW"]);
 const EXTERNAL_STORE_KINDS = new Set(["OBJECT_STORAGE", "CACHE", "SEARCH_INDEX", "VECTOR_STORE", "LEARNING_ARTIFACT", "EXTERNAL_PROVIDER", "REPLICA", "BACKUP"]);
 const REVIEW_DECISIONS = new Set(["APPROVE", "REJECT"]);
@@ -171,6 +172,36 @@ export function buildExternalTargetReviewPayload(input = {}) {
     reason: reason(input.reason),
   };
 }
+export function buildSchemaCompatibilityRulePayload(input = {}) {
+  const source = schemaVersion(input.source_schema_version, "source_schema_version");
+  const target = schemaVersion(input.target_schema_version, "target_schema_version");
+  if (source === target) throw new Error("source_schema_version and target_schema_version must differ.");
+  const decision = enumValue(input.decision, new Set(["COMPATIBLE", "TRANSFORM_REQUIRED", "INCOMPATIBLE"]), "decision");
+  if (!Array.isArray(input.required_categories) || input.required_categories.length < 6 || input.required_categories.length > 10) {
+    throw new Error("Select all six mandatory preservation categories and no more than ten categories.");
+  }
+  const categories = input.required_categories.map(category);
+  if (new Set(categories).size !== categories.length) throw new Error("required_categories must be unique.");
+  const missing = REQUIRED_TRANSFER_CATEGORIES.filter((item) => !categories.includes(item));
+  if (missing.length) throw new Error("required_categories must include every mandatory preservation category: " + missing.join(", ") + ".");
+  let mappingReference;
+  if (decision === "TRANSFORM_REQUIRED") {
+    mappingReference = text(input.mapping_reference, "mapping_reference", 1, 200);
+    if (!SAFE_CODE.test(mappingReference)) throw new Error("mapping_reference must be an opaque identifier, not a URL or secret.");
+  } else if (input.mapping_reference !== undefined && input.mapping_reference !== null && input.mapping_reference !== "") {
+    throw new Error("mapping_reference is permitted only for TRANSFORM_REQUIRED decisions.");
+  }
+  return {
+    source_schema_version: source,
+    target_schema_version: target,
+    decision,
+    required_categories: categories,
+    ...(mappingReference ? { mapping_reference: mappingReference } : {}),
+    reason: reason(input.reason),
+    idempotency_key: key(input.idempotency_key),
+  };
+}
+
 export function buildTenantExportPayload(input = {}) {
   const payload = {
     source_schema_version: schemaVersion(input.source_schema_version, "source_schema_version"),
@@ -284,6 +315,7 @@ export function createSaasDataProtectionClient(request) {
     processMigration: (id) => post(transfers + "/migrations/" + encodedId(id, "transferId") + "/process", {}),
     transitionMigration: (id, body) => post(transfers + "/migrations/" + encodedId(id, "transferId") + "/transitions", body),
     listTransferHistory: (id) => get(transfers + "/" + encodedId(id, "transferId") + "/history"),
+    registerCompatibilityRule: (body) => post(transfers + "/compatibility-rules", body),
     listCompatibilityRules: () => get(transfers + "/compatibility-rules"),
     latestBackupProviderAcceptance: (categoryCode) => get(retention + "/backup-provider-acceptances/" + encodeURIComponent(category(categoryCode)) + "/latest"),
     currentBackupProviderAcceptance: (categoryCode) => get(retention + "/backup-provider-acceptances/" + encodeURIComponent(category(categoryCode)) + "/current"),

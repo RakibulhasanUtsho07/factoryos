@@ -12,6 +12,7 @@ import {
   buildLegalHoldReleasePayload,
   buildMigrationTransitionPayload,
   buildMigrationValidationPayload,
+  buildSchemaCompatibilityRulePayload,
   buildRetentionPolicyPayload,
   buildRetentionRunPayload,
   buildTenantErasurePayload,
@@ -113,6 +114,51 @@ test("finance retention policies use positive bounded days and maker-checker dec
   assert.equal(buildFinanceRetentionRunPayload({ mode: "DRY_RUN", expected_policy_version: 1, ...common }).mode, "DRY_RUN");
 });
 
+test("schema compatibility rules enforce immutable schema-pair and preservation contracts", () => {
+  const requiredCategories = ["BUSINESS_DATA", "AUDIT_LOG", "EVIDENCE", "APPROVALS", "EFFECTIVE_DATED_MASTER_DATA", "IAM_ACCESS"];
+  const compatible = buildSchemaCompatibilityRulePayload({
+    source_schema_version: "2.1.0",
+    target_schema_version: "2.2.0",
+    decision: "COMPATIBLE",
+    required_categories: requiredCategories,
+    ...common,
+  });
+  assert.equal(compatible.decision, "COMPATIBLE");
+  assert.deepEqual(compatible.required_categories, requiredCategories);
+  assert.equal(compatible.mapping_reference, undefined);
+  const transform = buildSchemaCompatibilityRulePayload({
+    source_schema_version: "2.1.0",
+    target_schema_version: "3.0.0",
+    decision: "TRANSFORM_REQUIRED",
+    required_categories: [...requiredCategories, "AI_CONTEXT"],
+    mapping_reference: "mapping.release-2-to-3",
+    ...common,
+  });
+  assert.equal(transform.mapping_reference, "mapping.release-2-to-3");
+  assert.throws(() => buildSchemaCompatibilityRulePayload({
+    source_schema_version: "2.1.0", target_schema_version: "2.1.0",
+    decision: "COMPATIBLE", required_categories: requiredCategories, ...common,
+  }), /must differ/);
+  assert.throws(() => buildSchemaCompatibilityRulePayload({
+    source_schema_version: "2.1.0", target_schema_version: "2.2.0",
+    decision: "COMPATIBLE", required_categories: requiredCategories.slice(0, 5), ...common,
+  }), /six mandatory/);
+  assert.throws(() => buildSchemaCompatibilityRulePayload({
+    source_schema_version: "2.1.0", target_schema_version: "2.2.0",
+    decision: "TRANSFORM_REQUIRED", required_categories: requiredCategories, ...common,
+  }), /mapping_reference/);
+  assert.throws(() => buildSchemaCompatibilityRulePayload({
+    source_schema_version: "2.1.0", target_schema_version: "2.2.0",
+    decision: "COMPATIBLE", required_categories: requiredCategories,
+    mapping_reference: "mapping-not-allowed", ...common,
+  }), /only for TRANSFORM_REQUIRED/);
+  assert.throws(() => buildSchemaCompatibilityRulePayload({
+    source_schema_version: "2.1.0", target_schema_version: "2.2.0",
+    decision: "TRANSFORM_REQUIRED", required_categories: requiredCategories,
+    mapping_reference: "https://example.com/secret", ...common,
+  }), /opaque identifier/);
+});
+
 test("client delegates authenticated requests to exact v2 routes and URL-encodes IDs", async () => {
   const calls = [];
   const client = createSaasDataProtectionClient(async (path, options = {}) => {
@@ -126,6 +172,7 @@ test("client delegates authenticated requests to exact v2 routes and URL-encodes
   await client.createExport({ source_schema_version: "2.1.0" });
   await client.transitionMigration(id, { action: "START", expected_version: 1 });
   await client.currentBackupCopyClassCoverage("EVIDENCE");
+  await client.registerCompatibilityRule({ decision: "COMPATIBLE" });
   assert.equal(calls[0].path, "/v2/saas/data-retention/policies/history?categoryCode=AUDIT_LOG");
   assert.equal(calls[1].path, "/v2/saas/data-retention/policies");
   assert.equal(calls[2].path, "/v2/saas/data-retention/legal-holds/" + id + "/release");
@@ -133,6 +180,8 @@ test("client delegates authenticated requests to exact v2 routes and URL-encodes
   assert.equal(calls[4].path, "/v2/saas/data-transfers/exports");
   assert.equal(calls[5].path, "/v2/saas/data-transfers/migrations/" + id + "/transitions");
   assert.equal(calls[6].path, "/v2/saas/data-retention/backup-copy-classes/EVIDENCE/current");
+  assert.equal(calls[7].path, "/v2/saas/data-transfers/compatibility-rules");
+  assert.equal(calls[7].options.method, "POST");
   assert.equal(calls[1].options.method, "POST");
 });
 
