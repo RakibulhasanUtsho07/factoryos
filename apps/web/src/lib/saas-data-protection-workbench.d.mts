@@ -32,6 +32,7 @@ export interface SaasDataProtectionClient {
   processMigration(id: string): Promise<unknown>;
   transitionMigration(id: string, body: DataProtectionPayload): Promise<unknown>;
   listTransferHistory(id: string): Promise<unknown>;
+  registerCompatibilityRule(body: DataProtectionPayload): Promise<unknown>;
   listCompatibilityRules(): Promise<unknown>;
   latestBackupProviderAcceptance(categoryCode: string): Promise<unknown>;
   currentBackupProviderAcceptance(categoryCode: string): Promise<unknown>;
@@ -51,6 +52,7 @@ export function buildErasureExecutionPayload(input?: DataProtectionPayload): Dat
 export function buildErasurePropagationPayload(input?: DataProtectionPayload): DataProtectionPayload;
 export function buildExternalTargetPayload(input?: DataProtectionPayload): DataProtectionPayload;
 export function buildExternalTargetReviewPayload(input?: DataProtectionPayload): DataProtectionPayload;
+export function buildSchemaCompatibilityRulePayload(input?: DataProtectionPayload): DataProtectionPayload;
 export function buildTenantExportPayload(input?: DataProtectionPayload): DataProtectionPayload;
 export function buildMigrationValidationPayload(input?: DataProtectionPayload): DataProtectionPayload;
 export function buildMigrationTransitionPayload(input?: DataProtectionPayload): DataProtectionPayload;
