@@ -287,9 +287,6 @@ export default function QualityDefectTraceabilityPage() {
           </div>
           <div className="flex flex-wrap gap-2">
             <Link href="/quality" className={SECONDARY}>Quality Management</Link>
-            <button type="button" onClick={() => setSelectedInspectionId((current) => current)} disabled={!ready || loadingInspections || loadingDetail || loadingTrace} className={SECONDARY}>
-              Current selection
-            </button>
           </div>
         </div>
         <div className="mt-5 flex flex-wrap gap-2 text-[10px] font-semibold text-slate-600">
