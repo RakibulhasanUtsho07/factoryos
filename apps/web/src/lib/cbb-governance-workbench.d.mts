@@ -52,6 +52,10 @@ export interface CbbGovernanceClient {
   getProcess(query: CbbProcessQuery): Promise<unknown>;
   listVersions(): Promise<unknown>;
   listEvidence(query?: CbbEvidenceQuery): Promise<unknown>;
+  listRestrictedEvidence(query?: CbbEvidenceQuery): Promise<unknown>;
+  getEvidenceHistory(input: CbbEvidenceHistoryQuery): Promise<unknown>;
+  createEvidence(input: CbbCreateEvidenceInput): Promise<unknown>;
+  createEvidenceLink(input: CbbCreateEvidenceLinkInput): Promise<unknown>;
   listConflicts(query?: CbbConflictQuery): Promise<unknown>;
   listStaleness(): Promise<unknown>;
   listTerminology(query?: CbbTerminologyQuery): Promise<unknown>;
@@ -102,3 +106,41 @@ export interface CbbRejectChangeProposalInput {
 }
 
 export const cbbChangeProposalStatuses: readonly CbbChangeProposalStatus[];
+
+
+export type CbbEvidenceVisibility = "INTERNAL" | "RESTRICTED";
+export type CbbEvidenceLinkType = "SUPPORTS" | "CONTRADICTS" | "SUPERSEDES" | "RELATED_TO";
+
+export interface CbbEvidenceHistoryQuery {
+  evidenceId: string;
+  visibility?: CbbEvidenceVisibility;
+}
+
+export interface CbbCreateEvidenceInput {
+  sourceType: string;
+  sourceRef: string;
+  sourceKey?: string;
+  sourceSystem?: string;
+  sourceRecordId?: string;
+  sourceVersion?: string;
+  sourceUri?: string;
+  sourceTimestamp: string;
+  contentHash: string;
+  evidenceGrade?: string;
+  confidence?: number;
+  state?: CbbEvidenceState;
+  visibility?: CbbEvidenceVisibility;
+  metadata?: Record<string, unknown>;
+  supersedesEvidenceId?: string;
+}
+
+export interface CbbCreateEvidenceLinkInput {
+  evidenceId: string;
+  targetType: CbbTargetType;
+  targetId: string;
+  linkType: CbbEvidenceLinkType;
+  reason?: string;
+}
+
+export const cbbEvidenceLinkTypes: readonly CbbEvidenceLinkType[];
+export const cbbEvidenceVisibilities: readonly CbbEvidenceVisibility[];
