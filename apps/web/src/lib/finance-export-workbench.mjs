@@ -14,7 +14,7 @@ const DOMAIN_FACT_TYPES = {
   BANK_RECONCILIATION: ["BANK_BALANCE"],
   TAX_EINVOICE: ["TAX_LIABILITY"],
 };
-const SECRET_REFERENCE = /^(vault|secret):\\/\\/[A-Za-z0-9._/-]+$/;
+const SECRET_REFERENCE = /^(vault|secret):\/\/[A-Za-z0-9._/-]+$/;
 const SENSITIVE_KEY = /(password|token|secret|credential|private.?key|api.?key|authorization|cookie|client.?secret|access.?key)/i;
 
 function clean(value) {
@@ -80,7 +80,7 @@ function sftpConfiguration(value) {
   const username = required(config.username, "SFTP username", 1, 64);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(username)) throw new Error("SFTP username is invalid.");
   const remoteDirectory = required(config.remote_directory, "Remote directory", 1, 512);
-  if (!remoteDirectory.startsWith("/") || remoteDirectory.includes("\\\\") ||
+  if (!remoteDirectory.startsWith("/") || remoteDirectory.includes("\\") ||
       remoteDirectory.split("/").some((segment) => segment === "." || segment === "..") ||
       Array.from(remoteDirectory).some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) {
     throw new Error("SFTP remote directory must be an absolute normalized path without traversal segments.");
@@ -104,7 +104,7 @@ function dateBound(value, field, endOfDay) {
   const raw = clean(value);
   if (!raw) return undefined;
   let parsed;
-  if (/^\\d{4}-\\d{2}-\\d{2}$/.test(raw)) {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
     parsed = new Date(raw + (endOfDay ? "T23:59:59.999Z" : "T00:00:00.000Z"));
     if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== raw) {
       throw new Error(field + " must be a valid calendar date.");
