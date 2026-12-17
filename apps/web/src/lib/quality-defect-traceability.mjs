@@ -47,12 +47,14 @@ export function buildQualityDefectLinkPayload(input = {}) {
   const rawQuantity = text(input.affected_quantity);
   const notes = text(input.notes);
   const evidenceReference = text(input.evidence_reference);
+  if (notes.length > 2000) throw new Error("Link notes cannot exceed 2,000 characters.");
+  if (evidenceReference.length > 1000) throw new Error("Evidence reference cannot exceed 1,000 characters.");
   return {
     link_type: linkType,
     target_id: targetId,
     ...(rawQuantity ? { affected_quantity: quantity(rawQuantity) } : {}),
-    ...(notes ? { notes: notes.slice(0, 2000) } : {}),
-    ...(evidenceReference ? { evidence: { reference: evidenceReference.slice(0, 1000) } } : {}),
+    ...(notes ? { notes } : {}),
+    ...(evidenceReference ? { evidence: { reference: evidenceReference } } : {}),
   };
 }
 
