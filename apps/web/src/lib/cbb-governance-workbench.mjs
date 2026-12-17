@@ -298,8 +298,10 @@ export function createCbbGovernanceClient({ request }) {
     } = {}) {
       const evidenceId = uuid(evidenceIdInput, "Evidence ID");
       const targetType = enumValue(targetTypeInput, TARGET_TYPES, "Evidence target type");
+      if (!targetType) throw new Error("Evidence target type is required.");
       const targetId = uuid(targetIdInput, "Evidence target ID");
       const linkType = enumValue(linkTypeInput, EVIDENCE_LINK_TYPES, "Evidence link type");
+      if (!linkType) throw new Error("Evidence link type is required.");
       const reason = reasonInput === undefined || reasonInput === null ? undefined : String(reasonInput).trim();
       if (reason && reason.length > 1000) throw new Error("Evidence link reason cannot exceed 1000 characters.");
       return sessionRequest(root + "/evidence/" + evidenceId + "/links", {
