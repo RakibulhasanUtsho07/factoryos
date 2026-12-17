@@ -200,9 +200,9 @@ export default function PolicyApprovalGovernanceWorkbenchPage() {
           }),
       );
     };
-    run("Risk classes", permissions.riskRead, "/admin/v1/risk-classes" + buildPolicyListQuery({}, "risk-classes"));
-    run("Policies", permissions.policyRead, "/admin/v1/policies" + buildPolicyListQuery({}, "policies"));
-    run("Approvals", permissions.approvalRead, "/admin/v1/approvals" + buildPolicyListQuery({}, "approvals"));
+    run("Risk classes", permissions.riskRead, "/admin/v1/risk-classes" + buildPolicyListQuery({}, "risk-classes"), setRiskClasses);
+    run("Policies", permissions.policyRead, "/admin/v1/policies" + buildPolicyListQuery({}, "policies"), setPolicies);
+    run("Approvals", permissions.approvalRead, "/admin/v1/approvals" + buildPolicyListQuery({}, "approvals"), setApprovals);
     await Promise.all(jobs);
     setLoadedTenantId(tenantId);
     if (errors.length) setNotice({ tone: "warning", message: errors.join(" · ") });
@@ -605,7 +605,7 @@ export default function PolicyApprovalGovernanceWorkbenchPage() {
                   <p className="mt-3 text-[10px] font-bold uppercase tracking-wider text-slate-500">Risk class</p>
                   <p className="mt-1 text-xs text-slate-700">{display(object(evaluation.risk).class, "None / not resolved")}</p>
                   <p className="mt-3 text-[10px] font-bold uppercase tracking-wider text-slate-500">Policy reference</p>
-                  <p className="mt-1 break-all font-mono text-[10px] text-slate-700">{display(object(evaluation.risk).policyRef ? object(evaluation.risk).policyRef.id : "", "No matching policy")}</p>
+                  <p className="mt-1 break-all font-mono text-[10px] text-slate-700">{display(object(object(evaluation.risk).policyRef).id, "No matching policy")}</p>
                 </div>
                 {evaluation.policy ? <div><p className="mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-500">Matched policy</p><JsonPreview value={evaluation.policy} /></div> : null}
               </div>
