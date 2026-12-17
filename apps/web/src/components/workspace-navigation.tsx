@@ -19,6 +19,7 @@ const navigation = [
   { href: "/growth", label: "Growth Intelligence" },
   { href: "/growth/forecast-calibration", label: "Forecast Calibration" },
   { href: "/finance/close", label: "Finance Close" },
+  { href: "/finance/insights", label: "Finance Costing & Working Capital" },
   { href: "/finance/connectors", label: "Finance Data Integration" },
   { href: "/finance/exports", label: "Finance Outbound Exports" },
   { href: "/procurement", label: "Procurement & Suppliers" },
