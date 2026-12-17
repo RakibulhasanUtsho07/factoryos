@@ -55,6 +55,7 @@ const navigation = [
   { href: "/saas/releases", label: "Release & Deployment" },
   { href: "/saas/sandboxes", label: "Sandbox Governance" },
   { href: "/admin/governance", label: "Identity & Governance" },
+  { href: "/admin/policy-governance", label: "Policy & Approvals" },
 ] as const;
 
 export function WorkspaceNavigation() {
