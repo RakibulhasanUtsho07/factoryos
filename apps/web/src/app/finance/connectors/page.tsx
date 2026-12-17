@@ -249,16 +249,18 @@ export default function FinanceConnectorGovernancePage() {
   }, [loadReconciliations]);
 
   useEffect(() => {
-    setPendingFilePayload(null);
-    setValidationReport(null);
-    setSelectedFile(null);
-    if (selectedConnector && ["FILE_IMPORT", "ERP_IMPORT", "SFTP_IMPORT"].includes(selectedConnector.integration_mode) && canReadFacts) {
-      const timer = window.setTimeout(() => { void loadFileHistory(selectedConnector.id); }, 0);
-      return () => window.clearTimeout(timer);
-    }
-    setReports([]);
-    setReceipts([]);
-    return undefined;
+    const selectedId = selectedConnector?.id ?? "";
+    const selectedMode = selectedConnector?.integration_mode ?? "";
+    const connectorId = ["FILE_IMPORT", "ERP_IMPORT", "SFTP_IMPORT"].includes(selectedMode) && canReadFacts
+      ? selectedId
+      : "";
+    const timer = window.setTimeout(() => {
+      setPendingFilePayload(null);
+      setValidationReport(null);
+      setSelectedFile(null);
+      void loadFileHistory(connectorId);
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [selectedConnector?.id, selectedConnector?.integration_mode, canReadFacts, loadFileHistory]);
 
   async function createConnector(event: FormEvent<HTMLFormElement>) {
@@ -631,7 +633,7 @@ export default function FinanceConnectorGovernancePage() {
                     </div>
                   ) : null}
                   {selectedConnector.status === "PENDING_APPROVAL" && selectedConnector.created_by_user_id === currentUserId ? (
-                    <p className="mt-3 rounded-lg bg-amber-50 p-3 text-[11px] leading-5 text-amber-900">The API requires a different user to approve or reject the connector creator's submission.</p>
+                    <p className="mt-3 rounded-lg bg-amber-50 p-3 text-[11px] leading-5 text-amber-900">The API requires a different user to approve or reject the connector creator&apos;s submission.</p>
                   ) : null}
                   {selectedConnector.status === "PENDING_APPROVAL" && canApproveConnectors && !canReviewFinanceConnector(selectedConnector, currentUserId) ? (
                     <p className="mt-3 rounded-lg bg-slate-50 p-3 text-[11px] text-slate-600">An independent reviewer identity is required before a decision can be submitted.</p>
@@ -720,7 +722,7 @@ export default function FinanceConnectorGovernancePage() {
             ) : fileMode ? (
               <form onSubmit={validateSelectedFile} className="mt-4 space-y-3">
                 <div className="rounded-lg border border-blue-100 bg-blue-50/50 p-3 text-[11px] leading-5 text-blue-900">
-                  The selected file is held in this page's memory only. Maximum 2 MiB. The API validates file structure, domain mapping and source references before allowing commit.
+                  The selected file is held in this page&apos;s memory only. Maximum 2 MiB. The API validates file structure, domain mapping and source references before allowing commit.
                 </div>
                 <Field label="External batch reference">
                   <input required maxLength={200} value={externalBatchRef} onChange={(event) => setExternalBatchRef(event.target.value)} className={inputClass} placeholder="AP-2026-12-15-BATCH-01" />
