@@ -377,3 +377,15 @@ test("evidence links reject invalid UUIDs, relation types and excessive reasons 
   }), /1000 characters/i);
   assert.equal(calls.length, 0);
 });
+
+
+test("evidence link requires explicit target and relationship types", async () => {
+  const { client, calls } = createClient();
+  await assert.rejects(client.createEvidenceLink({
+    evidenceId: VERSION_ID, targetType: "", targetId: TARGET_ID, linkType: "SUPPORTS",
+  }), /target type is required/i);
+  await assert.rejects(client.createEvidenceLink({
+    evidenceId: VERSION_ID, targetType: "ENTITY", targetId: TARGET_ID, linkType: "",
+  }), /link type is required/i);
+  assert.equal(calls.length, 0);
+});
