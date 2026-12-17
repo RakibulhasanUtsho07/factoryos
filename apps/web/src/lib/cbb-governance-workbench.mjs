@@ -17,6 +17,8 @@ const TARGET_TYPES = Object.freeze([
 ]);
 const CONFLICT_STATUSES = Object.freeze(["OPEN", "RESOLVED", "DISMISSED"]);
 const CHANGE_PROPOSAL_STATUSES = Object.freeze(["PENDING", "APPROVED", "REJECTED", "CANCELLED"]);
+const EVIDENCE_LINK_TYPES = Object.freeze(["SUPPORTS", "CONTRADICTS", "SUPERSEDES", "RELATED_TO"]);
+const EVIDENCE_VISIBILITIES = Object.freeze(["INTERNAL", "RESTRICTED"]);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function requiredRequest(request) {
@@ -99,12 +101,17 @@ export function createCbbGovernanceClient({ request }) {
 
     async listEvidence({
       state: stateInput,
+      sourceType: sourceTypeInput,
       targetType: targetTypeInput,
       targetId: targetIdInput,
       limit: limitInput = 50,
       offset: offsetInput = 0,
     } = {}) {
       const state = enumValue(stateInput, EVIDENCE_STATES, "Evidence state");
+      const sourceType = sourceTypeInput === undefined || sourceTypeInput === null || sourceTypeInput === ""
+        ? undefined
+        : String(sourceTypeInput).trim().toUpperCase();
+      if (sourceType && sourceType.length > 100) throw new Error("Evidence source type cannot exceed 100 characters.");
       const targetType = enumValue(targetTypeInput, TARGET_TYPES, "Evidence target type");
       const targetId = targetIdInput === undefined || targetIdInput === null || targetIdInput === ""
         ? undefined
@@ -115,6 +122,7 @@ export function createCbbGovernanceClient({ request }) {
       const bounds = listBounds(limitInput, offsetInput);
       return sessionRequest(root + "/evidence" + queryString([
         ["state", state],
+        ["source_type", sourceType],
         ["target_type", targetType],
         ["target_id", targetId],
         ["limit", bounds.limit],
@@ -153,6 +161,156 @@ export function createCbbGovernanceClient({ request }) {
       return sessionRequest(root + "/terminology" + queryString([
         ["search", search],
       ]));
+    },
+
+
+    async listRestrictedEvidence({
+      state: stateInput,
+      sourceType: sourceTypeInput,
+      targetType: targetTypeInput,
+      targetId: targetIdInput,
+      limit: limitInput = 50,
+      offset: offsetInput = 0,
+    } = {}) {
+      const state = enumValue(stateInput, EVIDENCE_STATES, "Evidence state");
+      const sourceType = sourceTypeInput === undefined || sourceTypeInput === null || sourceTypeInput === ""
+        ? undefined
+        : String(sourceTypeInput).trim().toUpperCase();
+      if (sourceType && sourceType.length > 100) throw new Error("Evidence source type cannot exceed 100 characters.");
+      const targetType = enumValue(targetTypeInput, TARGET_TYPES, "Evidence target type");
+      const targetId = targetIdInput === undefined || targetIdInput === null || targetIdInput === ""
+        ? undefined
+        : uuid(targetIdInput, "Evidence target ID");
+      if ((targetType === undefined) !== (targetId === undefined)) {
+        throw new Error("Evidence target type and target ID must be supplied together.");
+      }
+      const bounds = listBounds(limitInput, offsetInput);
+      return sessionRequest(root + "/evidence/restricted" + queryString([
+        ["state", state],
+        ["source_type", sourceType],
+        ["target_type", targetType],
+        ["target_id", targetId],
+        ["limit", bounds.limit],
+        ["offset", bounds.offset],
+      ]));
+    },
+
+    async getEvidenceHistory({ evidenceId: evidenceIdInput, visibility: visibilityInput = "INTERNAL" } = {}) {
+      const evidenceId = uuid(evidenceIdInput, "Evidence ID");
+      const visibility = enumValue(visibilityInput, EVIDENCE_VISIBILITIES, "Evidence visibility");
+      const path = visibility === "RESTRICTED"
+        ? root + "/evidence/restricted/" + evidenceId + "/history"
+        : root + "/evidence/" + evidenceId + "/history";
+      return sessionRequest(path);
+    },
+
+    async createEvidence({
+      sourceType: sourceTypeInput,
+      sourceRef: sourceRefInput,
+      sourceKey: sourceKeyInput,
+      sourceSystem: sourceSystemInput,
+      sourceRecordId: sourceRecordIdInput,
+      sourceVersion: sourceVersionInput,
+      sourceUri: sourceUriInput,
+      sourceTimestamp: sourceTimestampInput,
+      contentHash: contentHashInput,
+      evidenceGrade: evidenceGradeInput,
+      confidence: confidenceInput,
+      state: stateInput = "PROPOSED",
+      visibility: visibilityInput = "INTERNAL",
+      metadata: metadataInput = {},
+      supersedesEvidenceId: supersedesEvidenceIdInput,
+    } = {}) {
+      const requiredText = (value, label, max) => {
+        const text = typeof value === "string" ? value.trim() : "";
+        if (!text || text.length > max) throw new Error(label + " must contain 1-" + max + " characters.");
+        return text;
+      };
+      const optionalText = (value, label, max) => {
+        if (value === undefined || value === null || value === "") return undefined;
+        return requiredText(value, label, max);
+      };
+      const sourceType = requiredText(sourceTypeInput, "Evidence source type", 100).toUpperCase();
+      const sourceRef = requiredText(sourceRefInput, "Evidence source reference", 1000);
+      const sourceKey = optionalText(sourceKeyInput, "Evidence source key", 1000);
+      const sourceSystem = optionalText(sourceSystemInput, "Source system", 150);
+      const sourceRecordId = optionalText(sourceRecordIdInput, "Source record ID", 300);
+      const sourceVersion = optionalText(sourceVersionInput, "Source version", 150);
+      const sourceUri = optionalText(sourceUriInput, "Source URI", 2000);
+      if (sourceUri) {
+        let parsed;
+        try { parsed = new URL(sourceUri); } catch { throw new Error("Source URI must be a valid HTTP(S) URL."); }
+        if (!["http:", "https:"].includes(parsed.protocol)) throw new Error("Source URI must use HTTP or HTTPS.");
+      }
+      const sourceTimestamp = requiredText(sourceTimestampInput, "Source timestamp", 80);
+      if (!/(?:Z|[+-]\d{2}:\d{2})$/i.test(sourceTimestamp) || !Number.isFinite(Date.parse(sourceTimestamp))) {
+        throw new Error("Source timestamp must be ISO-8601 with an explicit timezone.");
+      }
+      const contentHash = requiredText(contentHashInput, "SHA-256 content hash", 64).toLowerCase();
+      if (!/^[a-f0-9]{64}$/.test(contentHash)) throw new Error("SHA-256 content hash must contain exactly 64 hexadecimal characters.");
+      const evidenceGrade = optionalText(evidenceGradeInput, "Evidence grade", 50)?.toUpperCase();
+      const confidence = confidenceInput === undefined || confidenceInput === null || confidenceInput === ""
+        ? undefined
+        : Number(confidenceInput);
+      if (confidence !== undefined && (!Number.isFinite(confidence) || confidence < 0 || confidence > 1)) {
+        throw new Error("Confidence must be between 0 and 1.");
+      }
+      const state = enumValue(stateInput, EVIDENCE_STATES, "Evidence state");
+      const visibility = enumValue(visibilityInput, EVIDENCE_VISIBILITIES, "Evidence visibility");
+      const metadata = metadataInput === null || metadataInput === undefined ? {} : metadataInput;
+      if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+        throw new Error("Evidence metadata must be a JSON object.");
+      }
+      if (new TextEncoder().encode(JSON.stringify(metadata)).length > 16384) {
+        throw new Error("Evidence metadata cannot exceed 16 KiB.");
+      }
+      const supersedesEvidenceId = supersedesEvidenceIdInput
+        ? uuid(supersedesEvidenceIdInput, "Superseded evidence ID")
+        : undefined;
+      return sessionRequest(root + "/evidence", {
+        method: "POST",
+        body: {
+          source_type: sourceType,
+          source_ref: sourceRef,
+          ...(sourceKey ? { source_key: sourceKey } : {}),
+          ...(sourceSystem ? { source_system: sourceSystem } : {}),
+          ...(sourceRecordId ? { source_record_id: sourceRecordId } : {}),
+          ...(sourceVersion ? { source_version: sourceVersion } : {}),
+          ...(sourceUri ? { source_uri: sourceUri } : {}),
+          source_timestamp: sourceTimestamp,
+          content_hash: contentHash,
+          ...(evidenceGrade ? { evidence_grade: evidenceGrade } : {}),
+          ...(confidence !== undefined ? { confidence } : {}),
+          ...(state ? { state } : {}),
+          ...(visibility ? { visibility } : {}),
+          metadata,
+          ...(supersedesEvidenceId ? { supersedes_evidence_id: supersedesEvidenceId } : {}),
+        },
+      });
+    },
+
+    async createEvidenceLink({
+      evidenceId: evidenceIdInput,
+      targetType: targetTypeInput,
+      targetId: targetIdInput,
+      linkType: linkTypeInput,
+      reason: reasonInput,
+    } = {}) {
+      const evidenceId = uuid(evidenceIdInput, "Evidence ID");
+      const targetType = enumValue(targetTypeInput, TARGET_TYPES, "Evidence target type");
+      const targetId = uuid(targetIdInput, "Evidence target ID");
+      const linkType = enumValue(linkTypeInput, EVIDENCE_LINK_TYPES, "Evidence link type");
+      const reason = reasonInput === undefined || reasonInput === null ? undefined : String(reasonInput).trim();
+      if (reason && reason.length > 1000) throw new Error("Evidence link reason cannot exceed 1000 characters.");
+      return sessionRequest(root + "/evidence/" + evidenceId + "/links", {
+        method: "POST",
+        body: {
+          target_type: targetType,
+          target_id: targetId,
+          link_type: linkType,
+          ...(reason ? { reason } : {}),
+        },
+      });
     },
 
     async listChangeProposals({
@@ -236,3 +394,6 @@ export const cbbEvidenceStates = EVIDENCE_STATES;
 export const cbbTargetTypes = TARGET_TYPES;
 export const cbbConflictStatuses = CONFLICT_STATUSES;
 export const cbbChangeProposalStatuses = CHANGE_PROPOSAL_STATUSES;
+
+export const cbbEvidenceLinkTypes = EVIDENCE_LINK_TYPES;
+export const cbbEvidenceVisibilities = EVIDENCE_VISIBILITIES;
