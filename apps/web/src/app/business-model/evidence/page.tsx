@@ -191,6 +191,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
     setEvidenceState("PROPOSED");
     setCreateVisibility(visibility);
     setSupersedesEvidenceId(display(evidence.id, ""));
+    setSourceTimestamp(localDateTime());
     setRevisionMode(true);
     setNotice({ tone: "success", message: "Revision mode: the source key and prior evidence record are retained. Enter the new timestamp and content hash." });
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -284,9 +285,15 @@ export default function BusinessModelEvidenceWorkbenchPage() {
                 <label className="block text-xs font-semibold text-slate-700">Source type
                   <input className={FIELD + " mt-1.5"} value={sourceType} onChange={(e) => setSourceType(e.target.value)} required maxLength={100} disabled={busy || revisionMode} />
                 </label>
-                <label className="block text-xs font-semibold text-slate-700">Source reference
-                  <input className={FIELD + " mt-1.5"} value={sourceRef} onChange={(e) => setSourceRef(e.target.value)} required maxLength={1000} disabled={busy || revisionMode} placeholder="Document code, record key or source URI" />
-                </label>
+                {revisionMode ? (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+                    Existing source reference retained for this revision. The reference itself is intentionally not shown.
+                  </div>
+                ) : (
+                  <label className="block text-xs font-semibold text-slate-700">Source reference
+                    <input className={FIELD + " mt-1.5"} value={sourceRef} onChange={(e) => setSourceRef(e.target.value)} required maxLength={1000} disabled={busy} placeholder="Document code, record key or source URI" />
+                  </label>
+                )}
                 <label className="block text-xs font-semibold text-slate-700">Source key <span className="font-normal text-slate-500">(optional stable revision key)</span>
                   <input className={FIELD + " mt-1.5"} value={sourceKey} onChange={(e) => setSourceKey(e.target.value)} maxLength={1000} disabled={busy || revisionMode} />
                 </label>
