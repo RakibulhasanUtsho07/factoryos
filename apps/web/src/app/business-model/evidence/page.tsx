@@ -402,7 +402,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
                       </div>
                     </div>
                     <div className="mt-3 flex flex-wrap gap-2">
-                      {links.map((link, linkIndex) => <span key={display(link.id, String(linkIndex))} className="rounded-full border border-blue-200 bg-blue-50 px-2.5 py-1 text-[10px] font-semibold text-blue-800">{display(link.linkType).replaceAll("_", " ")} · {display(link.targetType).replaceAll("_", " ")}</span>)}
+                      {links.map((link, linkIndex) => <span key={display(link.id, String(linkIndex))} className="rounded-full border border-blue-200 bg-blue-50 px-2.5 py-1 text-[10px] font-semibold text-blue-800">{display(link.link_type, display(link.linkType)).replaceAll("_", " ")} · {display(link.target_type, display(link.targetType)).replaceAll("_", " ")}</span>)}
                       {links.length === 0 ? <span className="text-xs text-slate-500">No visible target links</span> : null}
                     </div>
                     <div className="mt-4 flex flex-wrap gap-2 border-t border-slate-100 pt-3">
