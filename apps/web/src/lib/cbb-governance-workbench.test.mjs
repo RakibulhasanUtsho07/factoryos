@@ -137,3 +137,113 @@ test("governance client requires the shared authenticated session request", () =
     /authenticated.*session/i,
   );
 });
+
+
+test("change proposal listing applies backend filters and bounded pagination", async () => {
+  const { client, calls } = createClient();
+  await client.listChangeProposals({
+    status: "pending",
+    targetType: "entity",
+    limit: 25,
+    offset: 50,
+  });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/changes?status=PENDING&target_type=ENTITY&limit=25&offset=50",
+    options: {},
+  }]);
+});
+
+test("change proposal listing rejects unsupported filters and out-of-range pagination", async () => {
+  const { client, calls } = createClient();
+  await assert.rejects(client.listChangeProposals({ status: "IN_REVIEW" }), /Change proposal status/i);
+  await assert.rejects(client.listChangeProposals({ targetType: "CUSTOMER" }), /target type/i);
+  await assert.rejects(client.listChangeProposals({ limit: 101 }), /between 1 and 100/i);
+  await assert.rejects(client.listChangeProposals({ offset: 100001 }), /between 0 and 100000/i);
+  assert.equal(calls.length, 0);
+});
+
+test("change proposal creation serializes the exact backend DTO", async () => {
+  const { client, calls } = createClient();
+  await client.createChangeProposal({
+    targetType: "entity",
+    targetId: TARGET_ID.toUpperCase(),
+    proposalType: "UPDATE_ATTRIBUTE",
+    proposedState: "proposed",
+    proposedPayload: { attribute: "name", value: "Finished Goods" },
+    reason: "Align the canonical label with the approved process glossary.",
+  });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/changes",
+    options: {
+      method: "POST",
+      body: {
+        target_type: "ENTITY",
+        target_id: TARGET_ID,
+        proposal_type: "UPDATE_ATTRIBUTE",
+        proposed_state: "PROPOSED",
+        proposed_payload: { attribute: "name", value: "Finished Goods" },
+        reason: "Align the canonical label with the approved process glossary.",
+      },
+    },
+  }]);
+});
+
+test("change proposal creation permits a null target for a new blueprint object", async () => {
+  const { client, calls } = createClient();
+  await client.createChangeProposal({
+    targetType: "ENTITY",
+    proposalType: "CREATE_ENTITY",
+    proposedPayload: { name: "Finished Goods", code: "FG" },
+  });
+  assert.deepEqual(calls[0].options.body, {
+    target_type: "ENTITY",
+    proposal_type: "CREATE_ENTITY",
+    proposed_payload: { name: "Finished Goods", code: "FG" },
+  });
+});
+
+test("change proposal creation rejects invalid target, state, type, payload and reason", async () => {
+  const { client, calls } = createClient();
+  await assert.rejects(client.createChangeProposal({
+    targetType: "ENTITY", proposalType: "CREATE", targetId: "not-a-uuid",
+  }), /target ID/i);
+  await assert.rejects(client.createChangeProposal({
+    targetType: "ENTITY", proposalType: "CREATE", proposedState: "UNKNOWN",
+  }), /Proposed evidence state/i);
+  await assert.rejects(client.createChangeProposal({
+    targetType: "ENTITY", proposalType: " ",
+  }), /Proposal type is required/i);
+  await assert.rejects(client.createChangeProposal({
+    targetType: "ENTITY", proposalType: "x".repeat(101),
+  }), /100 characters/i);
+  await assert.rejects(client.createChangeProposal({
+    targetType: "ENTITY", proposalType: "CREATE", proposedPayload: [],
+  }), /JSON object/i);
+  await assert.rejects(client.createChangeProposal({
+    targetType: "ENTITY", proposalType: "CREATE", reason: "x".repeat(2001),
+  }), /2000 characters/i);
+  assert.equal(calls.length, 0);
+});
+
+test("change proposal approval uses UUID-normalized endpoint and optional decision reason", async () => {
+  const { client, calls } = createClient();
+  await client.approveChangeProposal({
+    proposalId: VERSION_ID.toUpperCase(),
+    reason: "Evidence and target ownership verified.",
+  });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/changes/" + VERSION_ID + "/approve",
+    options: { method: "POST", body: { reason: "Evidence and target ownership verified." } },
+  }]);
+});
+
+test("change proposal rejection requires a bounded reason", async () => {
+  const { client, calls } = createClient();
+  await assert.rejects(client.rejectChangeProposal({ proposalId: VERSION_ID, reason: " " }), /reason is required/i);
+  await assert.rejects(client.rejectChangeProposal({ proposalId: VERSION_ID, reason: "x".repeat(2001) }), /2000 characters/i);
+  await client.rejectChangeProposal({ proposalId: VERSION_ID, reason: "Target evidence is insufficient." });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/changes/" + VERSION_ID + "/reject",
+    options: { method: "POST", body: { reason: "Target evidence is insufficient." } },
+  }]);
+});
