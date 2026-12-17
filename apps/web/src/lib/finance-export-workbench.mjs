@@ -106,7 +106,9 @@ function dateBound(value, field, endOfDay) {
   let parsed;
   if (/^\\d{4}-\\d{2}-\\d{2}$/.test(raw)) {
     parsed = new Date(raw + (endOfDay ? "T23:59:59.999Z" : "T00:00:00.000Z"));
-    if (parsed.toISOString().slice(0, 10) !== raw) throw new Error(field + " must be a valid calendar date.");
+    if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== raw) {
+      throw new Error(field + " must be a valid calendar date.");
+    }
   } else {
     parsed = new Date(raw);
     if (!Number.isFinite(parsed.getTime())) throw new Error(field + " must be a valid date/time.");
@@ -150,6 +152,10 @@ export function buildFinanceExportConnectorPayload(input = {}) {
   const sourceSystem = required(input.source_system, "Source system", 2, 120);
   const domain = enumValue(input.domain, "connector domain", DOMAINS);
   const integrationMode = enumValue(input.integration_mode, "export integration mode", EXPORT_MODES);
+  const hasEndpoint = Boolean(clean(input.endpoint_url));
+  if (integrationMode !== "ERP_EXPORT" && hasEndpoint) {
+    throw new Error("Only ERP_EXPORT connectors accept an HTTPS endpoint.");
+  }
   const endpoint = integrationMode === "ERP_EXPORT" ? httpsEndpoint(input.endpoint_url) : undefined;
   const secret = secretReference(input.secret_reference, integrationMode === "ERP_EXPORT" || integrationMode === "SFTP_EXPORT");
   let configuration = safeObject(input.configuration);
@@ -216,8 +222,9 @@ export function filterFinanceExportConnectors(rows = [], filters = {}) {
 }
 
 export function summarizeFinanceExportConnectors(rows = []) {
-  const summary = { total: rows.length, pending: 0, active: 0, paused: 0, rejected: 0 };
-  for (const row of rows) {
+  const outboundRows = rows.filter((row) => EXPORT_MODES.includes(String(row.integration_mode ?? "").toUpperCase()));
+  const summary = { total: outboundRows.length, pending: 0, active: 0, paused: 0, rejected: 0 };
+  for (const row of outboundRows) {
     const status = String(row.status ?? "").toUpperCase();
     if (status === "PENDING_APPROVAL") summary.pending += 1;
     else if (status === "ACTIVE") summary.active += 1;
