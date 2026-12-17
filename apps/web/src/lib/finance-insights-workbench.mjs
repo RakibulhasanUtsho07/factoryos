@@ -1,4 +1,4 @@
-const DATE = /^\\d{4}-\\d{2}-\\d{2}$/;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const CURRENCY = /^[A-Z]{3}$/;
 
 function clean(value) {
@@ -76,10 +76,10 @@ export function normalizeFinanceInsights(value) {
 export function formatFinanceAmount(value) {
   if (value === null || value === undefined || value === "") return "—";
   const raw = String(value).trim();
-  const match = raw.match(/^(-?)(\\d+)(\\.\\d+)?$/);
+  const match = raw.match(/^(-?)(\d+)(\.\d+)?$/);
   if (!match) return raw;
   const sign = match[1];
-  const whole = match[2].replace(/\\B(?=(\\d{3})+(?!\\d))/g, ",");
+  const whole = match[2].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   return sign + whole + (match[3] ?? "");
 }
 
