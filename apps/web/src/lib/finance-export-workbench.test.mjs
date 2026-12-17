@@ -79,7 +79,7 @@ test("builds SFTP_EXPORT with strict allow-list, normalized path and pinned host
   assert.equal(result.configuration.port, 22);
   assert.equal(result.configuration.remote_directory, "/outgoing/finance");
   assert.throws(() => buildFinanceExportConnectorPayload({ ...base, configuration: { ...sftpConfig, remote_directory: "/outgoing/../secrets" } }), /traversal/);
-  assert.throws(() => buildFinanceExportConnectorPayload({ ...base, configuration: { ...sftpConfig, remote_directory: "/outgoing\\\\finance" } }), /normalized path/);
+  assert.throws(() => buildFinanceExportConnectorPayload({ ...base, configuration: { ...sftpConfig, remote_directory: "/outgoing\\finance" } }), /normalized path/);
   assert.throws(() => buildFinanceExportConnectorPayload({ ...base, configuration: { ...sftpConfig, host_key_sha256: "" } }), /required/);
   assert.throws(() => buildFinanceExportConnectorPayload({ ...base, configuration: { ...sftpConfig, unknown: true } }), /unsupported field/);
   assert.throws(() => buildFinanceExportConnectorPayload({ ...base, endpoint_url: "https://sftp.example.com" }), /Only ERP_EXPORT/);
