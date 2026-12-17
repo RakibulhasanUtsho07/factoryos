@@ -212,7 +212,10 @@ export default function PolicyApprovalGovernanceWorkbenchPage() {
     permissions.riskRead, permissions.policyRead, permissions.approvalRead,
   ]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void load(); }, 0);
+    return () => window.clearTimeout(timer);
+  }, [load]);
 
   async function perform(action: () => Promise<unknown>, successMessage: string) {
     setBusy(true);
