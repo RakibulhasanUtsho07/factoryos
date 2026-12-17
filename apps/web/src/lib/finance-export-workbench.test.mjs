@@ -62,8 +62,8 @@ test("builds ERP_EXPORT only with HTTPS and a secret-manager reference", () => {
   assert.throws(() => buildFinanceExportConnectorPayload({ ...base, endpoint_url: "http://erp.example.com" }), /HTTPS/);
   assert.throws(() => buildFinanceExportConnectorPayload({ ...base, endpoint_url: "https://user:pass@erp.example.com" }), /credentials/);
   assert.throws(() => buildFinanceExportConnectorPayload({ ...base, endpoint_url: "https://erp.example.com?api_key=bad" }), /query parameters/);
-  assert.throws(() => buildFinanceExportConnectorPayload({ ...base, secret_reference: "plaintext" }), /vault:\/\/ or secret:\/\//);
-  assert.throws(() => buildFinanceExportConnectorPayload({ ...base, secret_reference: "" }), /vault:\/\/ or secret:\/\//);
+  assert.throws(() => buildFinanceExportConnectorPayload({ ...base, secret_reference: "plaintext" }), /Secret reference/);
+  assert.throws(() => buildFinanceExportConnectorPayload({ ...base, secret_reference: "" }), /Secret reference/);
 });
 
 test("builds SFTP_EXPORT with strict allow-list, normalized path and pinned host key", () => {
@@ -79,9 +79,10 @@ test("builds SFTP_EXPORT with strict allow-list, normalized path and pinned host
   assert.equal(result.configuration.port, 22);
   assert.equal(result.configuration.remote_directory, "/outgoing/finance");
   assert.throws(() => buildFinanceExportConnectorPayload({ ...base, configuration: { ...sftpConfig, remote_directory: "/outgoing/../secrets" } }), /traversal/);
+  assert.throws(() => buildFinanceExportConnectorPayload({ ...base, configuration: { ...sftpConfig, remote_directory: "/outgoing\\\\finance" } }), /normalized path/);
   assert.throws(() => buildFinanceExportConnectorPayload({ ...base, configuration: { ...sftpConfig, host_key_sha256: "" } }), /required/);
   assert.throws(() => buildFinanceExportConnectorPayload({ ...base, configuration: { ...sftpConfig, unknown: true } }), /unsupported field/);
-  assert.throws(() => buildFinanceExportConnectorPayload({ ...base, endpoint_url: "https://sftp.example.com" }), /does not use|unsupported|configuration/i);
+  assert.throws(() => buildFinanceExportConnectorPayload({ ...base, endpoint_url: "https://sftp.example.com" }), /Only ERP_EXPORT/);
 });
 
 test("rejects CUSTOM domains and credential-like configuration keys", () => {
