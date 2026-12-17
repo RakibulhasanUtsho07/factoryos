@@ -27,6 +27,7 @@ export interface CbbProcessQuery {
 
 export interface CbbEvidenceQuery {
   state?: CbbEvidenceState;
+  sourceType?: string;
   targetType?: CbbTargetType;
   targetId?: string;
   limit?: number;
