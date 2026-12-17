@@ -73,7 +73,7 @@ test("omits blank optional values and bounds notes and evidence references", () 
     evidence_reference: "e".repeat(1100),
   });
   assert.equal(String(bounded.notes).length, 2000);
-  assert.equal(String((bounded.evidence as Record<string, unknown>).reference).length, 1000);
+  assert.equal(String(bounded.evidence.reference).length, 1000);
 });
 
 test("normalizes the flattened traceability response and keeps server link metadata", () => {
