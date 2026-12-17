@@ -16,6 +16,7 @@ const TARGET_TYPES = Object.freeze([
   "EXCEPTION",
 ]);
 const CONFLICT_STATUSES = Object.freeze(["OPEN", "RESOLVED", "DISMISSED"]);
+const CHANGE_PROPOSAL_STATUSES = Object.freeze(["PENDING", "APPROVED", "REJECTED", "CANCELLED"]);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function requiredRequest(request) {
@@ -153,9 +154,85 @@ export function createCbbGovernanceClient({ request }) {
         ["search", search],
       ]));
     },
+
+    async listChangeProposals({
+      status: statusInput,
+      targetType: targetTypeInput,
+      limit: limitInput = 50,
+      offset: offsetInput = 0,
+    } = {}) {
+      const status = enumValue(statusInput, CHANGE_PROPOSAL_STATUSES, "Change proposal status");
+      const targetType = enumValue(targetTypeInput, TARGET_TYPES, "Change proposal target type");
+      const limit = boundedInteger(limitInput, "Page limit", 1, 100);
+      const offset = boundedInteger(offsetInput, "Page offset", 0, 100000);
+      return sessionRequest(root + "/changes" + queryString([
+        ["status", status],
+        ["target_type", targetType],
+        ["limit", limit],
+        ["offset", offset],
+      ]));
+    },
+
+    async createChangeProposal({
+      targetType: targetTypeInput,
+      targetId: targetIdInput,
+      proposalType: proposalTypeInput,
+      proposedState: proposedStateInput,
+      proposedPayload: proposedPayloadInput = {},
+      reason: reasonInput,
+    } = {}) {
+      const targetType = enumValue(targetTypeInput, TARGET_TYPES, "Change proposal target type");
+      if (!targetType) throw new Error("Change proposal target type is required.");
+      const targetId = targetIdInput === undefined || targetIdInput === null || targetIdInput === ""
+        ? undefined
+        : uuid(targetIdInput, "Change proposal target ID");
+      const proposalType = typeof proposalTypeInput === "string" ? proposalTypeInput.trim() : "";
+      if (!proposalType || proposalType.length > 100) {
+        throw new Error("Proposal type is required and cannot exceed 100 characters.");
+      }
+      const proposedState = enumValue(proposedStateInput, EVIDENCE_STATES, "Proposed evidence state");
+      if (proposedPayloadInput === null || typeof proposedPayloadInput !== "object" || Array.isArray(proposedPayloadInput)) {
+        throw new Error("Proposed payload must be a JSON object.");
+      }
+      const reason = reasonInput === undefined || reasonInput === null ? undefined : String(reasonInput).trim();
+      if (reason && reason.length > 2000) throw new Error("Proposal reason cannot exceed 2000 characters.");
+      return sessionRequest(root + "/changes", {
+        method: "POST",
+        body: {
+          target_type: targetType,
+          ...(targetId ? { target_id: targetId } : {}),
+          proposal_type: proposalType,
+          ...(proposedState ? { proposed_state: proposedState } : {}),
+          proposed_payload: proposedPayloadInput,
+          ...(reason ? { reason } : {}),
+        },
+      });
+    },
+
+    async approveChangeProposal({ proposalId: proposalIdInput, reason: reasonInput } = {}) {
+      const proposalId = uuid(proposalIdInput, "Change proposal ID");
+      const reason = reasonInput === undefined || reasonInput === null ? undefined : String(reasonInput).trim();
+      if (reason && reason.length > 2000) throw new Error("Decision reason cannot exceed 2000 characters.");
+      return sessionRequest(root + "/changes/" + proposalId + "/approve", {
+        method: "POST",
+        body: reason ? { reason } : {},
+      });
+    },
+
+    async rejectChangeProposal({ proposalId: proposalIdInput, reason: reasonInput } = {}) {
+      const proposalId = uuid(proposalIdInput, "Change proposal ID");
+      const reason = typeof reasonInput === "string" ? reasonInput.trim() : "";
+      if (!reason) throw new Error("A decision reason is required when rejecting a proposal.");
+      if (reason.length > 2000) throw new Error("Decision reason cannot exceed 2000 characters.");
+      return sessionRequest(root + "/changes/" + proposalId + "/reject", {
+        method: "POST",
+        body: { reason },
+      });
+    },
   });
 }
 
 export const cbbEvidenceStates = EVIDENCE_STATES;
 export const cbbTargetTypes = TARGET_TYPES;
 export const cbbConflictStatuses = CONFLICT_STATUSES;
+export const cbbChangeProposalStatuses = CHANGE_PROPOSAL_STATUSES;
