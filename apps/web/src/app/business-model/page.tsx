@@ -519,6 +519,9 @@ export default function CbbGovernanceWorkbenchPage() {
           <Link href="/business-model/changes" className="inline-flex min-h-9 items-center rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50">
             Change proposals
           </Link>
+          <Link href="/business-model/evidence" className="inline-flex min-h-9 items-center rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+            Evidence intake
+          </Link>
           <Button variant="outline" onClick={refresh} disabled={!connected}>
             Refresh
           </Button>
