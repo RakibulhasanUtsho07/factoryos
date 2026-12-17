@@ -20,6 +20,7 @@ const navigation = [
   { href: "/growth/forecast-calibration", label: "Forecast Calibration" },
   { href: "/finance/close", label: "Finance Close" },
   { href: "/finance/connectors", label: "Finance Data Integration" },
+  { href: "/finance/exports", label: "Finance Outbound Exports" },
   { href: "/procurement", label: "Procurement & Suppliers" },
   { href: "/production", label: "Production & Shop Floor" },
   { href: "/ehs", label: "EHS Safety & Compliance" },
