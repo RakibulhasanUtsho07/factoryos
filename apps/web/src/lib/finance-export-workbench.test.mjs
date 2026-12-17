@@ -58,7 +58,7 @@ test("builds ERP_EXPORT only with HTTPS and a secret-manager reference", () => {
     endpoint_url: "https://erp.example.com/api/finance",
     secret_reference: "vault://finance/erp-outbound",
   };
-  assert.equal(buildFinanceExportConnectorPayload(base).endpoint_url, base.endpoint_url + "/");
+  assert.equal(buildFinanceExportConnectorPayload(base).endpoint_url, base.endpoint_url);
   assert.throws(() => buildFinanceExportConnectorPayload({ ...base, endpoint_url: "http://erp.example.com" }), /HTTPS/);
   assert.throws(() => buildFinanceExportConnectorPayload({ ...base, endpoint_url: "https://user:pass@erp.example.com" }), /credentials/);
   assert.throws(() => buildFinanceExportConnectorPayload({ ...base, endpoint_url: "https://erp.example.com?api_key=bad" }), /query parameters/);
