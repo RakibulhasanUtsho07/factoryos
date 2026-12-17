@@ -12,6 +12,7 @@ function clean(value) {
 }
 function required(value, field, min = 1, max = 255) {
   const result = clean(value);
+  if (!result) throw new Error(field + " is required.");
   if (result.length < min || result.length > max) {
     throw new Error(field + " must contain " + min + "–" + max + " characters.");
   }
@@ -193,7 +194,8 @@ export function buildFinanceFileValidationPayload(input = {}) {
 
 export function buildFinanceFileImportCommitPayload(input = {}) {
   const validation = buildFinanceFileValidationPayload(input);
-  const reportId = required(input.validation_report_id, "Validation report ID", 36, 36);
+  const reportId = clean(input.validation_report_id);
+  if (!reportId) throw new Error("Validation report ID is required.");
   if (!UUID.test(reportId)) throw new Error("Validation report ID must be a UUID.");
   return { ...validation, validation_report_id: reportId.toLowerCase() };
 }
