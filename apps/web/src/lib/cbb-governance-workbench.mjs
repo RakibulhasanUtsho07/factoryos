@@ -533,8 +533,10 @@ export function createCbbGovernanceClient({ request }) {
       description: descriptionInput,
       metadata: metadataInput = {},
     } = {}) {
-      const sourceType = enumValue(sourceTypeInput, IMPACT_SOURCE_TYPES, "Impact source type");
-      if (!sourceType) throw new Error("Impact source type is required and cannot be BLUEPRINT.");
+      const rawSourceType = String(sourceTypeInput ?? "").trim().toUpperCase();
+      if (rawSourceType === "BLUEPRINT") throw new Error("Impact source type cannot be BLUEPRINT.");
+      const sourceType = enumValue(rawSourceType, IMPACT_SOURCE_TYPES, "Impact source type");
+      if (!sourceType) throw new Error("Impact source type is required.");
       const sourceId = uuid(sourceIdInput, "Impact source ID");
       const impactedType = enumValue(impactedTypeInput, IMPACT_TARGET_TYPES, "Impacted type");
       if (!impactedType) throw new Error("Impacted type is required.");
