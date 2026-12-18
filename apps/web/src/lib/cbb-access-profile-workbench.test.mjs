@@ -111,10 +111,10 @@ test("offers blueprint, entity, relation and process target options from scoped 
     model: { blueprint: { id: roleId } },
     businessMap: { nodes: [{ id: targetId, name: "Purchase Order" }] },
   });
-  assert.deepEqual(options, [{ id: targetId, label: "Purchase Order", detail: "" }]);
+  assert.deepEqual(options, [{ id: targetId, targetType: "ENTITY", label: "Purchase Order", detail: "" }]);
   assert.deepEqual(buildCbbAccessTargetOptions({
     targetType: "BLUEPRINT", model: { blueprint: { id: roleId } },
-  }), [{ id: roleId, label: "Active factory blueprint", detail: "" }]);
+  }), [{ id: roleId, targetType: "BLUEPRINT", label: "Active factory blueprint", detail: "" }]);
 });
 
 test("returns no discovered options for object kinds not supplied by the map view", () => {

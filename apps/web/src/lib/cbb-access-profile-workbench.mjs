@@ -112,6 +112,7 @@ export function buildCbbAccessTargetOptions({ targetType, model, businessMap, pr
     .filter((row) => typeof row.id === "string" && UUID_PATTERN.test(row.id))
     .map((row) => ({
       id: row.id.toLowerCase(),
+      targetType: type,
       label: labelOf(row, type + " " + row.id.slice(0, 8)),
       detail: type === "ENTITY"
         ? String(row.type ?? row.entity_type ?? "")
