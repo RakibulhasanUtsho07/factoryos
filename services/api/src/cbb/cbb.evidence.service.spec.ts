@@ -382,7 +382,7 @@ describe('CbbEvidenceService', () => {
 
   it('lists only current-rights documents with the latest independently accepted authenticity check and no content bytes', async () => {
     query.mockResolvedValueOnce({ rows: [] } as never);
-    const result = await service.listImportableResearchDocuments({ tenantId, factoryId, userId }, 10);
+    const result = await service.listImportableResearchDocuments({ tenantId, factoryId, userId }, 10, 20);
     expect(result).toEqual({ items: [], total: 0, truncated: false, limit: 10 });
     const sql = String(query.mock.calls[0]?.[0]);
     expect(sql).toContain("s.access_status='APPROVED'");
@@ -391,6 +391,8 @@ describe('CbbEvidenceService', () => {
     expect(sql).toContain("auth.decision='ACCEPT'");
     expect(sql).toContain("ORDER BY c.checked_at DESC,c.id DESC LIMIT 1");
     expect(sql).toContain("COUNT(*) OVER()::int AS total_count");
+    expect(sql).toContain("LIMIT $2 OFFSET $3");
+    expect(query.mock.calls[0]?.[1]).toEqual([tenantId, 11, 20]);
     expect(sql).toContain('research_source_document_content');
     expect(sql).not.toContain('raw_content');
     expect(sql).not.toContain('SELECT d.extracted_text');

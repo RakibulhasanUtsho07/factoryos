@@ -82,3 +82,6 @@ The source row is locked while the document, rights and authenticity gates are r
 Imported evidence is always **PROPOSED** and **RESTRICTED**. The Research authenticity acceptance establishes a provider identity match; it does not establish the truth of a claim about a CBB process or entity. The import stores the document digest, extracted-text digest, parser version and review provenance but never the document content. A CBB reviewer must assess and link the evidence through the normal governance lifecycle. Rights revocation later purges the Research document content according to the Research source lifecycle; the restricted CBB provenance record remains a digest-only historical receipt, not an entitlement to retrieve or reuse the document.
 
 API additions: GET /v1/business-model/evidence/research-sources (reviewer-only eligible document directory) and POST /v1/business-model/evidence/research-import (reviewer-only atomic import and target linkage).
+
+
+The eligible-document directory is paged with a maximum page size of 100 and a bounded offset (0–100,000). Its window count returns the exact total independently of the current page, so clients can distinguish a genuinely empty registry from a later page. The UI provides previous/next controls and retains the same tenant/factory and eligibility filters on every page.

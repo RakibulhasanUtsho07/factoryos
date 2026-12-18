@@ -454,7 +454,7 @@ export class CbbController {
   @RequireFactoryScope()
   async listImportableResearchDocuments(@Req() request: FactoryOsRequest,@Query() query: ListCbbResearchImportDocumentsQueryDto) {
     const context=this.getAuthenticatedFactoryContext(request);
-    return this.cbbEvidenceService.listImportableResearchDocuments(context,query.limit);
+    return this.cbbEvidenceService.listImportableResearchDocuments(context,query.limit,query.offset);
   }
 
   @Post('evidence/research-import')

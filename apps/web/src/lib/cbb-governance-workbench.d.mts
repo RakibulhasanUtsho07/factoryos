@@ -56,7 +56,7 @@ export interface CbbGovernanceClient {
   getProcess(query: CbbProcessQuery): Promise<unknown>;
   listVersions(): Promise<unknown>;
   listAccessTargets(): Promise<unknown>;
-  listImportableResearchDocuments(query?: { limit?: number }): Promise<unknown>;
+  listImportableResearchDocuments(query?: { limit?: number; offset?: number }): Promise<unknown>;
   importResearchDocument(input: CbbImportResearchEvidenceInput): Promise<unknown>;
   listEvidence(query?: CbbEvidenceQuery): Promise<unknown>;
   listRestrictedEvidence(query?: CbbEvidenceQuery): Promise<unknown>;

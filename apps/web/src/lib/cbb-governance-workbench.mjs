@@ -111,9 +111,10 @@ export function createCbbGovernanceClient({ request }) {
       return sessionRequest(root + "/access/targets");
     },
 
-    async listImportableResearchDocuments({ limit: limitInput = 50 } = {}) {
+    async listImportableResearchDocuments({ limit: limitInput = 50, offset: offsetInput = 0 } = {}) {
       const limit = boundedInteger(limitInput, "Research import page limit", 1, 100);
-      return sessionRequest(root + "/evidence/research-sources" + queryString([["limit", limit]]));
+      const offset = boundedInteger(offsetInput, "Research import offset", 0, 100000);
+      return sessionRequest(root + "/evidence/research-sources" + queryString([["limit", limit], ["offset", offset]]));
     },
 
     async importResearchDocument({

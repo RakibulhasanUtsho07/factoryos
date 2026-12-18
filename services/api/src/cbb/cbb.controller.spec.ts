@@ -495,7 +495,7 @@ describe(
       const result = { items: [{ documentId: '22222222-2222-4222-8222-222222222222' }], total: 1 };
       listImportableResearchDocuments.mockResolvedValue(result);
       await expect(controller.listImportableResearchDocuments(request, { limit: 25 })).resolves.toBe(result);
-      expect(listImportableResearchDocuments).toHaveBeenCalledWith({ tenantId, factoryId, userId }, 25);
+      expect(listImportableResearchDocuments).toHaveBeenCalledWith({ tenantId, factoryId, userId }, 25, undefined);
     });
 
     it('checks target write ACL before importing a Research document in authenticated scope', async () => {

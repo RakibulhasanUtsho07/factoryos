@@ -72,6 +72,7 @@ export class DecideCbbConflictDto {
 
 export class ListCbbResearchImportDocumentsQueryDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(100000) offset?: number;
 }
 
 export class ImportCbbResearchEvidenceDto {

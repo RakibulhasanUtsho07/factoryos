@@ -963,14 +963,14 @@ test("CBB access target directory is loaded through the authenticated client", a
 
 test("Research document evidence import uses a bounded reviewer route and exact DTO", async () => {
   const { client, calls } = createClient();
-  await client.listImportableResearchDocuments({ limit: 100 });
+  await client.listImportableResearchDocuments({ limit: 100, offset: 200 });
   await client.importResearchDocument({
     sourceId: VERSION_ID.toUpperCase(), documentId: PROCESS_ID,
     targetType: "entity", targetId: TARGET_ID, linkType: "supports",
     reason: "Import verified source metadata.",
   });
   assert.deepEqual(calls, [
-    { path: "/v1/business-model/evidence/research-sources?limit=100", options: {} },
+    { path: "/v1/business-model/evidence/research-sources?limit=100&offset=200", options: {} },
     { path: "/v1/business-model/evidence/research-import", options: {
       method: "POST",
       body: { source_id: VERSION_ID, document_id: PROCESS_ID, target_type: "ENTITY",
@@ -982,6 +982,8 @@ test("Research document evidence import uses a bounded reviewer route and exact 
 test("Research document evidence import rejects invalid source, document, target, link and bounds before requesting", async () => {
   const { client, calls } = createClient();
   await assert.rejects(client.listImportableResearchDocuments({ limit: 101 }), /between 1 and 100/i);
+  await assert.rejects(client.listImportableResearchDocuments({ offset: -1 }), /between 0 and 100000/i);
+  await assert.rejects(client.listImportableResearchDocuments({ offset: 100001 }), /between 0 and 100000/i);
   await assert.rejects(client.importResearchDocument({ sourceId: "bad", documentId: PROCESS_ID, targetType: "ENTITY", targetId: TARGET_ID, linkType: "SUPPORTS" }), /Research source ID/i);
   await assert.rejects(client.importResearchDocument({ sourceId: VERSION_ID, documentId: "bad", targetType: "ENTITY", targetId: TARGET_ID, linkType: "SUPPORTS" }), /Research document ID/i);
   await assert.rejects(client.importResearchDocument({ sourceId: VERSION_ID, documentId: PROCESS_ID, targetType: "CUSTOMER", targetId: TARGET_ID, linkType: "SUPPORTS" }), /target type/i);

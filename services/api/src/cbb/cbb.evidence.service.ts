@@ -23,10 +23,12 @@ export class CbbEvidenceService {
   constructor(private readonly database: DatabaseService, private readonly auditService: AuditService) {}
 
 
-  async listImportableResearchDocuments(scope: Scope, limitInput = 50) {
+  async listImportableResearchDocuments(scope: Scope, limitInput = 50, offsetInput = 0) {
     this.validateScope(scope);
     const limit = Number(limitInput);
+    const offset = Number(offsetInput);
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new BadRequestException('Research import page limit must be between 1 and 100');
+    if (!Number.isInteger(offset) || offset < 0 || offset > 100000) throw new BadRequestException('Research import offset must be between 0 and 100000');
     const result = await this.database.query<Row>(
       `SELECT COUNT(*) OVER()::int AS total_count,s.id::text AS source_id,s.title,s.source_type,s.doi,s.source_url,
           s.publication_date::text AS publication_date,s.license_status,s.source_revision,s.rights_version,
@@ -54,8 +56,8 @@ export class CbbEvidenceService {
        WHERE s.tenant_id=$1 AND s.namespace='TENANT' AND s.access_status='APPROVED'
          AND s.license_status IN ('OPEN_ACCESS','LICENSED','USER_PROVIDED_AUTHORIZED')
          AND NULLIF(btrim(s.rights_basis),'') IS NOT NULL AND s.full_text_storage_allowed IS TRUE
-       ORDER BY d.created_at DESC,s.title,s.id,d.id LIMIT $2`,
-      [scope.tenantId,limit+1],{tenantId:scope.tenantId,userId:scope.userId},
+       ORDER BY d.created_at DESC,s.title,s.id,d.id LIMIT $2 OFFSET $3`,
+      [scope.tenantId,limit+1,offset],{tenantId:scope.tenantId,userId:scope.userId},
     );
     const truncated=result.rows.length>limit;
     const items=result.rows.slice(0,limit).map(row=>({
@@ -71,7 +73,7 @@ export class CbbEvidenceService {
         provider:String(row.provider),verificationStatus:String(row.verification_status),
         checkedAt:row.authenticity_checked_at,reviewedAt:row.authenticity_reviewed_at},
     }));
-    return {items,total:Number(result.rows[0]?.total_count ?? 0),truncated,limit};
+    return {items,total:Number(result.rows[0]?.total_count ?? 0),truncated,limit,offset};
   }
 
   async importResearchDocument(scope: Scope, dto: ImportCbbResearchEvidenceDto) {
@@ -158,7 +160,8 @@ export class CbbEvidenceService {
         const sourceUrl=typeof source.source_url==='string'?source.source_url.trim():'';
         const normalizedDoi=doi.replace(/^(https?:\/\/(?:dx\.)?doi\.org\/|doi:\s*)/i,'');
         const doiUri=/^10\.\d{4,9}\/[^\s?#]+$/i.test(normalizedDoi)?'https://doi.org/'+normalizedDoi:undefined;
-        const sourceRef=doi||sourceUrl||('research-source:'+String(source.id));
+        const preferredSourceRef=doi||sourceUrl;
+        const sourceRef=preferredSourceRef && preferredSourceRef.length<=1000 ? preferredSourceRef : ('research-source:'+String(source.id));
         const sourceUri=this.normalizeSourceUri(sourceUrl||doiUri,sourceRef);
         const metadata={
           origin:'RESEARCH_SOURCE_DOCUMENT',researchSourceId:String(source.id),researchDocumentId:String(document.id),

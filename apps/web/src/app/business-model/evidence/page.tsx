@@ -93,6 +93,8 @@ export default function BusinessModelEvidenceWorkbenchPage() {
   const [researchImportLoading, setResearchImportLoading] = useState(true);
   const [researchImportError, setResearchImportError] = useState("");
   const [researchImportDocumentId, setResearchImportDocumentId] = useState("");
+  const [researchImportPage, setResearchImportPage] = useState(0);
+  const [researchImportTotal, setResearchImportTotal] = useState(0);
   const [researchImportTargetType, setResearchImportTargetType] = useState<CbbTargetType>("ENTITY");
   const [researchImportTargetId, setResearchImportTargetId] = useState("");
   const [researchImportTargets, setResearchImportTargets] = useState<Row[]>([]);
@@ -120,13 +122,14 @@ export default function BusinessModelEvidenceWorkbenchPage() {
     if (!canReview) return () => undefined;
     let live = true;
     void Promise.allSettled([
-      client.listImportableResearchDocuments({ limit: 100 }),
+      client.listImportableResearchDocuments({ limit: 100, offset: researchImportPage * 100 }),
       client.listAccessTargets(),
     ]).then(([documentResult, targetResult]) => {
       if (!live) return;
       if (documentResult.status === "fulfilled") {
         const data = object(documentResult.value);
         const next = records(data.items);
+        setResearchImportTotal(typeof data.total === "number" && Number.isFinite(data.total) ? data.total : 0);
         setResearchImportDocuments(next);
         setResearchImportError("");
         setResearchImportDocumentId((current) =>
@@ -136,6 +139,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
         );
       } else {
         setResearchImportDocuments([]);
+        setResearchImportTotal(0);
         setResearchImportDocumentId("");
         setResearchImportError(errorText(documentResult.reason));
       }
@@ -156,7 +160,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
       if (live) setResearchImportLoading(false);
     });
     return () => { live = false; };
-  }, [canReview, client, refreshVersion]);
+  }, [canReview, client, refreshVersion, researchImportPage]);
 
 
   async function submitEvidence(event: FormEvent<HTMLFormElement>) {
@@ -481,6 +485,17 @@ export default function BusinessModelEvidenceWorkbenchPage() {
                   <button type="submit" className={PRIMARY} disabled={busy || researchImportLoading || !researchImportDocumentId || !selectedResearchImportTargetId.trim()}>
                     {busy ? "Importing…" : "Import and link Research evidence"}
                   </button>
+                  <div className="flex flex-wrap items-center gap-2 md:col-span-2">
+                    <span className="mr-auto text-[11px] text-slate-500">
+                      {researchImportTotal === 0 ? "No eligible documents" : "Page " + (researchImportPage + 1) + " · " + researchImportDocuments.length + " shown · " + researchImportTotal + " eligible"}
+                    </span>
+                    <button type="button" className={SECONDARY} disabled={busy || researchImportLoading || researchImportPage === 0} onClick={() => { setResearchImportLoading(true); setResearchImportPage((value) => Math.max(0, value - 1)); }}>
+                      Previous
+                    </button>
+                    <button type="button" className={SECONDARY} disabled={busy || researchImportLoading || (researchImportPage + 1) * 100 >= researchImportTotal} onClick={() => { setResearchImportLoading(true); setResearchImportPage((value) => value + 1); }}>
+                      Next
+                    </button>
+                  </div>
                   <button type="button" className={SECONDARY} onClick={() => { setResearchImportLoading(true); setRefreshVersion((value) => value + 1); }} disabled={busy || researchImportLoading}>
                     Refresh eligible documents
                   </button>
