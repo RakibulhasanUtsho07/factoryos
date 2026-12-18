@@ -924,3 +924,19 @@ test("business feedback rejects unsupported subjects, missing UUID, feedback typ
   }), /JSON object/i);
   assert.equal(calls.length, 0);
 });
+
+
+test("approved change promotion uses the guarded backend promotion route", async () => {
+  const { client, calls } = createClient();
+  await client.promoteChangeProposal({ proposalId: VERSION_ID });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/changes/" + VERSION_ID + "/promote",
+    options: { method: "POST" },
+  }]);
+});
+
+test("change promotion validates the proposal identifier before requesting", async () => {
+  const { client, calls } = createClient();
+  await assert.rejects(client.promoteChangeProposal({ proposalId: "bad" }), /Change proposal ID/i);
+  assert.equal(calls.length, 0);
+});
