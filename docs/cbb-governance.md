@@ -15,7 +15,7 @@
 | FR-CBB-12 — role-based Business Profiles | `business_acl` grants READ/EDIT/OWNER at target or field level; graph/process reads, change proposals, conflicts, conflict history, terminology, staleness reviews, version lists, rollback history and blueprint summaries are constrained by the active caller's tenant membership and factory/global roles. Alias rows are visible only when their canonical term is visible. Access grant/revoke actions are recorded in ACL history and audit events. | Service/controller tests and ACL-history schema contract. |
 | Version safety — rollback | Rollback clones a selected historical snapshot into a newly numbered version, advances the current pointer using an expected-current-version guard, and writes a dedicated rollback receipt plus audit event. | Rollback concurrency test; API and PostgreSQL CI. |
 
-This is a backend governance slice. It does not claim that a full front-end access-profile editor, automatic external source ingestion, or all cross-domain impact edges already exist; cross-domain impact links are explicit, governed references until their producing domain integrates them.
+The Business Profile Access workbench provides current-grant listing, role/target/field filters, grant replacement and explicit revocation. Its target directory lists all eight CBB object types only when the active blueprint and the selected object are visible to the caller; objects with open conflicts or non-authoritative states are excluded. Grant/revoke history remains append-only in backend audit/ACL-history stores and can be inspected through the reviewer-only CBB audit timeline. Automatic external source ingestion and automatic validation of all cross-domain impact references remain outside this slice; external links are explicit, governed references until their producing domain integrates them.
 
 ## API
 
@@ -24,6 +24,7 @@ All routes are under `/v1/business-model`. Existing IAM permission checks and au
 | Method and path | Permission | Behaviour |
 |---|---|---|
 | `GET /access` | `ai.business.read` | Lists CBB role grants for the factory. |
+| `GET /access/targets` | `ai.business.read` | Lists VERIFIED/INFERRED targets in the active blueprint across all eight CBB object types, after blueprint and target/field ACL filtering; open-conflict targets are excluded and the directory is bounded at 1,000 rows per type. |
 | `POST /access` | `ai.business.review` | Grants target- or field-level READ/EDIT/OWNER access to a tenant role. Replacing a grant records revoke/grant history in the same transaction. |
 | `DELETE /access/:aclId` | `ai.business.review` | Revokes a factory-scoped access grant and writes audit/history. |
 | `GET /staleness` | `ai.business.read` | Lists the latest stale-evidence review candidates. |
@@ -45,7 +46,7 @@ All routes are under `/v1/business-model`. Existing IAM permission checks and au
 - The service resolves active tenant membership and factory-scoped or tenant-wide role assignments. Target-level ACL rules can limit a particular node/process/term; field-level rules can redact named fields.
 - To keep existing tenant deployments compatible, a target with **no explicit ACL entries** retains baseline IAM-authorized visibility. Once object-level ACL entries exist for a target, only callers with a matching role grant can see it. A field with explicit grants is omitted for unmatched roles.
 - Business Map reads filter protected entities and relations and remove edges whose endpoints are not visible. Process-list/detail reads apply their target grants too. Proposal/conflict list responses are filtered by target ACL; conflict history checks the subject ACL before returning history. Proposal approval/rejection also checks field-level EDIT/OWNER grants for the proposal payload, not only a generic review permission. Evidence search checks an explicitly requested target before querying, and returned source links are redacted when their graph target is not visible. Staleness rows and rollback history require readable blueprint scope and filter stale target records by role ACL. Blueprint summary and version-list endpoints do not return content when the active blueprint is hidden. Internal/restricted evidence retains its separate permission boundary.
-- ACL grants and revocations create append-only `business_acl_history` snapshots and transaction-bound audit events. The new history table uses forced RLS.
+- ACL grants and revocations create append-only `business_acl_history` snapshots and transaction-bound audit events. The new history table uses forced RLS. Reviewers can inspect those changes in `/business-model/audit` by selecting the `ACCESS` category; the Access page links to that timeline without exposing review-only audit data to read-only users.
 - Scope is never accepted from caller-supplied tenant/factory headers. The service uses the authenticated request context and checks targets against the active blueprint version before granting access.
 
 ## Staleness lifecycle

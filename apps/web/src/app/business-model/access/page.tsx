@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "re
 import { useFactoryOsSession } from "@/components/auth/factoryos-session-provider";
 import {
   buildCbbAccessGrantPayload,
-  buildCbbAccessTargetOptions,
+  normalizeCbbAccessTargetRows,
   cbbAccessLevels,
   cbbAccessRowKey,
   cbbAccessTargetTypes,
@@ -21,9 +21,9 @@ type AccessData = {
   factoryId: string;
   accessRows: Row[] | null;
   roles: Row[];
-  model: Row | null;
-  businessMap: Row | null;
-  processes: Row[];
+  targets: Row[];
+  targetDirectoryAvailable: boolean;
+  targetsTruncated: boolean;
   errors: string[];
 };
 type Notice = { tone: "success" | "error" | "warning"; message: string };
@@ -37,19 +37,6 @@ const DANGER = "inline-flex min-h-9 items-center justify-center rounded-lg borde
 
 function object(value: unknown): Row {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Row : {};
-}
-
-function list(value: unknown, keys: string[] = ["items"]): Row[] {
-  if (Array.isArray(value)) return value.filter((item): item is Row => item !== null && typeof item === "object" && !Array.isArray(item));
-  const record = object(value);
-  for (const key of keys) {
-    if (Array.isArray(record[key])) {
-      return (record[key] as unknown[]).filter((item): item is Row => item !== null && typeof item === "object" && !Array.isArray(item));
-    }
-  }
-  if (record.data && typeof record.data === "object") return list(record.data, keys);
-  if (record.result && typeof record.result === "object") return list(record.result, keys);
-  return [];
 }
 
 function display(value: unknown, fallback = "—"): string {
@@ -195,9 +182,7 @@ export default function CbbAccessProfilesPage() {
 
     const tasks: Array<Promise<unknown>> = [
       request("/v1/business-model/access"),
-      request("/v1/business-model"),
-      request("/v1/business-model/map"),
-      request("/v1/business-model/processes"),
+      request("/v1/business-model/access/targets"),
       canReadRoles
         ? request("/iam/roles")
         : Promise.resolve({ items: snapshot?.roles ?? [] }),
@@ -213,19 +198,17 @@ export default function CbbAccessProfilesPage() {
         return null;
       };
       const accessValue = valueAt(0, "CBB access grants");
-      const modelValue = valueAt(1, "Active blueprint");
-      const mapValue = valueAt(2, "Visible business map");
-      const processValue = valueAt(3, "Visible processes");
-      let roleValue = valueAt(4, "Tenant role catalogue");
-      if (results[4].status === "rejected") roleValue = { items: snapshot?.roles ?? [] };
+      const targetValue = valueAt(1, "CBB active target directory");
+      let roleValue = valueAt(2, "Tenant role catalogue");
+      if (results[2].status === "rejected") roleValue = { items: snapshot?.roles ?? [] };
 
       const next: AccessData = {
         factoryId: activeFactoryId,
         accessRows: results[0].status === "fulfilled" ? normalizeCbbAccessRows(accessValue) : null,
         roles: normalizeCbbRoleRows(roleValue),
-        model: modelValue ? object(modelValue) : null,
-        businessMap: mapValue ? object(mapValue) : null,
-        processes: list(processValue, ["items", "processes"]),
+        targets: results[1].status === "fulfilled" ? normalizeCbbAccessTargetRows(targetValue) : [],
+        targetDirectoryAvailable: results[1].status === "fulfilled",
+        targetsTruncated: object(targetValue).truncated === true,
         errors,
       };
       setData(next);
@@ -239,28 +222,15 @@ export default function CbbAccessProfilesPage() {
   const roleSelection = roles.some((role) => String(role.id) === roleId)
     ? roleId
     : display(roles[0]?.id, "");
-  const targetOptions = useMemo(() => buildCbbAccessTargetOptions({
-    targetType,
-    model: visibleData?.model,
-    businessMap: visibleData?.businessMap,
-    processes: visibleData?.processes,
-  }), [targetType, visibleData]);
+  const targetOptions = useMemo(() => (visibleData?.targets ?? []).filter((target) =>
+    String(target.targetType).toUpperCase() === targetType,
+  ), [targetType, visibleData]);
   const effectiveTargetId = targetContextFactory === activeFactoryId ? targetId : "";
   const selectedTargetId = effectiveTargetId || targetOptions[0]?.id || "";
 
-  const targetNames = useMemo(() => {
-    const names = new Map<string, string>();
-    for (const type of TARGET_TYPES) {
-      const options = buildCbbAccessTargetOptions({
-        targetType: type,
-        model: visibleData?.model,
-        businessMap: visibleData?.businessMap,
-        processes: visibleData?.processes,
-      });
-      for (const option of options) names.set(option.id, option.label);
-    }
-    return names;
-  }, [visibleData]);
+  const targetNames = useMemo(() => new Map(
+    (visibleData?.targets ?? []).map((target) => [String(target.id), String(target.label)]),
+  ), [visibleData]);
 
   const allRows = visibleData?.accessRows ?? [];
   const accessAvailable = Array.isArray(visibleData?.accessRows);
@@ -345,6 +315,11 @@ export default function CbbAccessProfilesPage() {
               <Link href="/business-model" className="inline-flex min-h-9 items-center rounded-lg border border-white/25 px-3 text-xs font-semibold text-white hover:bg-white/10">
                 Business Model
               </Link>
+              {canReview ? (
+                <Link href="/business-model/audit" className="inline-flex min-h-9 items-center rounded-lg border border-white/25 px-3 text-xs font-semibold text-white hover:bg-white/10">
+                  Access audit timeline
+                </Link>
+              ) : null}
               <button type="button" className="inline-flex min-h-9 items-center rounded-lg border border-white/25 px-3 text-xs font-semibold text-white hover:bg-white/10 disabled:opacity-50" onClick={() => void refresh()} disabled={!connected || loading}>
                 Refresh
               </button>
@@ -423,7 +398,7 @@ export default function CbbAccessProfilesPage() {
                   ) : null}
 
                   <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
-                    <Field label="Target UUID" hint="Required. For PROCESS_STEP, RULE, TERM and EXCEPTION, enter the object UUID from its owning workbench.">
+                    <Field label="Target UUID" hint="Choose from the ACL-filtered active blueprint directory or paste an exact UUID. The API revalidates every target before saving.">
                       <input className={INPUT + " font-mono text-xs"} value={selectedTargetId} onChange={(event) => { setTargetId(event.target.value); setTargetContextFactory(activeFactoryId); }} placeholder="00000000-0000-4000-8000-000000000000" disabled={busy} required />
                     </Field>
                     <button type="submit" className={PRIMARY} disabled={busy || !roles.length || !canReview}>
@@ -431,6 +406,9 @@ export default function CbbAccessProfilesPage() {
                     </button>
                   </div>
                   {!roles.length ? <p className="text-xs text-rose-700">No tenant role options are available. The current session must have iam.roles.read or an assigned role snapshot to create a grant.</p> : null}
+                  {visibleData && !visibleData.targetDirectoryAvailable ? <p className="text-xs text-amber-800">The target directory could not be loaded. You may enter an exact target UUID, but the backend will still validate it against the active blueprint.</p> : null}
+                  {visibleData?.targetDirectoryAvailable && targetOptions.length === 0 ? <p className="text-xs text-amber-800">No VERIFIED or INFERRED targets of this type are visible in the active blueprint. Paste a UUID only when you have a verified reference from the owning workbench.</p> : null}
+                  {visibleData?.targetsTruncated ? <p className="text-xs text-amber-800">The target directory is capped at 1,000 entries per target type. Older or additional targets may require their exact UUID from the owning workbench.</p> : null}
                 </form>
               )}
             </Panel>
@@ -535,7 +513,9 @@ export default function CbbAccessProfilesPage() {
                 <li>• READ, EDIT and OWNER are the only supported access levels. Optional field-level grants can restrict named fields.</li>
                 <li>• Posting an identical role/target/field scope replaces its previous grant. Revocation is explicit and separately audited.</li>
                 <li>• ACL grant/revoke history is append-only in the backend and audit events are transactional. This page lists current grants; it does not invent a history endpoint.</li>
-                <li>• Objects not supplied by the visible map (such as RULE, TERM and EXCEPTION) require their exact UUID from the owning workbench. The backend validates every target against the active blueprint version before writing.</li>
+                <li>• The target directory covers BLUEPRINT, ENTITY, RELATION, PROCESS, PROCESS_STEP, RULE, TERM and EXCEPTION. It shows only VERIFIED/INFERRED objects after active-blueprint and target/field ACL filtering; open-conflict items are excluded.</li>
+                <li>• The directory is bounded at 1,000 records per target type. When truncated or unavailable, an exact UUID may be entered manually, and the backend still validates its tenant, factory, target type and active blueprint version.</li>
+                <li>• The Access audit timeline is available to reviewers and records grant/revoke events; choose the ACCESS category to isolate those events.</li>
               </ul>
             </Panel>
           </>

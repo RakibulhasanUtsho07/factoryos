@@ -9,6 +9,7 @@ import {
   cbbAccessTargetTypes,
   filterCbbAccessRows,
   normalizeCbbAccessRows,
+  normalizeCbbAccessTargetRows,
   normalizeCbbRoleRows,
   summarizeCbbAccessRows,
 } from "./cbb-access-profile-workbench.mjs";
@@ -35,6 +36,31 @@ test("normalizes role catalogue response envelopes", () => {
   const roles = [{ id: roleId, code: "FACTORY_ADMIN", name: "Factory Admin" }];
   assert.deepEqual(normalizeCbbRoleRows({ items: roles }), roles);
   assert.deepEqual(normalizeCbbRoleRows({ data: { roles } }), roles);
+});
+
+test("normalizes every active CBB access target type and ignores invalid rows", () => {
+  const types = ["BLUEPRINT", "ENTITY", "RELATION", "PROCESS", "PROCESS_STEP", "RULE", "TERM", "EXCEPTION"];
+  const rows = types.map((targetType, index) => ({
+    id: "b" + String(index).padStart(7, "0") + "-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    targetType,
+    label: targetType + " label",
+    detail: targetType + " detail",
+    state: "VERIFIED",
+  }));
+  const normalized = normalizeCbbAccessTargetRows({ items: [...rows, { id: "bad", targetType: "USER", label: "Invalid" }] });
+  assert.deepEqual(normalized.map((row) => row.targetType), types);
+  assert.equal(normalized[6].label, "TERM label");
+  assert.equal(normalized[6].detail, "TERM detail");
+});
+
+test("normalizes target directory rows while preserving redacted labels", () => {
+  const rows = normalizeCbbAccessTargetRows({ data: { items: [
+    { id: targetId.toUpperCase(), target_type: "term", label: "TERM target BBBBBBBB", state: "VERIFIED" },
+    { id: "not-a-uuid", target_type: "ENTITY", label: "Should be rejected" },
+  ] } });
+  assert.deepEqual(rows, [{
+    id: targetId, targetType: "TERM", label: "TERM target BBBBBBBB", state: "VERIFIED",
+  }]);
 });
 
 test("builds a target-level READ grant payload with normalized UUIDs", () => {
