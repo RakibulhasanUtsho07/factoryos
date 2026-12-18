@@ -317,7 +317,7 @@ export default function CbbAccessProfilesPage() {
               </Link>
               {canReview ? (
                 <Link href="/business-model/audit" className="inline-flex min-h-9 items-center rounded-lg border border-white/25 px-3 text-xs font-semibold text-white hover:bg-white/10">
-                  Access audit timeline
+                  Audit timeline
                 </Link>
               ) : null}
               <button type="button" className="inline-flex min-h-9 items-center rounded-lg border border-white/25 px-3 text-xs font-semibold text-white hover:bg-white/10 disabled:opacity-50" onClick={() => void refresh()} disabled={!connected || loading}>

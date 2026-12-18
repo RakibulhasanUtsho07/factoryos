@@ -72,7 +72,7 @@ export class CbbGovernanceService {
         values, { tenantId: scope.tenantId },
       ),
       this.database.query<DbRow>(
-        `SELECT r.id::text AS id,'RELATION'::text AS target_type,r.relation_type,r.state
+        `SELECT r.id::text AS id,'RELATION'::text AS target_type,r.from_entity_id::text AS from_entity_id,r.to_entity_id::text AS to_entity_id,r.relation_type,r.state
          FROM business_relations r
          WHERE r.tenant_id=$1 AND r.factory_id=$2 AND r.blueprint_version_id=$3
            AND r.state IN ('VERIFIED','INFERRED')
@@ -153,6 +153,10 @@ export class CbbGovernanceService {
         this.filterItemsByAcl(scope.tenantId, scope.factoryId, scope.userId, 'EXCEPTION', exceptions.rows),
       ]);
 
+    const visibleEntityIds = new Set(visibleEntities.map((row) => String(row.id)));
+    const visibleRelationsWithVisibleEndpoints = visibleRelations.filter((row) =>
+      visibleEntityIds.has(String(row.from_entity_id)) && visibleEntityIds.has(String(row.to_entity_id)),
+    );
     const visibleProcessIds = visibleProcesses.map((row) => String(row.id)).filter((id) => isUUID(id));
     const steps = visibleProcessIds.length
       ? await this.database.query<DbRow>(
@@ -226,7 +230,7 @@ export class CbbGovernanceService {
     const items = [
       { id: blueprintId, targetType: 'BLUEPRINT', label: 'Active factory blueprint', detail: 'Current active blueprint', state: 'ACTIVE' },
       ...visibleEntities.slice(0, 1000).map((row) => toOption('ENTITY', row as DbRow)),
-      ...visibleRelations.slice(0, 1000).map((row) => toOption('RELATION', row as DbRow)),
+      ...visibleRelationsWithVisibleEndpoints.slice(0, 1000).map((row) => toOption('RELATION', row as DbRow)),
       ...visibleProcesses.slice(0, 1000).map((row) => toOption('PROCESS', row as DbRow)),
       ...visibleSteps.slice(0, 1000).map((row) => toOption('PROCESS_STEP', row as DbRow)),
       ...visibleRules.slice(0, 1000).map((row) => toOption('RULE', row as DbRow)),

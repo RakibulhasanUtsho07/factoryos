@@ -532,6 +532,7 @@ describe('CbbGovernanceService', () => {
 
   it('lists all active CBB access target types after active-blueprint and object ACL filtering', async () => {
     const relationId = 'e1000000-0000-4000-8000-000000000001';
+    const secondEntityId = 'e0000000-0000-4000-8000-000000000002';
     const processId = 'e2000000-0000-4000-8000-000000000001';
     const stepId = 'e3000000-0000-4000-8000-000000000001';
     const ruleId = 'e4000000-0000-4000-8000-000000000001';
@@ -541,8 +542,11 @@ describe('CbbGovernanceService', () => {
       if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId, version_id: versionId }] };
       if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3 AND target_id=ANY($4::uuid[])')) return { rows: [] };
-      if (sql.includes('FROM business_entities e')) return { rows: [{ id: entityId, name: 'Supplier', entity_type: 'VENDOR', state: 'VERIFIED', target_type: 'ENTITY' }] };
-      if (sql.includes('FROM business_relations r')) return { rows: [{ id: relationId, relation_type: 'SUPPLIES', state: 'VERIFIED', target_type: 'RELATION' }] };
+      if (sql.includes('FROM business_entities e')) return { rows: [
+        { id: entityId, name: 'Supplier', entity_type: 'VENDOR', state: 'VERIFIED', target_type: 'ENTITY' },
+        { id: secondEntityId, name: 'Buyer', entity_type: 'CUSTOMER', state: 'VERIFIED', target_type: 'ENTITY' },
+      ] };
+      if (sql.includes('FROM business_relations r')) return { rows: [{ id: relationId, relation_type: 'SUPPLIES', from_entity_id: entityId, to_entity_id: secondEntityId, state: 'VERIFIED', target_type: 'RELATION' }] };
       if (sql.includes('FROM business_processes p')) return { rows: [{ id: processId, name: 'Purchase approval', state: 'VERIFIED', target_type: 'PROCESS' }] };
       if (sql.includes('FROM business_process_steps ps')) return { rows: [{ id: stepId, name: 'Review supplier', sequence_no: 2, state: 'INFERRED', target_type: 'PROCESS_STEP' }] };
       if (sql.includes('FROM business_rules r')) return { rows: [{ id: ruleId, name: 'PO limit', rule_type: 'THRESHOLD', state: 'VERIFIED', target_type: 'RULE' }] };
@@ -563,6 +567,29 @@ describe('CbbGovernanceService', () => {
     });
     expect(result.truncated).toBe(false);
     expect(query.mock.calls.some(([sql]) => String(sql).includes("c.status='OPEN'"))).toBe(true);
+  });
+
+
+  it('does not expose a relation target when either endpoint entity is hidden', async () => {
+    const relationId = 'e1000000-0000-4000-8000-000000000001';
+    const hiddenEndpointId = 'e0000000-0000-4000-8000-000000000099';
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId, version_id: versionId }] };
+      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3 AND target_id=ANY($4::uuid[])')) return { rows: [] };
+      if (sql.includes('FROM business_entities e')) return { rows: [{
+        id: entityId, name: 'Visible supplier', entity_type: 'VENDOR', state: 'VERIFIED',
+      }] };
+      if (sql.includes('FROM business_relations r')) return { rows: [{
+        id: relationId, relation_type: 'SUPPLIES', from_entity_id: entityId,
+        to_entity_id: hiddenEndpointId, state: 'VERIFIED',
+      }] };
+      if (sql.includes('FROM business_processes p') || sql.includes('FROM business_rules r')
+        || sql.includes('FROM business_terms t') || sql.includes('FROM business_exceptions e')) return { rows: [] };
+      throw new Error('Unexpected SQL in relation endpoint ACL test: ' + sql);
+    });
+    const result = await service.listAccessTargets({ tenantId, factoryId, userId });
+    expect(result.items.some((item) => item.id === relationId)).toBe(false);
   });
 
   it('does not enumerate child targets when the active blueprint is hidden by blueprint ACL', async () => {
