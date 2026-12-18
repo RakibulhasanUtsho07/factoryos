@@ -214,3 +214,10 @@ export interface CbbImpactTraceQuery {
   targetId: string;
   depth?: number;
 }
+
+export const cbbConflictActions: readonly CbbConflictAction[];
+export const cbbStalenessActions: readonly CbbStalenessAction[];
+export const cbbTerminologyAliasActions: readonly CbbTerminologyAliasAction[];
+export const cbbImpactSourceTypes: readonly CbbImpactSourceType[];
+export const cbbImpactTargetTypes: readonly CbbImpactTargetType[];
+export const cbbImpactRelationTypes: readonly CbbImpactRelationType[];
