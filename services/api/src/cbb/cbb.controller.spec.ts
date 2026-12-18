@@ -78,6 +78,17 @@ const createFeedback =
     ) => Promise<unknown>
   >();
 
+const promoteApprovedChange =
+  jest.fn<
+    (
+      ...args: unknown[]
+    ) => Promise<unknown>
+  >();
+
+const cbbPromotionService = {
+  promoteApprovedChange,
+};
+
 const cbbService = {
   getBusinessModel,
   getBusinessMap,
@@ -169,6 +180,7 @@ describe(
             cbbChangeService as never,
             {} as never,
             cbbGovernanceService as never,
+            cbbPromotionService as never,
           );
       },
     );
@@ -438,6 +450,36 @@ describe(
           userId,
           proposalId,
           'Insufficient evidence',
+        );
+      },
+    );
+
+
+    it(
+      'promotes an approved business change using verified identity and target ACL',
+      async () => {
+        const result = {
+          proposalId,
+          idempotent: false,
+          sourceVersion: { id: 'b0000000-0000-0000-0000-000000000001', version: 3 },
+          promotedVersion: { id: 'b0000000-0000-0000-0000-000000000002', version: 4 },
+          proposal: { status: 'APPROVED' },
+        };
+        promoteApprovedChange.mockResolvedValue(result);
+
+        await expect(
+          controller.promoteChange(request, proposalId),
+        ).resolves.toBe(result);
+
+        expect(assertProposalWriteAccess).toHaveBeenCalledWith(
+          { tenantId, factoryId, userId },
+          proposalId,
+        );
+        expect(promoteApprovedChange).toHaveBeenCalledWith(
+          tenantId,
+          factoryId,
+          userId,
+          proposalId,
         );
       },
     );
