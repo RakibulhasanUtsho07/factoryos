@@ -59,6 +59,11 @@ describe('CbbEvidenceService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    // Clear queued one-shot query results as well as call history so a failed
+    // assertion cannot leak stale database rows into the next test.
+    query.mockReset();
+    auditRecord.mockReset();
+    auditRecordWithClient.mockReset();
     auditRecordWithClient.mockResolvedValue('audit-event-id');
     service = new CbbEvidenceService(database as never, auditService as never);
   });
@@ -590,7 +595,10 @@ describe('CbbEvidenceService', () => {
 
   it('requires the source creator to be different from the CBB evidence reviewer', async () => {
     queue(
-      { rows: [{ source_key: 'erp:po-100' }] },
+      { rows: [{ source_key: 'erp:po-100', metadata: {
+        origin: 'RESEARCH_SOURCE_DOCUMENT', researchSourceId: '11111111-1111-4111-8111-111111111111',
+      } }] },
+      { rows: [{ id: '11111111-1111-4111-8111-111111111111' }] },
       { rows: [] },
       { rows: [evidenceRow({ source_type: 'RESEARCH_DOCUMENT', metadata: { origin: 'RESEARCH_SOURCE_DOCUMENT' } })] },
       { rows: [{ id: evidenceId, revision_no: 1 }] },
@@ -618,7 +626,10 @@ describe('CbbEvidenceService', () => {
         authenticity: { checkId },
       },
     });
-    query.mockResolvedValueOnce({ rows: [{ source_key: 'erp:po-100' }] } as never);
+    query.mockResolvedValueOnce({ rows: [{
+      source_key: 'erp:po-100',
+      metadata: { origin: 'RESEARCH_SOURCE_DOCUMENT', researchSourceId },
+    }] } as never);
     query.mockResolvedValueOnce({ rows: [{ id: researchSourceId }] } as never);
     query.mockResolvedValueOnce({ rows: [] } as never);
     query.mockResolvedValueOnce({ rows: [row] } as never);
@@ -651,7 +662,10 @@ describe('CbbEvidenceService', () => {
       },
     });
     queue(
-      { rows: [{ source_key: 'erp:po-100' }] },
+      { rows: [{
+        source_key: 'erp:po-100',
+        metadata: { origin: 'RESEARCH_SOURCE_DOCUMENT', researchSourceId },
+      }] },
       { rows: [{ id: researchSourceId }] },
       { rows: [] },
       { rows: [row] },
