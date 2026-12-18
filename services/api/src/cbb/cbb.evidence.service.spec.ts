@@ -317,6 +317,8 @@ describe('CbbEvidenceService', () => {
     expect(query.mock.calls[0]?.[1]).toEqual([evidenceId, tenantId, factoryId, 'INTERNAL']);
     expect(query.mock.calls[1]?.[0]).toContain('visibility=$5');
     expect(query.mock.calls[1]?.[1]).toEqual([tenantId, factoryId, 'erp:po-100', evidenceId, 'INTERNAL']);
+    expect(query.mock.calls[2]?.[0]).toContain('business_evidence_review_decisions');
+    expect(query.mock.calls[2]?.[1]).toEqual([tenantId, factoryId, [evidenceId], 'INTERNAL']);
   });
 
   it('does not report evidence creation success when the transactional audit insert fails', async () => {
@@ -522,13 +524,14 @@ describe('CbbEvidenceService', () => {
       .rejects.toBeInstanceOf(ConflictException);
   });
 
-  it('records one immutable CBB evidence review decision in the transaction audit ledger', async () => {
+  it('records one immutable CBB evidence review decision and timeline mirror in the same transaction', async () => {
     queue(
       { rows: [{ source_key: 'erp:po-100' }] },
       { rows: [] },
       { rows: [evidenceRow({ created_by: otherEvidenceId })] },
       { rows: [{ id: evidenceId, revision_no: 1 }] },
       { rows: [] },
+      { rows: [{ id: 'review-decision-id', reviewed_at: '2026-12-18T12:30:00.000Z' }] },
     );
     const result = await service.reviewEvidence(
       { tenantId, factoryId, userId },
@@ -536,9 +539,15 @@ describe('CbbEvidenceService', () => {
       { decision: 'ACCEPT', expected_revision_no: 1, reason: 'Reviewed the origin and corroborating record.' } as never,
     );
     expect(result).toMatchObject({
-      evidenceId, decision: 'ACCEPT', revisionNo: 1, evidenceState: 'PROPOSED', graphStateChanged: false,
+      evidenceId, decision: 'ACCEPT', revisionNo: 1, reviewDecisionId: 'review-decision-id',
+      evidenceState: 'PROPOSED', graphStateChanged: false,
     });
     expect(transaction).toHaveBeenCalledTimes(1);
+    expect(String(query.mock.calls[5]?.[0])).toContain('INSERT INTO business_evidence_review_decisions');
+    expect(query.mock.calls[5]?.[1]).toEqual([
+      tenantId, factoryId, evidenceId, 1, 'ACCEPT',
+      'Reviewed the origin and corroborating record.', 'ERP', 'CBB_SOURCE', 'INTERNAL', userId,
+    ]);
     expect(auditRecordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
       eventType: 'BUSINESS_MODEL_EVIDENCE', action: 'REVIEW_ACCEPT',
       resourceType: 'BUSINESS_EVIDENCE', resourceId: evidenceId,
@@ -569,7 +578,7 @@ describe('CbbEvidenceService', () => {
       { rows: [] },
       { rows: [evidenceRow({ created_by: otherEvidenceId })] },
       { rows: [{ id: evidenceId, revision_no: 1 }] },
-      { rows: [{ id: 'audit-event-id' }] },
+      { rows: [{ id: 'review-decision-id' }] },
     );
     await expect(service.reviewEvidence(
       { tenantId, factoryId, userId },
@@ -610,6 +619,7 @@ describe('CbbEvidenceService', () => {
       },
     });
     query.mockResolvedValueOnce({ rows: [{ source_key: 'erp:po-100' }] } as never);
+    query.mockResolvedValueOnce({ rows: [{ id: researchSourceId }] } as never);
     query.mockResolvedValueOnce({ rows: [] } as never);
     query.mockResolvedValueOnce({ rows: [row] } as never);
     query.mockResolvedValueOnce({ rows: [{ id: evidenceId, revision_no: 1 }] } as never);
@@ -621,7 +631,7 @@ describe('CbbEvidenceService', () => {
       { decision: 'ACCEPT', expected_revision_no: 1, reason: 'Reviewed the source evidence and its business relevance.' } as never,
     )).rejects.toBeInstanceOf(ForbiddenException);
     expect(auditRecordWithClient).not.toHaveBeenCalled();
-    expect(String(query.mock.calls[5]?.[0])).toContain('research_source_document_content');
+    expect(String(query.mock.calls[6]?.[0])).toContain('research_source_document_content');
   });
 
   it('accepts Research evidence only when the exact stored snapshot and latest independent authenticity review remain current', async () => {
@@ -642,6 +652,7 @@ describe('CbbEvidenceService', () => {
     });
     queue(
       { rows: [{ source_key: 'erp:po-100' }] },
+      { rows: [{ id: researchSourceId }] },
       { rows: [] },
       { rows: [row] },
       { rows: [{ id: evidenceId, revision_no: 1 }] },
@@ -658,6 +669,7 @@ describe('CbbEvidenceService', () => {
         review_id: '55555555-5555-4555-8555-555555555555', decision: 'ACCEPT',
         reviewed_by: '66666666-6666-4666-8666-666666666666',
       }] },
+      { rows: [{ id: 'research-review-decision-id', reviewed_at: '2026-12-18T12:45:00.000Z' }] },
     );
     const result = await service.reviewEvidence(
       { tenantId, factoryId, userId },
@@ -665,8 +677,10 @@ describe('CbbEvidenceService', () => {
       { decision: 'ACCEPT', expected_revision_no: 1, reason: 'Current source rights and independent authenticity were rechecked.' } as never,
     );
     expect(result).toMatchObject({ decision: 'ACCEPT', evidenceState: 'PROPOSED', graphStateChanged: false });
-    expect(query.mock.calls[5]?.[0]).toContain("s.access_status");
-    expect(query.mock.calls[6]?.[0]).toContain("ORDER BY c.checked_at DESC,c.id DESC LIMIT 1");
+    expect(query.mock.calls[6]?.[0]).toContain("s.access_status");
+    expect(query.mock.calls[7]?.[0]).toContain("ORDER BY c.checked_at DESC,c.id DESC LIMIT 1");
+    expect(query.mock.calls[8]?.[0]).toContain("INSERT INTO business_evidence_review_decisions");
+    expect(result.reviewDecisionId).toBe('research-review-decision-id');
     expect(auditRecordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
       action: 'REVIEW_ACCEPT',
       dataClass: 'RESTRICTED',
@@ -681,6 +695,7 @@ describe('CbbEvidenceService', () => {
       { rows: [evidenceRow({ created_by: otherEvidenceId })] },
       { rows: [{ id: evidenceId, revision_no: 1 }] },
       { rows: [] },
+      { rows: [{ id: 'review-decision-id', reviewed_at: '2026-12-18T12:50:00.000Z' }] },
     );
     auditRecordWithClient.mockRejectedValueOnce(new Error('AUDIT_EVENT_INSERT_FAILED'));
     await expect(service.reviewEvidence(
@@ -689,6 +704,7 @@ describe('CbbEvidenceService', () => {
       { decision: 'ACCEPT', expected_revision_no: 1, reason: 'Review audit must commit with the evidence decision.' } as never,
     )).rejects.toThrow('AUDIT_EVENT_INSERT_FAILED');
     expect(transaction).toHaveBeenCalledTimes(1);
+    expect(String(query.mock.calls[5]?.[0])).toContain('INSERT INTO business_evidence_review_decisions');
     expect(auditRecordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
       action: 'REVIEW_ACCEPT', resourceId: evidenceId,
     }));

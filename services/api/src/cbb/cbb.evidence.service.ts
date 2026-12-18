@@ -361,12 +361,40 @@ export class CbbEvidenceService {
       { tenantId: scope.tenantId, userId: scope.userId },
       async (client: PoolClient) => {
         const identityResult = await client.query<Row>(
-          `SELECT source_key FROM business_evidence
+          `SELECT source_key,metadata FROM business_evidence
            WHERE id=$1 AND tenant_id=$2 AND factory_id=$3`,
           [evidenceId, scope.tenantId, scope.factoryId],
         );
         if (!identityResult.rows[0]) throw new NotFoundException('Evidence was not found in this factory');
         const sourceKey = identityResult.rows[0].source_key ?? null;
+        let identityMetadata: Record<string, unknown> = {};
+        const rawIdentityMetadata = identityResult.rows[0].metadata;
+        if (typeof rawIdentityMetadata === 'string') {
+          try {
+            const parsed: unknown = JSON.parse(rawIdentityMetadata);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              identityMetadata = parsed as Record<string, unknown>;
+            }
+          } catch {
+            throw new ConflictException('Evidence provenance metadata is not readable for review');
+          }
+        } else if (rawIdentityMetadata && typeof rawIdentityMetadata === 'object' && !Array.isArray(rawIdentityMetadata)) {
+          identityMetadata = rawIdentityMetadata as Record<string, unknown>;
+        }
+        if (identityMetadata.origin === 'RESEARCH_SOURCE_DOCUMENT') {
+          const researchSourceId = String(identityMetadata.researchSourceId ?? '');
+          if (isUUID(researchSourceId)) {
+            // Match Research import's source -> advisory-key -> evidence lock order.
+            // A missing source is still dispositionable as REJECT/REQUEST_REVISION;
+            // ACCEPT will fail the subsequent live-rights/content lookup.
+            await client.query(
+              `SELECT id FROM research_sources
+               WHERE id=$1 AND tenant_id=$2 AND namespace='TENANT'
+               FOR UPDATE`,
+              [researchSourceId, scope.tenantId],
+            );
+          }
+        }
         if (sourceKey) {
           await client.query(
             'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
@@ -408,11 +436,9 @@ export class CbbEvidenceService {
         }
 
         const priorDecision = await client.query<Row>(
-          `SELECT id::text AS id FROM audit_events
-           WHERE tenant_id=$1 AND factory_id=$2 AND event_type='BUSINESS_MODEL_EVIDENCE'
-             AND resource_type='BUSINESS_EVIDENCE' AND resource_id=$3
-             AND action IN ('REVIEW_ACCEPT','REVIEW_REJECT','REVIEW_REQUEST_REVISION')
-           ORDER BY created_at DESC, id DESC LIMIT 1`,
+          `SELECT id::text AS id FROM business_evidence_review_decisions
+           WHERE tenant_id=$1 AND factory_id=$2 AND evidence_id=$3
+           LIMIT 1`,
           [scope.tenantId, scope.factoryId, evidenceId],
         );
         if (priorDecision.rows[0]) {
@@ -461,7 +487,7 @@ export class CbbEvidenceService {
              JOIN research_source_document_content dc
                ON dc.tenant_id=d.tenant_id AND dc.document_id=d.id
              WHERE s.id=$1 AND s.tenant_id=$2 AND s.namespace='TENANT' AND d.id=$3
-             FOR SHARE OF s,d`,
+             FOR UPDATE OF s,d,dc`,
             [researchSourceId, scope.tenantId, researchDocumentId],
           );
           const snapshot = sourceSnapshotResult.rows[0];
@@ -489,7 +515,8 @@ export class CbbEvidenceService {
                ON r.tenant_id=c.tenant_id AND r.source_id=c.source_id AND r.authenticity_check_id=c.id
              WHERE c.tenant_id=$1 AND c.source_id=$2
                AND c.source_revision=$3 AND c.rights_version=$4
-             ORDER BY c.checked_at DESC,c.id DESC LIMIT 1`,
+             ORDER BY c.checked_at DESC,c.id DESC LIMIT 1
+             FOR UPDATE OF c`,
             [scope.tenantId, researchSourceId, sourceRevision, rightsVersion],
           );
           const authenticity = authenticityResult.rows[0];
@@ -502,6 +529,21 @@ export class CbbEvidenceService {
             throw new ForbiddenException('The latest independently accepted Research authenticity review is required before CBB acceptance');
           }
         }
+
+        const sourceOrigin = isResearchOrigin ? 'RESEARCH_SOURCE_DOCUMENT' : 'CBB_SOURCE';
+        const reviewDecisionResult = await client.query<Row>(
+          `INSERT INTO business_evidence_review_decisions (
+             tenant_id,factory_id,evidence_id,revision_no,decision,reason,
+             source_type,source_origin,visibility,reviewer_user_id
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+           RETURNING id::text AS id,reviewed_at::text AS reviewed_at`,
+          [
+            scope.tenantId,scope.factoryId,evidenceId,revisionNo,dto.decision,reason,
+            String(evidence.source_type),sourceOrigin,String(evidence.visibility),scope.userId,
+          ],
+        );
+        const reviewDecisionRow = reviewDecisionResult.rows[0];
+        if (!reviewDecisionRow) throw new Error('CBB_EVIDENCE_REVIEW_DECISION_INSERT_FAILED');
 
         const action = 'REVIEW_' + dto.decision;
         const reviewEventId = await this.auditService.recordWithClient(client, {
@@ -518,7 +560,8 @@ export class CbbEvidenceService {
             revisionNo,
             reason,
             sourceType: String(evidence.source_type),
-            origin: isResearchOrigin ? 'RESEARCH_SOURCE_DOCUMENT' : 'CBB_SOURCE',
+            origin: sourceOrigin,
+            reviewDecisionId: String(reviewDecisionRow.id),
             evidenceStateUnchanged: true,
             graphStateChanged: false,
           },
@@ -529,6 +572,8 @@ export class CbbEvidenceService {
           revisionNo,
           reason,
           reviewedBy: scope.userId,
+          reviewDecisionId: String(reviewDecisionRow.id),
+          reviewedAt: reviewDecisionRow.reviewed_at,
           reviewEventId,
           evidenceState: 'PROPOSED',
           graphStateChanged: false,
@@ -672,17 +717,17 @@ export class CbbEvidenceService {
          e.confidence, e.state, e.content_hash, e.visibility, e.metadata, e.created_by::text AS created_by,
          e.created_at::text AS created_at, e.source_key, e.source_system, e.source_record_id,
          e.source_version, e.source_uri, e.supersedes_evidence_id::text AS supersedes_evidence_id, e.revision_no,
-          review.action AS review_action, review.actor_user_id::text AS review_actor_id,
-          review.payload->>'reason' AS review_reason, review.created_at::text AS review_created_at
+          review.decision AS review_decision,
+          review.reviewer_user_id::text AS review_actor_id,
+          review.reason AS review_reason,
+          review.reviewed_at::text AS review_created_at
        FROM business_evidence e
        LEFT JOIN LATERAL (
-         SELECT action,actor_user_id,payload,created_at
-         FROM audit_events
+         SELECT decision,reviewer_user_id,reason,reviewed_at
+         FROM business_evidence_review_decisions
          WHERE tenant_id=e.tenant_id AND factory_id=e.factory_id
-           AND event_type='BUSINESS_MODEL_EVIDENCE' AND resource_type='BUSINESS_EVIDENCE'
-           AND resource_id=e.id
-           AND action IN ('REVIEW_ACCEPT','REVIEW_REJECT','REVIEW_REQUEST_REVISION')
-         ORDER BY created_at DESC,id DESC LIMIT 1
+           AND evidence_id=e.id
+         ORDER BY reviewed_at DESC,id DESC LIMIT 1
        ) review ON TRUE
        WHERE e.tenant_id=$1 AND e.factory_id=$2
          AND ($3::text IS NULL OR e.source_type=$3)
@@ -749,16 +794,13 @@ export class CbbEvidenceService {
       [tenantId, factoryId, sourceKey, evidenceId, visibility], { tenantId },
     );
     const reviewDecisions = await this.database.query<Row>(
-      `SELECT resource_id::text AS evidence_id,action,actor_user_id::text AS reviewer_id,
-          payload->>'decision' AS decision,payload->>'reason' AS reason,
-          (payload->>'revisionNo')::int AS revision_no,created_at::text AS reviewed_at
-       FROM audit_events
-       WHERE tenant_id=$1 AND factory_id=$2 AND event_type='BUSINESS_MODEL_EVIDENCE'
-         AND resource_type='BUSINESS_EVIDENCE'
-         AND action IN ('REVIEW_ACCEPT','REVIEW_REJECT','REVIEW_REQUEST_REVISION')
-         AND resource_id=ANY($3::uuid[])
-       ORDER BY created_at,id`,
-      [tenantId, factoryId, history.rows.map((row) => String(row.id))], { tenantId },
+      `SELECT evidence_id::text AS evidence_id,decision,reviewer_user_id::text AS reviewer_id,
+          reason,revision_no,reviewed_at::text AS reviewed_at
+       FROM business_evidence_review_decisions
+       WHERE tenant_id=$1 AND factory_id=$2 AND visibility=$4
+         AND evidence_id=ANY($3::uuid[])
+       ORDER BY reviewed_at,id`,
+      [tenantId, factoryId, history.rows.map((row) => String(row.id)), visibility], { tenantId },
     );
     return {
       sourceKey,
@@ -1096,7 +1138,7 @@ export class CbbEvidenceService {
       sourceSystem: row.source_system ?? null, sourceRecordId: row.source_record_id ?? null,
       sourceVersion: row.source_version ?? null, sourceUri: row.source_uri ?? null,
       supersedesEvidenceId: row.supersedes_evidence_id ?? null, revision: Number(row.revision_no ?? 1),
-      reviewDecision: row.review_action ? String(row.review_action).replace(/^REVIEW_/, '') : null,
+      reviewDecision: row.review_decision ?? null,
       reviewReason: row.review_reason ?? null, reviewedBy: row.review_actor_id ?? null,
       reviewedAt: row.review_created_at ?? null,
     };
