@@ -597,3 +597,10 @@ export const cbbChangeProposalStatuses = CHANGE_PROPOSAL_STATUSES;
 
 export const cbbEvidenceLinkTypes = EVIDENCE_LINK_TYPES;
 export const cbbEvidenceVisibilities = EVIDENCE_VISIBILITIES;
+
+export const cbbConflictActions = CONFLICT_ACTIONS;
+export const cbbStalenessActions = STALENESS_ACTIONS;
+export const cbbTerminologyAliasActions = TERMINOLOGY_ALIAS_ACTIONS;
+export const cbbImpactSourceTypes = IMPACT_SOURCE_TYPES;
+export const cbbImpactTargetTypes = IMPACT_TARGET_TYPES;
+export const cbbImpactRelationTypes = IMPACT_RELATION_TYPES;
