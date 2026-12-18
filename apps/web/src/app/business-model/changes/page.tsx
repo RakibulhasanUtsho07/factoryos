@@ -86,6 +86,7 @@ export default function BusinessModelChangeProposalsPage() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busyKey, setBusyKey] = useState("");
   const [decisionReasons, setDecisionReasons] = useState<Record<string, string>>({});
+  const [promotionAcknowledgements, setPromotionAcknowledgements] = useState<Record<string, boolean>>({});
 
   const [targetType, setTargetType] = useState<CbbTargetType>("ENTITY");
   const [targetId, setTargetId] = useState("");
@@ -185,6 +186,33 @@ export default function BusinessModelChangeProposalsPage() {
         tone: "success",
         message: decision === "approve" ? "Proposal approved by the backend." : "Proposal rejected by the backend.",
       });
+      setRefreshVersion((value) => value + 1);
+    } catch (error) {
+      setNotice({ tone: "error", message: errorText(error) });
+    } finally {
+      setBusyKey("");
+    }
+  }
+
+
+  async function promoteProposal(proposalId: string) {
+    if (!promotionAcknowledgements[proposalId]) {
+      setNotice({ tone: "error", message: "Acknowledge that promotion publishes a new immutable blueprint version before continuing." });
+      return;
+    }
+    setNotice(null);
+    setBusyKey(proposalId + ":promote");
+    try {
+      const result = object(await client.promoteChangeProposal({ proposalId }));
+      const version = object(result.promotedVersion);
+      const idempotent = result.idempotent === true;
+      setNotice({
+        tone: "success",
+        message: idempotent
+          ? "This proposal was already promoted. Existing version v" + display(version.version) + " was returned."
+          : "Approved proposal promoted. A new immutable active blueprint version v" + display(version.version) + " was created.",
+      });
+      setPromotionAcknowledgements((current) => ({ ...current, [proposalId]: false }));
       setRefreshVersion((value) => value + 1);
     } catch (error) {
       setNotice({ tone: "error", message: errorText(error) });
@@ -327,6 +355,32 @@ export default function BusinessModelChangeProposalsPage() {
                         <p className="mt-2 text-[10px] text-slate-500">Source version: {display(proposal.sourceVersionId, "Not recorded")} · Promoted version: {display(proposal.promotedVersionId, "Not promoted")}</p>
                       </details>
                       {proposal.decisionReason ? <p className="mt-2 text-xs text-slate-600">Decision note: {display(proposal.decisionReason)}</p> : null}
+                      {status === "APPROVED" && proposal.promotedVersionId ? (
+                        <p className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
+                          Promoted to immutable blueprint version {display(proposal.promotedVersionId).slice(0, 8)}… · {dateTime(proposal.promotedAt)}
+                        </p>
+                      ) : null}
+                      {status === "APPROVED" && !proposal.promotedVersionId ? (
+                        <div className="mt-4 border-t border-slate-100 pt-3">
+                          <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">
+                            <input
+                              type="checkbox"
+                              className="mt-1"
+                              checked={promotionAcknowledgements[id] === true}
+                              onChange={(event) => setPromotionAcknowledgements((current) => ({ ...current, [id]: event.target.checked }))}
+                            />
+                            <span><strong>Confirm promotion:</strong> this action creates a new immutable active blueprint version from the approved proposal. It may advance the factory's current blueprint and remap graph objects and related evidence/ACL links. The API rejects stale source versions and replays already-completed promotions idempotently.</span>
+                          </label>
+                          <button
+                            type="button"
+                            className={PRIMARY}
+                            onClick={() => void promoteProposal(id)}
+                            disabled={!id || promotionAcknowledgements[id] !== true || Boolean(busyKey)}
+                          >
+                            {busyKey === id + ":promote" ? "Promoting…" : "Promote approved proposal"}
+                          </button>
+                        </div>
+                      ) : null}
                       {pending ? (
                         <div className="mt-4 border-t border-slate-100 pt-3">
                           <label className="block text-xs font-semibold text-slate-700">
