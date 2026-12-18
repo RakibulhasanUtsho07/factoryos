@@ -468,7 +468,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
                   )}
                   {researchImportTargetError ? <p role="alert" className="mt-1 font-normal text-rose-700">Target directory unavailable: {researchImportTargetError}</p> : null}
                   <input aria-label="CBB target UUID" className={FIELD + " mt-1.5 font-mono"} value={selectedResearchImportTargetId} onChange={(e) => setResearchImportTargetId(e.target.value)} required maxLength={36} disabled={busy} placeholder="Select above or paste a UUID" />
-                  <span className="mt-1 block font-normal text-slate-500">Visible options are filtered by the active factory's target ACL. The API still checks the target again at import.</span>
+                  <span className="mt-1 block font-normal text-slate-500">Visible options are filtered by the active factory&apos;s target ACL. The API still checks the target again at import.</span>
                 </div>
                 <label className="block text-xs font-semibold text-slate-700">Relationship
                   <select className={FIELD + " mt-1.5"} value={researchImportLinkType} onChange={(e) => setResearchImportLinkType(e.target.value as CbbEvidenceLinkType)} disabled={busy}>
