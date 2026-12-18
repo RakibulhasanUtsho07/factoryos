@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 
 import { useFactoryOsSession } from "@/components/auth/factoryos-session-provider";
 import {
@@ -17,7 +17,6 @@ import type {
   CbbImpactRelationType,
   CbbImpactSourceType,
   CbbImpactTargetType,
-  CbbTargetType,
 } from "@/lib/cbb-governance-workbench.mjs";
 
 type Row = Record<string, unknown>;
@@ -74,7 +73,7 @@ function Status({ value }: { value: unknown }) {
   return <span className={"inline-flex rounded-full border px-2.5 py-1 text-[10px] font-bold uppercase " + statusTone(text)}>{text}</span>;
 }
 function Panel({ title, description, children, action }: {
-  title: string; description: string; children: React.ReactNode; action?: React.ReactNode;
+  title: string; description: string; children: ReactNode; action?: ReactNode;
 }) {
   return (
     <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -90,7 +89,7 @@ function Panel({ title, description, children, action }: {
   );
 }
 function FieldLabel({ label, hint, children }: {
-  label: string; hint?: string; children: React.ReactNode;
+  label: string; hint?: string; children: ReactNode;
 }) {
   return (
     <label className="block min-w-0 text-xs font-semibold text-slate-700">
@@ -286,15 +285,17 @@ export default function BusinessModelGovernanceActionsPage() {
       return;
     }
     const canonical = canonicalTerm || display(field(visibleData?.canonicalTerms[0] ?? {}, "canonical_term", "canonical_term"), "");
-    await runAction("create-alias", () => client.createTerminologyAlias({
+    const result = await runAction("create-alias", () => client.createTerminologyAlias({
       alias,
       canonicalTerm: canonical,
       ...(languageCode.trim() ? { languageCode: languageCode.trim() } : {}),
       ...(sourceSystem.trim() ? { sourceSystem: sourceSystem.trim() } : {}),
       metadata: metadata as Record<string, unknown>,
     }), () => "Terminology alias created in PROPOSED state and awaits governed verification.");
-    setAlias("");
-    setAliasMetadata("{}");
+    if (result !== null) {
+      setAlias("");
+      setAliasMetadata("{}");
+    }
   }
 
   async function decideAlias(aliasRow: Row, action: "VERIFY" | "MARK_STALE") {
@@ -337,7 +338,7 @@ export default function BusinessModelGovernanceActionsPage() {
       setNotice({ tone: "error", message: "Impact metadata must be a JSON object." });
       return;
     }
-    await runAction("create-impact", () => client.createImpactLink({
+    const result = await runAction("create-impact", () => client.createImpactLink({
       sourceType: impactSourceType,
       sourceId: impactSourceId,
       impactedType,
@@ -346,9 +347,11 @@ export default function BusinessModelGovernanceActionsPage() {
       ...(impactDescription.trim() ? { description: impactDescription.trim() } : {}),
       metadata: metadata as Record<string, unknown>,
     }), () => "Impact link recorded against the current blueprint version.");
-    setImpactedRef("");
-    setImpactDescription("");
-    setImpactMetadata("{}");
+    if (result !== null) {
+      setImpactedRef("");
+      setImpactDescription("");
+      setImpactMetadata("{}");
+    }
   }
 
   async function loadImpactTrace(event: FormEvent<HTMLFormElement>) {
