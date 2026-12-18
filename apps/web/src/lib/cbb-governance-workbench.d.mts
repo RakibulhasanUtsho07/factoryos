@@ -45,6 +45,9 @@ export interface CbbTerminologyQuery {
   search?: string;
 }
 
+export type CbbAuditCategory = 'ALL' | 'CHANGES' | 'EVIDENCE' | 'CONFLICTS' | 'ACCESS' | 'STALENESS' | 'TERMINOLOGY' | 'IMPACT' | 'ROLLBACK' | 'FEEDBACK';
+export interface CbbAuditQuery { category?: CbbAuditCategory; limit?: number; offset?: number; }
+
 export interface CbbGovernanceClient {
   getBusinessModel(): Promise<unknown>;
   getBusinessMap(): Promise<unknown>;
@@ -60,6 +63,7 @@ export interface CbbGovernanceClient {
   listConflicts(query?: CbbConflictQuery): Promise<unknown>;
   listStaleness(): Promise<unknown>;
   listRollbackHistory(): Promise<unknown>;
+  listAuditEvents(query?: CbbAuditQuery): Promise<unknown>;
   rollbackToVersion(input: CbbRollbackInput): Promise<unknown>;
   createBusinessFeedback(input: CbbCreateBusinessFeedbackInput): Promise<unknown>;
   getConflictHistory(input: CbbConflictHistoryQuery): Promise<unknown>;

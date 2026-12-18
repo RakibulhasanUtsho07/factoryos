@@ -27,6 +27,7 @@ const IMPACT_TARGET_TYPES = Object.freeze(["PROCESS", "RULE", "TERM", "EXCEPTION
 const IMPACT_RELATION_TYPES = Object.freeze(["DEPENDS_ON", "AFFECTS", "OWNED_BY", "MEASURES", "CONSUMED_BY", "BLOCKS", "RELATED_TO"]);
 const FEEDBACK_SUBJECT_TYPES = Object.freeze(["BLUEPRINT", "ENTITY", "RELATION", "PROCESS", "PROCESS_STEP", "RULE", "TERM", "EXCEPTION", "CHANGE_PROPOSAL", "CONFLICT", "EVIDENCE"]);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const AUDIT_CATEGORIES = Object.freeze(["ALL","CHANGES","EVIDENCE","CONFLICTS","ACCESS","STALENESS","TERMINOLOGY","IMPACT","ROLLBACK","FEEDBACK"]);
 
 function requiredRequest(request) {
   if (typeof request !== "function") {
@@ -323,6 +324,14 @@ export function createCbbGovernanceClient({ request }) {
     },
 
 
+
+    async listAuditEvents({ category: categoryInput = 'ALL', limit: limitInput = 50, offset: offsetInput = 0 } = {}) {
+      const category = enumValue(categoryInput, AUDIT_CATEGORIES, 'CBB audit category') ?? 'ALL';
+      const bounds = listBounds(limitInput, offsetInput);
+      if (bounds.limit > 100) throw new Error('Audit page limit must be between 1 and 100.');
+      if (bounds.offset > 1000) throw new Error('Audit page offset must be between 0 and 1000.');
+      return sessionRequest(root + '/audit' + queryString([['category', category], ['limit', bounds.limit], ['offset', bounds.offset]]));
+    },
 
     async listRollbackHistory() {
       return sessionRequest(root + "/rollback-history");
