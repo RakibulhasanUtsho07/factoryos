@@ -52,6 +52,7 @@ import {
 import { CbbChangeService } from './cbb.change.service';
 import { CbbEvidenceService } from './cbb.evidence.service';
 import { CbbGovernanceService } from './cbb.governance.service';
+import { CbbPromotionService } from './cbb.promotion.service';
 import {
   CreateCbbImpactLinkDto,
   CreateCbbTerminologyAliasDto,
@@ -123,6 +124,9 @@ export class CbbController {
 
     private readonly cbbGovernanceService:
       CbbGovernanceService,
+
+    private readonly cbbPromotionService:
+      CbbPromotionService,
   ) {}
 
   // ============================================================
@@ -382,6 +386,25 @@ export class CbbController {
       proposalId,
       body?.reason ??
         null,
+    );
+  }
+
+
+  @Post('changes/:id/promote')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.review')
+  @RequireFactoryScope()
+  async promoteChange(
+    @Req() request: FactoryOsRequest,
+    @Param('id', new ParseUUIDPipe()) proposalId: string,
+  ) {
+    const context = this.getAuthenticatedFactoryContext(request);
+    await this.cbbGovernanceService.assertProposalWriteAccess(context, proposalId);
+    return this.cbbPromotionService.promoteApprovedChange(
+      context.tenantId,
+      context.factoryId,
+      context.userId,
+      proposalId,
     );
   }
 
