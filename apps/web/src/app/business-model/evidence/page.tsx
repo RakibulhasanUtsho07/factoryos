@@ -489,7 +489,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
       ) : null}
 
       <footer className="mt-6 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-5 text-slate-600">
-        Source records are revisioned by a stable source key and SHA-256 digest. A changed source revision must identify the prior evidence record; identical content may be replayed idempotently. Restricted evidence and all write operations remain behind the backend's review permission and target-level ACL checks. Raw hashes and source references are not displayed in the evidence register or history.
+        Source records are revisioned by a stable source key and SHA-256 digest. A changed source revision must identify the prior evidence record; identical content may be replayed idempotently. Restricted evidence and all write operations remain behind the backend&apos;s review permission and target-level ACL checks. Raw hashes and source references are not displayed in the evidence register or history.
       </footer>
     </main>
   );
