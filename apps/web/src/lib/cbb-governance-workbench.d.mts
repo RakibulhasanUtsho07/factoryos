@@ -59,6 +59,15 @@ export interface CbbGovernanceClient {
   createEvidenceLink(input: CbbCreateEvidenceLinkInput): Promise<unknown>;
   listConflicts(query?: CbbConflictQuery): Promise<unknown>;
   listStaleness(): Promise<unknown>;
+  getConflictHistory(input: CbbConflictHistoryQuery): Promise<unknown>;
+  decideConflict(input: CbbDecideConflictInput): Promise<unknown>;
+  scanStaleness(input: CbbScanStalenessInput): Promise<unknown>;
+  decideStaleness(input: CbbDecideStalenessInput): Promise<unknown>;
+  resolveTerminology(input: CbbResolveTerminologyInput): Promise<unknown>;
+  createTerminologyAlias(input: CbbCreateTerminologyAliasInput): Promise<unknown>;
+  decideTerminologyAlias(input: CbbDecideTerminologyAliasInput): Promise<unknown>;
+  createImpactLink(input: CbbCreateImpactLinkInput): Promise<unknown>;
+  getImpactTrace(input: CbbImpactTraceQuery): Promise<unknown>;
   listTerminology(query?: CbbTerminologyQuery): Promise<unknown>;
   listChangeProposals(query?: CbbChangeProposalQuery): Promise<unknown>;
   createChangeProposal(input: CbbCreateChangeProposalInput): Promise<unknown>;
@@ -145,3 +154,63 @@ export interface CbbCreateEvidenceLinkInput {
 
 export const cbbEvidenceLinkTypes: readonly CbbEvidenceLinkType[];
 export const cbbEvidenceVisibilities: readonly CbbEvidenceVisibility[];
+
+
+export type CbbConflictAction = "RESOLVE" | "DISMISS";
+export type CbbStalenessAction = "MARK_STALE" | "RECONFIRM" | "DISMISS";
+export type CbbTerminologyAliasAction = "VERIFY" | "MARK_STALE";
+export type CbbImpactSourceType = Exclude<CbbTargetType, "BLUEPRINT">;
+export type CbbImpactTargetType =
+  | "PROCESS" | "RULE" | "TERM" | "EXCEPTION" | "KPI" | "ORDER"
+  | "ANALYST_WORKFLOW" | "SYSTEM" | "OTHER";
+export type CbbImpactRelationType =
+  | "DEPENDS_ON" | "AFFECTS" | "OWNED_BY" | "MEASURES" | "CONSUMED_BY" | "BLOCKS" | "RELATED_TO";
+
+export interface CbbConflictHistoryQuery { conflictId: string }
+export interface CbbDecideConflictInput {
+  conflictId: string;
+  action: CbbConflictAction;
+  expectedVersion: number;
+  reason: string;
+  resolutionReference: string;
+  resolutionEvidenceId?: string;
+}
+export interface CbbScanStalenessInput { thresholdDays: number }
+export interface CbbDecideStalenessInput {
+  reviewId: string;
+  action: CbbStalenessAction;
+  expectedVersion: number;
+  reason: string;
+}
+export interface CbbResolveTerminologyInput {
+  term: string;
+  sourceSystem?: string;
+  languageCode?: string;
+}
+export interface CbbCreateTerminologyAliasInput {
+  alias: string;
+  canonicalTerm: string;
+  languageCode?: string;
+  sourceSystem?: string;
+  metadata?: Record<string, unknown>;
+}
+export interface CbbDecideTerminologyAliasInput {
+  aliasId: string;
+  action: CbbTerminologyAliasAction;
+  expectedVersion: number;
+  reason: string;
+}
+export interface CbbCreateImpactLinkInput {
+  sourceType: CbbImpactSourceType;
+  sourceId: string;
+  impactedType: CbbImpactTargetType;
+  impactedRef: string;
+  impactType?: CbbImpactRelationType;
+  description?: string;
+  metadata?: Record<string, unknown>;
+}
+export interface CbbImpactTraceQuery {
+  targetType: CbbImpactSourceType;
+  targetId: string;
+  depth?: number;
+}
