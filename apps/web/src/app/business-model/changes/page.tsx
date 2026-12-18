@@ -369,7 +369,7 @@ export default function BusinessModelChangeProposalsPage() {
                               checked={promotionAcknowledgements[id] === true}
                               onChange={(event) => setPromotionAcknowledgements((current) => ({ ...current, [id]: event.target.checked }))}
                             />
-                            <span><strong>Confirm promotion:</strong> this action creates a new immutable active blueprint version from the approved proposal. It may advance the factory's current blueprint and remap graph objects and related evidence/ACL links. The API rejects stale source versions and replays already-completed promotions idempotently.</span>
+                            <span><strong>Confirm promotion:</strong> this action creates a new immutable active blueprint version from the approved proposal. It may advance the factory&apos;s current blueprint and remap graph objects and related evidence/ACL links. The API rejects stale source versions and replays already-completed promotions idempotently.</span>
                           </label>
                           <button
                             type="button"
