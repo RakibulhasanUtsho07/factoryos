@@ -247,3 +247,145 @@ test("change proposal rejection requires a bounded reason", async () => {
     options: { method: "POST", body: { reason: "Target evidence is insufficient." } },
   }]);
 });
+
+
+test("restricted evidence uses its dedicated backend route and the same bounded filters", async () => {
+  const { client, calls } = createClient();
+  await client.listRestrictedEvidence({
+    state: "stale",
+    sourceType: "document",
+    targetType: "entity",
+    targetId: TARGET_ID,
+    limit: 25,
+    offset: 50,
+  });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/evidence/restricted?state=STALE&source_type=DOCUMENT&target_type=ENTITY&target_id="
+      + TARGET_ID + "&limit=25&offset=50",
+    options: {},
+  }]);
+});
+
+test("restricted evidence rejects a partial target filter and invalid source type", async () => {
+  const { client, calls } = createClient();
+  await assert.rejects(client.listRestrictedEvidence({ targetType: "ENTITY" }), /supplied together/i);
+  await assert.rejects(client.listRestrictedEvidence({ sourceType: "x".repeat(101) }), /100 characters/i);
+  assert.equal(calls.length, 0);
+});
+
+test("evidence history routes by visibility and validates UUID", async () => {
+  const { client, calls } = createClient();
+  await client.getEvidenceHistory({ evidenceId: TARGET_ID, visibility: "INTERNAL" });
+  await client.getEvidenceHistory({ evidenceId: PROCESS_ID, visibility: "RESTRICTED" });
+  assert.deepEqual(calls, [
+    { path: "/v1/business-model/evidence/" + TARGET_ID + "/history", options: {} },
+    { path: "/v1/business-model/evidence/restricted/" + PROCESS_ID + "/history", options: {} },
+  ]);
+  await assert.rejects(client.getEvidenceHistory({ evidenceId: "not-a-uuid" }), /Evidence ID/i);
+});
+
+test("evidence intake maps the exact DTO and normalizes validated fields", async () => {
+  const { client, calls } = createClient();
+  await client.createEvidence({
+    sourceType: "document",
+    sourceRef: "SOP:RECEIVING:REV-3",
+    sourceKey: "SOP:RECEIVING",
+    sourceSystem: "QMS",
+    sourceRecordId: "DOC-102",
+    sourceVersion: "3",
+    sourceUri: "https://example.com/sop/receiving",
+    sourceTimestamp: "2026-12-17T10:00:00Z",
+    contentHash: "A".repeat(64),
+    evidenceGrade: "primary",
+    confidence: 0.9,
+    state: "verified",
+    visibility: "restricted",
+    metadata: { department: "Quality" },
+    supersedesEvidenceId: VERSION_ID,
+  });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/evidence",
+    options: {
+      method: "POST",
+      body: {
+        source_type: "DOCUMENT",
+        source_ref: "SOP:RECEIVING:REV-3",
+        source_key: "SOP:RECEIVING",
+        source_system: "QMS",
+        source_record_id: "DOC-102",
+        source_version: "3",
+        source_uri: "https://example.com/sop/receiving",
+        source_timestamp: "2026-12-17T10:00:00Z",
+        content_hash: "a".repeat(64),
+        evidence_grade: "PRIMARY",
+        confidence: 0.9,
+        state: "VERIFIED",
+        visibility: "RESTRICTED",
+        metadata: { department: "Quality" },
+        supersedes_evidence_id: VERSION_ID,
+      },
+    },
+  }]);
+});
+
+test("evidence intake validates timezone, digest, confidence, metadata, visibility and superseded ID", async () => {
+  const { client, calls } = createClient();
+  const base = { sourceType: "DOC", sourceRef: "DOC-1", sourceTimestamp: "2026-12-17T10:00:00Z", contentHash: "a".repeat(64) };
+  await assert.rejects(client.createEvidence({ ...base, sourceTimestamp: "2026-12-17T10:00:00" }), /explicit timezone/i);
+  await assert.rejects(client.createEvidence({ ...base, contentHash: "abc" }), /64 hexadecimal/i);
+  await assert.rejects(client.createEvidence({ ...base, confidence: 1.1 }), /between 0 and 1/i);
+  await assert.rejects(client.createEvidence({ ...base, visibility: "PUBLIC" }), /Evidence visibility/i);
+  await assert.rejects(client.createEvidence({ ...base, metadata: [] }), /JSON object/i);
+  await assert.rejects(client.createEvidence({ ...base, supersedesEvidenceId: "bad" }), /Superseded evidence ID/i);
+  await assert.rejects(client.createEvidence({ ...base, sourceUri: "javascript:alert(1)" }), /HTTP or HTTPS/i);
+  assert.equal(calls.length, 0);
+});
+
+test("evidence links use the existing idempotent backend route and exact DTO", async () => {
+  const { client, calls } = createClient();
+  await client.createEvidenceLink({
+    evidenceId: VERSION_ID,
+    targetType: "process_step",
+    targetId: TARGET_ID,
+    linkType: "contradicts",
+    reason: "The current step definition conflicts with this signed instruction.",
+  });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/evidence/" + VERSION_ID + "/links",
+    options: {
+      method: "POST",
+      body: {
+        target_type: "PROCESS_STEP",
+        target_id: TARGET_ID,
+        link_type: "CONTRADICTS",
+        reason: "The current step definition conflicts with this signed instruction.",
+      },
+    },
+  }]);
+});
+
+test("evidence links reject invalid UUIDs, relation types and excessive reasons before requesting", async () => {
+  const { client, calls } = createClient();
+  await assert.rejects(client.createEvidenceLink({
+    evidenceId: "bad", targetType: "ENTITY", targetId: TARGET_ID, linkType: "SUPPORTS",
+  }), /Evidence ID/i);
+  await assert.rejects(client.createEvidenceLink({
+    evidenceId: VERSION_ID, targetType: "ENTITY", targetId: TARGET_ID, linkType: "OWNS",
+  }), /Evidence link type/i);
+  await assert.rejects(client.createEvidenceLink({
+    evidenceId: VERSION_ID, targetType: "ENTITY", targetId: TARGET_ID, linkType: "SUPPORTS", reason: "x".repeat(1001),
+  }), /1000 characters/i);
+  assert.equal(calls.length, 0);
+});
+
+
+test("evidence link requires explicit target and relationship types", async () => {
+  const { client, calls } = createClient();
+  await assert.rejects(client.createEvidenceLink({
+    evidenceId: VERSION_ID, targetType: "", targetId: TARGET_ID, linkType: "SUPPORTS",
+  }), /target type is required/i);
+  await assert.rejects(client.createEvidenceLink({
+    evidenceId: VERSION_ID, targetType: "ENTITY", targetId: TARGET_ID, linkType: "",
+  }), /link type is required/i);
+  assert.equal(calls.length, 0);
+});
