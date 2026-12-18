@@ -67,6 +67,8 @@ import {
 } from './dto/cbb-governance.dto';
 import {
   CreateCbbEvidenceDto,
+  ImportCbbResearchEvidenceDto,
+  ListCbbResearchImportDocumentsQueryDto,
   LinkCbbEvidenceDto,
   ListCbbEvidenceQueryDto,
   ListCbbConflictsQueryDto,
@@ -444,6 +446,25 @@ export class CbbController {
   async createEvidence(@Req() request: FactoryOsRequest, @Body() body: CreateCbbEvidenceDto) {
     const context = this.getAuthenticatedFactoryContext(request);
     return this.cbbEvidenceService.createEvidence(context, body);
+  }
+
+  @Get('evidence/research-sources')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.review', 'research.review')
+  @RequireFactoryScope()
+  async listImportableResearchDocuments(@Req() request: FactoryOsRequest,@Query() query: ListCbbResearchImportDocumentsQueryDto) {
+    const context=this.getAuthenticatedFactoryContext(request);
+    return this.cbbEvidenceService.listImportableResearchDocuments(context,query.limit,query.offset);
+  }
+
+  @Post('evidence/research-import')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.review', 'research.review')
+  @RequireFactoryScope()
+  async importResearchDocument(@Req() request: FactoryOsRequest,@Body() body: ImportCbbResearchEvidenceDto) {
+    const context=this.getAuthenticatedFactoryContext(request);
+    await this.cbbGovernanceService.assertTargetWriteAccess(context,body.target_type,body.target_id);
+    return this.cbbEvidenceService.importResearchDocument(context,body);
   }
 
   @Get('evidence')

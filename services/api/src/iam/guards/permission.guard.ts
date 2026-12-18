@@ -44,18 +44,25 @@ export class PermissionGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const requiredPermission =
-      this.reflector.getAllAndOverride<string | undefined>(
+      this.reflector.getAllAndOverride<string | string[] | undefined>(
         REQUIRED_PERMISSION_KEY,
         [context.getHandler(), context.getClass()],
       );
+    const requiredPermissions = Array.isArray(requiredPermission)
+      ? [...new Set(requiredPermission.filter((permission) => typeof permission === 'string' && permission.trim().length > 0))]
+      : requiredPermission ? [requiredPermission] : [];
 
     /*
-     * If endpoint does not require a permission,
-     * this guard has nothing to enforce.
+     * A route may require one permission or an explicit AND-set of permissions.
+     * Empty-but-present metadata is a configuration error and must fail closed.
      */
-    if (!requiredPermission) {
+    if (requiredPermission !== undefined && requiredPermissions.length === 0) {
+      throw new ForbiddenException('Route permission metadata is invalid.');
+    }
+    if (requiredPermissions.length === 0) {
       return true;
     }
+    const auditPermission = requiredPermissions.join(' & ');
 
     const factoryScoped =
       this.reflector.getAllAndOverride<boolean | undefined>(
@@ -116,7 +123,7 @@ export class PermissionGuard implements CanActivate {
         tenantId,
         userId,
         factoryId: requestContext.requestedFactoryId,
-        permission: requiredPermission,
+        permission: auditPermission,
         factoryScoped,
         action: 'DENY',
         reason: 'Requested tenant does not match authenticated tenant',
@@ -143,7 +150,7 @@ export class PermissionGuard implements CanActivate {
         tenantId,
         userId,
         factoryId: null,
-        permission: requiredPermission,
+        permission: auditPermission,
         factoryScoped,
         action: 'DENY',
         reason: 'Factory scope is required',
@@ -154,62 +161,28 @@ export class PermissionGuard implements CanActivate {
       );
     }
 
+    let permissionInProgress = requiredPermissions[0] ?? auditPermission;
     try {
       /*
-       * Final authorization decision comes from IAM.
-       *
-       * IAM checks:
-       * - active user
-       * - active tenant membership
-       * - tenant role
-       * - permission
-       * - factory scope
+       * A multi-permission route is an AND-set: each permission must pass IAM.
+       * Write an explicit authorization audit record for each successful check.
        */
-      await this.iamService.authorize(
-        userId,
-        tenantId,
-        requiredPermission,
-        factoryId,
-      );
+      for (const permission of requiredPermissions) {
+        permissionInProgress = permission;
+        await this.iamService.authorize(userId, tenantId, permission, factoryId);
+        await this.recordAuthorizationAudit({
+          request, tenantId, userId, factoryId, permission, factoryScoped, action: 'ALLOW',
+        });
+      }
 
-      /*
-       * Store verified authorization context for downstream handlers.
-       */
       requestContext.factoryId = factoryId;
-
-      await this.recordAuthorizationAudit({
-        request,
-        tenantId,
-        userId,
-        factoryId,
-        permission: requiredPermission,
-        factoryScoped,
-        action: 'ALLOW',
-      });
-
       return true;
     } catch (error) {
-      /*
-       * Preserve the existing IAM exception behavior.
-       *
-       * Audit failure must NEVER hide the original authorization error.
-       */
-      const reason =
-        error instanceof Error
-          ? error.message
-          : 'Authorization denied';
-
+      const reason = error instanceof Error ? error.message : 'Authorization denied';
       await this.recordAuthorizationAudit({
-        request,
-        tenantId,
-        userId,
-        factoryId,
-        permission: requiredPermission,
-        factoryScoped,
-        action: 'DENY',
-        reason,
+        request, tenantId, userId, factoryId,
+        permission: permissionInProgress, factoryScoped, action: 'DENY', reason,
       });
-
       throw error;
     }
   }

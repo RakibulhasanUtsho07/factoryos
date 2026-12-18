@@ -89,6 +89,19 @@ export default function BusinessModelEvidenceWorkbenchPage() {
   const [metadataText, setMetadataText] = useState("{}");
   const [supersedesEvidenceId, setSupersedesEvidenceId] = useState("");
   const [revisionMode, setRevisionMode] = useState(false);
+  const [researchImportDocuments, setResearchImportDocuments] = useState<Row[]>([]);
+  const [researchImportLoading, setResearchImportLoading] = useState(true);
+  const [researchImportError, setResearchImportError] = useState("");
+  const [researchImportDocumentId, setResearchImportDocumentId] = useState("");
+  const [researchImportPage, setResearchImportPage] = useState(0);
+  const [researchImportTotal, setResearchImportTotal] = useState(0);
+  const [researchImportTargetType, setResearchImportTargetType] = useState<CbbTargetType>("ENTITY");
+  const [researchImportTargetId, setResearchImportTargetId] = useState("");
+  const [researchImportTargets, setResearchImportTargets] = useState<Row[]>([]);
+  const [researchImportTargetError, setResearchImportTargetError] = useState("");
+  const [researchImportLinkType, setResearchImportLinkType] = useState<CbbEvidenceLinkType>("SUPPORTS");
+  const [researchImportReason, setResearchImportReason] = useState("");
+
 
   const [selectedEvidenceId, setSelectedEvidenceId] = useState("");
   const [targetType, setTargetType] = useState<CbbTargetType>("ENTITY");
@@ -99,33 +112,56 @@ export default function BusinessModelEvidenceWorkbenchPage() {
   const client = useMemo(() => createCbbGovernanceClient({ request }), [request]);
   const queryKey = [activeFactoryId, permissionKey, visibility, stateFilter, sourceTypeFilter, page, refreshVersion].join("|");
   const visibleResult = evidenceResult?.key === queryKey ? evidenceResult : null;
+  const researchImportTargetOptions = researchImportTargets.filter((item) =>
+    display(item.targetType, "").toUpperCase() === researchImportTargetType,
+  );
+  const selectedResearchImportTargetId = researchImportTargetId
+    || display(researchImportTargetOptions[0]?.id, "");
 
   useEffect(() => {
-    if (!canRead || (visibility === "RESTRICTED" && !canReview)) return () => undefined;
+    if (!canReview) return () => undefined;
     let live = true;
-    const query = {
-      limit: PAGE_SIZE,
-      offset: page * PAGE_SIZE,
-      ...(stateFilter ? { state: stateFilter } : {}),
-      ...(sourceTypeFilter.trim() ? { sourceType: sourceTypeFilter.trim() } : {}),
-    };
-    const load = visibility === "RESTRICTED"
-      ? client.listRestrictedEvidence(query)
-      : client.listEvidence(query);
-    void load.then((payload) => {
+    void Promise.allSettled([
+      client.listImportableResearchDocuments({ limit: 100, offset: researchImportPage * 100 }),
+      client.listAccessTargets(),
+    ]).then(([documentResult, targetResult]) => {
       if (!live) return;
-      const data = object(payload);
-      setEvidenceResult({
-        key: queryKey,
-        items: records(data.items),
-        total: typeof data.total === "number" && Number.isFinite(data.total) ? data.total : 0,
-        error: "",
-      });
-    }).catch((error: unknown) => {
-      if (live) setEvidenceResult({ key: queryKey, items: [], total: 0, error: errorText(error) });
+      if (documentResult.status === "fulfilled") {
+        const data = object(documentResult.value);
+        const next = records(data.items);
+        setResearchImportTotal(typeof data.total === "number" && Number.isFinite(data.total) ? data.total : 0);
+        setResearchImportDocuments(next);
+        setResearchImportError("");
+        setResearchImportDocumentId((current) =>
+          current && next.some((item) => display(item.documentId, "") === current)
+            ? current
+            : display(next[0]?.documentId, ""),
+        );
+      } else {
+        setResearchImportDocuments([]);
+        setResearchImportTotal(0);
+        setResearchImportDocumentId("");
+        setResearchImportError(errorText(documentResult.reason));
+      }
+      if (targetResult.status === "fulfilled") {
+        const nextTargets = records(object(targetResult.value).items);
+        setResearchImportTargets(nextTargets);
+        setResearchImportTargetError("");
+        setResearchImportTargetId((current) =>
+          current && nextTargets.some((item) => display(item.id, "") === current)
+            ? current
+            : "",
+        );
+      } else {
+        setResearchImportTargets([]);
+        setResearchImportTargetError(errorText(targetResult.reason));
+      }
+    }).finally(() => {
+      if (live) setResearchImportLoading(false);
     });
     return () => { live = false; };
-  }, [canRead, canReview, client, page, queryKey, sourceTypeFilter, stateFilter, visibility]);
+  }, [canReview, client, refreshVersion, researchImportPage]);
+
 
   async function submitEvidence(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -172,6 +208,44 @@ export default function BusinessModelEvidenceWorkbenchPage() {
       setMetadataText("{}");
       setSupersedesEvidenceId("");
       setRevisionMode(false);
+      setRefreshVersion((value) => value + 1);
+    } catch (error) {
+      setNotice({ tone: "error", message: errorText(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+
+  async function submitResearchImport(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const selected = researchImportDocuments.find((item) => display(item.documentId, "") === researchImportDocumentId);
+    if (!selected) {
+      setNotice({ tone: "error", message: "Select an eligible Research document before importing." });
+      return;
+    }
+    setNotice(null);
+    setBusy(true);
+    try {
+      const result = object(await client.importResearchDocument({
+        sourceId: display(selected.sourceId, ""),
+        documentId: display(selected.documentId, ""),
+        targetType: researchImportTargetType,
+        targetId: selectedResearchImportTargetId,
+        linkType: researchImportLinkType,
+        ...(researchImportReason.trim() ? { reason: researchImportReason.trim() } : {}),
+      }));
+      const link = object(result.link);
+      const conflictId = display(link.conflictId, "");
+      setNotice({
+        tone: "success",
+        message: "Research provenance imported and linked. CBB evidence is PROPOSED and RESTRICTED; only provenance metadata and digests were copied, never document text."
+          + (result.replayed === true ? " This was an idempotent replay." : "")
+          + (conflictId ? " The relationship is associated with open conflict " + conflictId + "." : ""),
+      });
+      setVisibility("RESTRICTED");
+      setPage(0);
+      setResearchImportReason("");
       setRefreshVersion((value) => value + 1);
     } catch (error) {
       setNotice({ tone: "error", message: errorText(error) });
@@ -348,6 +422,87 @@ export default function BusinessModelEvidenceWorkbenchPage() {
               </form>
             )}
           </section>
+
+
+          {canReview ? (
+            <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
+              <div className="border-b border-slate-100 px-5 py-4">
+                <h2 className="text-sm font-bold text-slate-950">Import an eligible Research document</h2>
+                <p className="mt-1 text-xs leading-5 text-slate-500">
+                  The directory includes only tenant-owned documents with current approved reuse rights, stored content and a latest VERIFIED authenticity check independently ACCEPTED by another reviewer. The API rechecks these gates during import.
+                </p>
+              </div>
+              <form className="grid gap-4 p-5 md:grid-cols-2" onSubmit={submitResearchImport}>
+                <label className="block text-xs font-semibold text-slate-700 md:col-span-2">Eligible Research document
+                  <select className={FIELD + " mt-1.5"} value={researchImportDocumentId} onChange={(e) => setResearchImportDocumentId(e.target.value)} disabled={busy || researchImportLoading || researchImportDocuments.length === 0} required>
+                    <option value="">Select a currently eligible document</option>
+                    {researchImportDocuments.map((item) => (
+                      <option key={display(item.documentId)} value={display(item.documentId)}>
+                        {display(item.title)} — {display(item.originalFilename)} · source r{display(item.sourceRevision)} / rights v{display(item.rightsVersion)}
+                      </option>
+                    ))}
+                  </select>
+                  {researchImportLoading ? <span className="mt-1 block font-normal text-slate-500">Checking current Research source eligibility…</span> : null}
+                  {!researchImportLoading && researchImportDocuments.length === 0 && !researchImportError ? <span className="mt-1 block font-normal text-slate-500">No document currently meets every import gate.</span> : null}
+                  {researchImportError ? <span role="alert" className="mt-1 block font-normal text-rose-700">{researchImportError}</span> : null}
+                </label>
+                <label className="block text-xs font-semibold text-slate-700">CBB target type
+                  <select className={FIELD + " mt-1.5"} value={researchImportTargetType} onChange={(e) => { setResearchImportTargetType(e.target.value as CbbTargetType); setResearchImportTargetId(""); }} disabled={busy}>
+                    {cbbTargetTypes.map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
+                  </select>
+                </label>
+                <div className="block text-xs font-semibold text-slate-700">
+                  <label htmlFor="research-import-target-picker">Visible CBB target</label>
+                  {researchImportTargetOptions.length ? (
+                    <select id="research-import-target-picker" className={FIELD + " mt-1.5"} value={selectedResearchImportTargetId} onChange={(e) => setResearchImportTargetId(e.target.value)} disabled={busy}>
+                      {researchImportTargetOptions.map((item) => (
+                        <option key={display(item.id)} value={display(item.id)}>
+                          {display(item.label)}{item.detail ? " · " + display(item.detail) : ""}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <p className="mt-1.5 rounded-lg border border-amber-200 bg-amber-50 p-3 font-normal text-amber-900">
+                      No ACL-visible target options are available for this type. Enter a UUID from the owning workbench; the API will revalidate it.
+                    </p>
+                  )}
+                  {researchImportTargetError ? <p role="alert" className="mt-1 font-normal text-rose-700">Target directory unavailable: {researchImportTargetError}</p> : null}
+                  <input aria-label="CBB target UUID" className={FIELD + " mt-1.5 font-mono"} value={selectedResearchImportTargetId} onChange={(e) => setResearchImportTargetId(e.target.value)} required maxLength={36} disabled={busy} placeholder="Select above or paste a UUID" />
+                  <span className="mt-1 block font-normal text-slate-500">Visible options are filtered by the active factory&apos;s target ACL. The API still checks the target again at import.</span>
+                </div>
+                <label className="block text-xs font-semibold text-slate-700">Relationship
+                  <select className={FIELD + " mt-1.5"} value={researchImportLinkType} onChange={(e) => setResearchImportLinkType(e.target.value as CbbEvidenceLinkType)} disabled={busy}>
+                    {cbbEvidenceLinkTypes.map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
+                  </select>
+                </label>
+                <label className="block text-xs font-semibold text-slate-700">Reviewer rationale (optional)
+                  <textarea className={FIELD + " mt-1.5 min-h-20"} value={researchImportReason} onChange={(e) => setResearchImportReason(e.target.value)} maxLength={1000} disabled={busy} />
+                </label>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-slate-600 md:col-span-2">
+                  Import creates PROPOSED / RESTRICTED CBB evidence. Research provider identity acceptance is not approval of a CBB claim. No raw document bytes or extracted text are copied; the import records provenance and digest metadata only.
+                </div>
+                <div className="flex flex-wrap items-center gap-2 md:col-span-2">
+                  <button type="submit" className={PRIMARY} disabled={busy || researchImportLoading || !researchImportDocumentId || !selectedResearchImportTargetId.trim()}>
+                    {busy ? "Importing…" : "Import and link Research evidence"}
+                  </button>
+                  <div className="flex flex-wrap items-center gap-2 md:col-span-2">
+                    <span className="mr-auto text-[11px] text-slate-500">
+                      {researchImportTotal === 0 ? "No eligible documents" : "Page " + (researchImportPage + 1) + " · " + researchImportDocuments.length + " shown · " + researchImportTotal + " eligible"}
+                    </span>
+                    <button type="button" className={SECONDARY} disabled={busy || researchImportLoading || researchImportPage === 0} onClick={() => { setResearchImportLoading(true); setResearchImportPage((value) => Math.max(0, value - 1)); }}>
+                      Previous
+                    </button>
+                    <button type="button" className={SECONDARY} disabled={busy || researchImportLoading || (researchImportPage + 1) * 100 >= researchImportTotal} onClick={() => { setResearchImportLoading(true); setResearchImportPage((value) => value + 1); }}>
+                      Next
+                    </button>
+                  </div>
+                  <button type="button" className={SECONDARY} onClick={() => { setResearchImportLoading(true); setRefreshVersion((value) => value + 1); }} disabled={busy || researchImportLoading}>
+                    Refresh eligible documents
+                  </button>
+                </div>
+              </form>
+            </section>
+          ) : null}
 
           <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
             <div className="flex flex-wrap items-end justify-between gap-3 border-b border-slate-100 px-5 py-4">

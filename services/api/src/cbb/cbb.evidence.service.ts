@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { isUUID } from 'class-validator';
 import type { PoolClient, QueryResultRow } from 'pg';
@@ -7,7 +7,7 @@ import { DatabaseService } from '../database/database.service';
 import {
   CBB_EVIDENCE_LINK_TYPES, CBB_EVIDENCE_STATES, CBB_EVIDENCE_TARGET_TYPES,
   type CbbEvidenceLinkType, type CbbEvidenceTargetType, type CbbEvidenceState,
-  CreateCbbEvidenceDto, LinkCbbEvidenceDto,
+  CreateCbbEvidenceDto, ImportCbbResearchEvidenceDto, LinkCbbEvidenceDto,
 } from './dto/cbb-evidence.dto';
 
 type Row = QueryResultRow;
@@ -21,6 +21,309 @@ const TARGET_TABLES: Record<Exclude<CbbEvidenceTargetType, 'BLUEPRINT'>, string>
 @Injectable()
 export class CbbEvidenceService {
   constructor(private readonly database: DatabaseService, private readonly auditService: AuditService) {}
+
+
+  async listImportableResearchDocuments(scope: Scope, limitInput = 50, offsetInput = 0) {
+    this.validateScope(scope);
+    const limit = Number(limitInput);
+    const offset = Number(offsetInput);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new BadRequestException('Research import page limit must be between 1 and 100');
+    if (!Number.isInteger(offset) || offset < 0 || offset > 100000) throw new BadRequestException('Research import offset must be between 0 and 100000');
+    const result = await this.database.query<Row>(
+      `SELECT COUNT(*) OVER()::int AS total_count,s.id::text AS source_id,s.title,s.source_type,s.doi,s.source_url,
+          s.publication_date::text AS publication_date,s.license_status,s.source_revision,s.rights_version,
+          d.id::text AS document_id,d.original_filename,d.media_type,d.byte_size,d.content_sha256,
+          d.extracted_text_sha256,d.parser_version,d.created_at::text AS document_created_at,
+          auth.id::text AS authenticity_check_id,auth.provider,auth.verification_status,
+          auth.review_id::text AS authenticity_review_id,auth.checked_at::text AS authenticity_checked_at,
+          auth.reviewed_at::text AS authenticity_reviewed_at
+       FROM research_sources s
+       INNER JOIN research_source_documents d
+         ON d.tenant_id=s.tenant_id AND d.source_id=s.id AND d.storage_status='STORED'
+        AND d.source_revision=s.source_revision AND d.rights_version=s.rights_version
+       INNER JOIN research_source_document_content dc
+         ON dc.tenant_id=d.tenant_id AND dc.document_id=d.id
+       JOIN LATERAL (
+         SELECT c.id,c.provider,c.verification_status,c.checked_at,
+             r.id AS review_id,r.decision,r.reviewed_by,r.reviewed_at
+         FROM research_source_authenticity_checks c
+         LEFT JOIN research_source_authenticity_reviews r
+           ON r.tenant_id=c.tenant_id AND r.source_id=c.source_id AND r.authenticity_check_id=c.id
+         WHERE c.tenant_id=s.tenant_id AND c.source_id=s.id
+           AND c.source_revision=s.source_revision AND c.rights_version=s.rights_version
+         ORDER BY c.checked_at DESC,c.id DESC LIMIT 1
+       ) auth ON auth.verification_status='VERIFIED' AND auth.decision='ACCEPT' AND auth.reviewed_by IS DISTINCT FROM auth.checked_by
+       WHERE s.tenant_id=$1 AND s.namespace='TENANT' AND s.access_status='APPROVED'
+         AND s.license_status IN ('OPEN_ACCESS','LICENSED','USER_PROVIDED_AUTHORIZED')
+         AND NULLIF(btrim(s.rights_basis),'') IS NOT NULL AND s.full_text_storage_allowed IS TRUE
+       ORDER BY d.created_at DESC,s.title,s.id,d.id LIMIT $2 OFFSET $3`,
+      [scope.tenantId,limit+1,offset],{tenantId:scope.tenantId,userId:scope.userId},
+    );
+    const truncated=result.rows.length>limit;
+    const items=result.rows.slice(0,limit).map(row=>({
+      sourceId:String(row.source_id),title:String(row.title??'Untitled research source'),
+      sourceType:String(row.source_type??'UNKNOWN'),doi:row.doi??null,sourceUrl:row.source_url??null,
+      publicationDate:row.publication_date??null,licenseStatus:String(row.license_status),
+      sourceRevision:Number(row.source_revision),rightsVersion:Number(row.rights_version),
+      documentId:String(row.document_id),originalFilename:String(row.original_filename),
+      mediaType:String(row.media_type),byteSize:Number(row.byte_size),
+      contentHash:String(row.content_sha256),extractedTextHash:String(row.extracted_text_sha256),
+      parserVersion:String(row.parser_version),documentCreatedAt:row.document_created_at,
+      authenticity:{checkId:String(row.authenticity_check_id),reviewId:String(row.authenticity_review_id),
+        provider:String(row.provider),verificationStatus:String(row.verification_status),
+        checkedAt:row.authenticity_checked_at,reviewedAt:row.authenticity_reviewed_at},
+    }));
+    return {items,total:Number(result.rows[0]?.total_count ?? 0),truncated,limit,offset};
+  }
+
+  async importResearchDocument(scope: Scope, dto: ImportCbbResearchEvidenceDto) {
+    this.validateScope(scope);
+    this.uuid(dto.source_id,'source_id'); this.uuid(dto.document_id,'document_id'); this.uuid(dto.target_id,'target_id');
+    const targetType=dto.target_type.toUpperCase() as CbbEvidenceTargetType;
+    const linkType=dto.link_type.toUpperCase() as CbbEvidenceLinkType;
+    if(!CBB_EVIDENCE_TARGET_TYPES.includes(targetType)||!CBB_EVIDENCE_LINK_TYPES.includes(linkType))
+      throw new BadRequestException('Unsupported research evidence target or link type');
+    const reason=this.optionalText(dto.reason,1000);
+    return this.database.transaction({tenantId:scope.tenantId,userId:scope.userId},async(client:PoolClient)=>{
+      const sourceResult=await client.query<Row>(
+        `SELECT id::text AS id,title,source_type,doi,source_url,license_status,access_status,
+            rights_basis,license_reference,full_text_storage_allowed,source_revision,rights_version,namespace
+         FROM research_sources WHERE id=$1 AND tenant_id=$2 AND namespace='TENANT' FOR UPDATE`,
+        [dto.source_id,scope.tenantId],
+      );
+      const source=sourceResult.rows[0];
+      if(!source) throw new NotFoundException('Tenant research source was not found');
+      if(source.access_status!=='APPROVED'
+        ||!['OPEN_ACCESS','LICENSED','USER_PROVIDED_AUTHORIZED'].includes(String(source.license_status))
+        ||typeof source.rights_basis!=='string'||!source.rights_basis.trim()
+        ||source.full_text_storage_allowed!==true)
+        throw new ForbiddenException('Current approved reuse rights and full-text storage permission are required');
+
+      // Deliberately select metadata only. Neither raw_content nor extracted_text is copied or returned.
+      const docResult=await client.query<Row>(
+        `SELECT d.id::text AS id,d.source_revision,d.rights_version,d.original_filename,d.media_type,
+            d.byte_size,d.content_sha256,d.extracted_text_sha256,d.parser_version,d.created_at::text AS created_at
+         FROM research_source_documents d
+         INNER JOIN research_source_document_content dc
+           ON dc.tenant_id=d.tenant_id AND dc.document_id=d.id
+         WHERE d.id=$1 AND d.source_id=$2 AND d.tenant_id=$3 AND d.storage_status='STORED'
+           AND d.source_revision=$4 AND d.rights_version=$5
+         FOR SHARE OF d`,
+        [dto.document_id,dto.source_id,scope.tenantId,Number(source.source_revision),Number(source.rights_version)],
+      );
+      const document=docResult.rows[0];
+      if(!document) throw new ConflictException('Research document is missing, purged, or does not match the current source/rights revision');
+
+      const authResult=await client.query<Row>(
+        `SELECT c.id::text AS id,c.provider,c.provider_record_id,c.verification_status,
+            c.canonical_doi,c.canonical_url,c.provider_title,c.title_similarity,c.response_sha256,
+            c.checked_by::text AS checked_by,c.checked_at::text AS checked_at,
+            r.id::text AS review_id,r.decision,r.reviewed_by::text AS reviewed_by,r.reviewed_at::text AS reviewed_at
+         FROM research_source_authenticity_checks c
+         LEFT JOIN research_source_authenticity_reviews r
+           ON r.tenant_id=c.tenant_id AND r.source_id=c.source_id AND r.authenticity_check_id=c.id
+         WHERE c.tenant_id=$1 AND c.source_id=$2 AND c.source_revision=$3 AND c.rights_version=$4
+         ORDER BY c.checked_at DESC,c.id DESC LIMIT 1`,
+        [scope.tenantId,dto.source_id,Number(source.source_revision),Number(source.rights_version)],
+      );
+      const auth=authResult.rows[0];
+      if(!auth||auth.verification_status!=='VERIFIED'||auth.decision!=='ACCEPT'||!auth.review_id
+        ||String(auth.checked_by)===String(auth.reviewed_by))
+        throw new ForbiddenException('The latest authenticity check must be VERIFIED and ACCEPTED by an independent reviewer');
+
+      const bpResult=await client.query<Row>(
+        `SELECT id::text AS id,current_version_id::text AS current_version_id
+         FROM business_blueprints WHERE tenant_id=$1 AND factory_id=$2 AND status='ACTIVE' FOR SHARE`,
+        [scope.tenantId,scope.factoryId],
+      );
+      const blueprint=bpResult.rows[0];
+      if(!blueprint?.id||!blueprint.current_version_id) throw new ConflictException('The factory has no active CBB blueprint version');
+
+      const sourceKey='research-document:'+String(document.id);
+      const sourceVersion='sr:'+Number(document.source_revision)+';rv:'+Number(document.rights_version)+';doc:'+String(document.id);
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',[scope.tenantId+':'+scope.factoryId+':'+sourceKey]);
+      const latestResult=await client.query<Row>(
+        `SELECT id::text AS id,source_version,content_hash,revision_no
+         FROM business_evidence WHERE tenant_id=$1 AND factory_id=$2 AND source_key=$3
+         ORDER BY revision_no DESC,created_at DESC LIMIT 1 FOR UPDATE`,
+        [scope.tenantId,scope.factoryId,sourceKey],
+      );
+      const latest=latestResult.rows[0];
+      let evidenceRow:Row; let replayed=false;
+      if(latest){
+        if(String(latest.content_hash).toLowerCase()!==String(document.content_sha256).toLowerCase()
+          ||String(latest.source_version)!==sourceVersion)
+          throw new ConflictException('This Research document was already imported with a different immutable snapshot');
+        evidenceRow=await this.readEvidenceById(client,scope,String(latest.id)); replayed=true;
+      } else {
+        const doi=typeof source.doi==='string'?source.doi.trim():'';
+        const sourceUrl=typeof source.source_url==='string'?source.source_url.trim():'';
+        const normalizedDoi=doi.replace(/^(https?:\/\/(?:dx\.)?doi\.org\/|doi:\s*)/i,'');
+        const doiUri=/^10\.\d{4,9}\/[^\s?#]+$/i.test(normalizedDoi)?'https://doi.org/'+normalizedDoi:undefined;
+        const preferredSourceRef=doi||sourceUrl;
+        const sourceRef=preferredSourceRef && preferredSourceRef.length<=1000 ? preferredSourceRef : ('research-source:'+String(source.id));
+        const sourceUri=this.normalizeSourceUri(sourceUrl||doiUri,sourceRef);
+        const metadata={
+          origin:'RESEARCH_SOURCE_DOCUMENT',researchSourceId:String(source.id),researchDocumentId:String(document.id),
+          researchSourceRevision:Number(document.source_revision),researchRightsVersion:Number(document.rights_version),
+          licenseStatus:String(source.license_status),rightsBasis:String(source.rights_basis),
+          licenseReference:source.license_reference??null,
+          authenticity:{
+            checkId:String(auth.id),reviewId:String(auth.review_id),provider:String(auth.provider),
+            verificationStatus:String(auth.verification_status),providerRecordId:auth.provider_record_id??null,
+            canonicalDoi:auth.canonical_doi??null,canonicalUrl:auth.canonical_url??null,
+            providerTitle:auth.provider_title??null,
+            titleSimilarity:auth.title_similarity==null?null:Number(auth.title_similarity),
+            responseSha256:auth.response_sha256??null,checkedBy:String(auth.checked_by),reviewedBy:String(auth.reviewed_by),
+            checkedAt:auth.checked_at,reviewedAt:auth.reviewed_at,
+          },
+          document:{
+            originalFilename:String(document.original_filename),mediaType:String(document.media_type),
+            byteSize:Number(document.byte_size),contentSha256:String(document.content_sha256),
+            extractedTextSha256:String(document.extracted_text_sha256),parserVersion:String(document.parser_version),
+            createdAt:document.created_at,
+          },
+          fullTextCopied:false,
+        };
+        const metadataJson=JSON.stringify(metadata);
+        if(Buffer.byteLength(metadataJson,'utf8')>16384) throw new BadRequestException('Research provenance metadata exceeds the CBB evidence limit');
+        const inserted=await client.query<Row>(
+          `INSERT INTO business_evidence (
+            tenant_id,factory_id,source_type,source_ref,source_timestamp,evidence_grade,confidence,state,
+            content_hash,visibility,metadata,created_by,source_key,source_system,source_record_id,
+            source_version,source_uri,supersedes_evidence_id,revision_no
+          ) VALUES ($1,$2,'RESEARCH_DOCUMENT',$3,$4::timestamptz,'SOURCE_IDENTITY_VERIFIED',NULL,
+            'PROPOSED',$5,'RESTRICTED',$6::jsonb,$7,$8,'RESEARCH_REGISTRY',$9,$10,$11,NULL,1)
+          RETURNING id::text AS id,tenant_id::text AS tenant_id,factory_id::text AS factory_id,
+            source_type,source_ref,source_timestamp::text AS source_timestamp,evidence_grade,confidence,
+            state,content_hash,visibility,metadata,created_by::text AS created_by,created_at::text AS created_at,
+            source_key,source_system,source_record_id,source_version,source_uri,
+            supersedes_evidence_id::text AS supersedes_evidence_id,revision_no`,
+          [scope.tenantId,scope.factoryId,sourceRef,document.created_at,document.content_sha256,
+            metadataJson,scope.userId,sourceKey,source.id,sourceVersion,sourceUri],
+        );
+        if(!inserted.rows[0]) throw new Error('CBB_RESEARCH_EVIDENCE_INSERT_FAILED');
+        evidenceRow=inserted.rows[0];
+        await this.auditService.recordWithClient(client,{
+          tenantId:scope.tenantId,factoryId:scope.factoryId,actorUserId:scope.userId,
+          eventType:'BUSINESS_MODEL_EVIDENCE',action:'RECORD_SOURCE_EVIDENCE',
+          resourceType:'BUSINESS_EVIDENCE',resourceId:String(evidenceRow.id),
+          payload:{sourceType:'RESEARCH_DOCUMENT',sourceKey,contentHash:String(document.content_sha256),
+            revisionNo:1,state:'PROPOSED',origin:'RESEARCH_SOURCE_DOCUMENT',
+            researchSourceId:String(source.id),researchDocumentId:String(document.id)},
+        });
+      }
+      const link=await this.createEvidenceLinkInTransaction(client,scope,String(evidenceRow.id),
+        {target_type:targetType,target_id:dto.target_id,link_type:linkType,reason: reason ?? undefined},
+        {id:String(blueprint.id),current_version_id:String(blueprint.current_version_id)});
+      await this.auditService.recordWithClient(client,{
+        tenantId:scope.tenantId,factoryId:scope.factoryId,actorUserId:scope.userId,
+        eventType:'BUSINESS_MODEL_EVIDENCE',action:'IMPORT_RESEARCH_SOURCE_DOCUMENT',
+        resourceType:'BUSINESS_EVIDENCE',resourceId:String(evidenceRow.id),
+        payload:{researchSourceId:String(source.id),researchDocumentId:String(document.id),
+          sourceRevision:Number(document.source_revision),rightsVersion:Number(document.rights_version),
+          targetType,targetId:dto.target_id,linkType,evidenceId:String(evidenceRow.id),linkId:link.id,replayed},
+      });
+      return {evidence:this.mapEvidence(evidenceRow),link,replayed,metadataOnly:true,fullTextCopied:false,
+        evidenceState:'PROPOSED',visibility:'RESTRICTED'};
+    });
+  }
+
+  private async createEvidenceLinkInTransaction(
+    client:PoolClient,scope:Scope,evidenceId:string,dto:LinkCbbEvidenceDto,
+    blueprint:{id:string;current_version_id:string},
+  ) {
+    const targetType=dto.target_type.toUpperCase() as CbbEvidenceTargetType;
+    const linkType=dto.link_type.toUpperCase() as CbbEvidenceLinkType;
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+      [scope.tenantId+':'+scope.factoryId+':'+blueprint.id+':'+targetType+':'+dto.target_id]);
+    await this.assertCurrentTarget(client,scope,targetType,dto.target_id,blueprint.current_version_id,blueprint.id);
+    const inserted=await client.query<Row>(
+      `INSERT INTO business_evidence_links (
+        tenant_id,factory_id,evidence_id,target_type,target_id,link_type,created_by
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7)
+      ON CONFLICT (evidence_id,target_type,target_id,link_type) DO NOTHING
+      RETURNING id::text AS id,evidence_id::text AS evidence_id,blueprint_id::text AS blueprint_id,
+        blueprint_version_id::text AS blueprint_version_id,target_type,target_id::text AS target_id,
+        link_type,created_by::text AS created_by,created_at::text AS created_at`,
+      [scope.tenantId,scope.factoryId,evidenceId,targetType,dto.target_id,linkType,scope.userId],
+    );
+    let link=inserted.rows[0]; let replayed=false;
+    if(!link){
+      const existing=await client.query<Row>(
+        `SELECT id::text AS id,evidence_id::text AS evidence_id,blueprint_id::text AS blueprint_id,
+            blueprint_version_id::text AS blueprint_version_id,target_type,target_id::text AS target_id,
+            link_type,created_by::text AS created_by,created_at::text AS created_at
+         FROM business_evidence_links
+         WHERE tenant_id=$1 AND factory_id=$2 AND evidence_id=$3 AND target_type=$4 AND target_id=$5 AND link_type=$6`,
+        [scope.tenantId,scope.factoryId,evidenceId,targetType,dto.target_id,linkType],
+      );
+      link=existing.rows[0]; replayed=true;
+    }
+    if(!link) throw new Error('CBB_RESEARCH_EVIDENCE_LINK_INSERT_FAILED');
+    let conflictId:string|null=null;
+    if(linkType==='CONTRADICTS'){
+      const refsResult=await client.query<Row>(
+        `SELECT DISTINCT l.evidence_id::text AS evidence_id FROM business_evidence_links l
+         WHERE l.tenant_id=$1 AND l.factory_id=$2 AND l.blueprint_id=$3 AND l.blueprint_version_id=$4
+           AND l.target_type=$5 AND l.target_id=$6 AND l.link_type IN ('SUPPORTS','CONTRADICTS')
+         UNION SELECT $7::text AS evidence_id`,
+        [scope.tenantId,scope.factoryId,blueprint.id,blueprint.current_version_id,targetType,dto.target_id,evidenceId],
+      );
+      const refs=[...new Set(refsResult.rows.map(row=>String(row.evidence_id)))];
+      const open=await client.query<Row>(
+        `SELECT id::text AS id,version,evidence_refs FROM business_conflicts
+         WHERE tenant_id=$1 AND factory_id=$2 AND blueprint_id=$3 AND subject_type=$4
+           AND subject_id=$5 AND status='OPEN' FOR UPDATE`,
+        [scope.tenantId,scope.factoryId,blueprint.id,targetType,dto.target_id],
+      );
+      if(open.rows[0]){
+        const current=open.rows[0]; conflictId=String(current.id);
+        const before=this.jsonArray(current.evidence_refs); const after=[...new Set([...before,...refs])];
+        if(after.length!==before.length) await client.query(
+          `UPDATE business_conflicts SET evidence_refs=$1::jsonb,updated_by=$2,version=version+1,updated_at=NOW()
+           WHERE id=$3 AND tenant_id=$4 AND factory_id=$5 AND status='OPEN' AND version=$6`,
+          [JSON.stringify(after),scope.userId,conflictId,scope.tenantId,scope.factoryId,Number(current.version)],
+        );
+      } else if(inserted.rows.length>0){
+        const created=await client.query<Row>(
+          `INSERT INTO business_conflicts (
+            tenant_id,factory_id,blueprint_id,subject_type,subject_id,status,description,evidence_refs,created_by,version,updated_at
+          ) VALUES ($1,$2,$3,$4,$5,'OPEN',$6,$7::jsonb,$8,1,NOW()) RETURNING id::text AS id`,
+          [scope.tenantId,scope.factoryId,blueprint.id,targetType,dto.target_id,
+            dto.reason?.trim()||('Contradictory evidence requires review for '+targetType.toLowerCase()+' '+dto.target_id),
+            JSON.stringify(refs),scope.userId],
+        );
+        conflictId=created.rows[0]?String(created.rows[0].id):null;
+      }
+    } else if(linkType==='SUPPORTS'){
+      const open=await client.query<Row>(
+        `SELECT id::text AS id,version,evidence_refs FROM business_conflicts
+         WHERE tenant_id=$1 AND factory_id=$2 AND blueprint_id=$3 AND subject_type=$4
+           AND subject_id=$5 AND status='OPEN' FOR UPDATE`,
+        [scope.tenantId,scope.factoryId,blueprint.id,targetType,dto.target_id],
+      );
+      if(open.rows[0]){
+        const current=open.rows[0]; conflictId=String(current.id);
+        const before=this.jsonArray(current.evidence_refs); const after=[...new Set([...before,evidenceId])];
+        if(after.length!==before.length) await client.query(
+          `UPDATE business_conflicts SET evidence_refs=$1::jsonb,updated_by=$2,version=version+1,updated_at=NOW()
+           WHERE id=$3 AND tenant_id=$4 AND factory_id=$5 AND status='OPEN' AND version=$6`,
+          [JSON.stringify(after),scope.userId,conflictId,scope.tenantId,scope.factoryId,Number(current.version)],
+        );
+      }
+    }
+    if(inserted.rows.length>0) await this.auditService.recordWithClient(client,{
+      tenantId:scope.tenantId,factoryId:scope.factoryId,actorUserId:scope.userId,
+      eventType:'BUSINESS_MODEL_EVIDENCE',action:'LINK_SOURCE_EVIDENCE',
+      resourceType:'BUSINESS_EVIDENCE_LINK',resourceId:String(link.id),
+      payload:{evidenceId,targetType,targetId:dto.target_id,linkType,conflictId},
+    });
+    return {id:String(link.id),evidence_id:String(link.evidence_id),blueprint_id:String(link.blueprint_id),
+      blueprint_version_id:String(link.blueprint_version_id),target_type:String(link.target_type),
+      target_id:String(link.target_id),link_type:String(link.link_type),created_by:String(link.created_by),
+      created_at:link.created_at,replayed,conflictId};
+  }
 
   async createEvidence(scope: Scope, dto: CreateCbbEvidenceDto) {
     this.validateScope(scope);
