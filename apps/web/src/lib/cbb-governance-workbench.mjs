@@ -629,6 +629,14 @@ export function createCbbGovernanceClient({ request }) {
       });
     },
 
+
+    async promoteChangeProposal({ proposalId: proposalIdInput } = {}) {
+      const proposalId = uuid(proposalIdInput, "Change proposal ID");
+      return sessionRequest(root + "/changes/" + proposalId + "/promote", {
+        method: "POST",
+      });
+    },
+
     async approveChangeProposal({ proposalId: proposalIdInput, reason: reasonInput } = {}) {
       const proposalId = uuid(proposalIdInput, "Change proposal ID");
       const reason = reasonInput === undefined || reasonInput === null ? undefined : String(reasonInput).trim();
