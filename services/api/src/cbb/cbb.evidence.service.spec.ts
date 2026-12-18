@@ -613,6 +613,7 @@ describe('CbbEvidenceService', () => {
     const reviewerId = '44444444-4444-4444-8444-444444444444';
     const row = evidenceRow({
       source_type: 'RESEARCH_DOCUMENT',
+      visibility: 'RESTRICTED',
       created_by: otherEvidenceId,
       metadata: {
         origin: 'RESEARCH_SOURCE_DOCUMENT', researchSourceId, researchDocumentId,
@@ -650,6 +651,7 @@ describe('CbbEvidenceService', () => {
     expect(query.mock.calls[6]?.[0]).toContain("ORDER BY c.checked_at DESC,c.id DESC LIMIT 1");
     expect(auditRecordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
       action: 'REVIEW_ACCEPT',
+      dataClass: 'RESTRICTED',
       payload: expect.objectContaining({ origin: 'RESEARCH_SOURCE_DOCUMENT', graphStateChanged: false }),
     }));
   });

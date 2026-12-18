@@ -506,7 +506,7 @@ export class CbbEvidenceService {
           action,
           resourceType: 'BUSINESS_EVIDENCE',
           resourceId: evidenceId,
-          dataClass: 'INTERNAL',
+          dataClass: evidence.visibility === 'RESTRICTED' ? 'RESTRICTED' : 'INTERNAL',
           payload: {
             decision: dto.decision,
             revisionNo,
