@@ -7,7 +7,7 @@ import { DatabaseService } from '../database/database.service';
 import {
   CBB_EVIDENCE_LINK_TYPES, CBB_EVIDENCE_STATES, CBB_EVIDENCE_TARGET_TYPES,
   type CbbEvidenceLinkType, type CbbEvidenceTargetType, type CbbEvidenceState,
-  CreateCbbEvidenceDto, LinkCbbEvidenceDto,
+  CreateCbbEvidenceDto, ImportCbbResearchEvidenceDto, LinkCbbEvidenceDto,
 } from './dto/cbb-evidence.dto';
 
 type Row = QueryResultRow;
@@ -43,14 +43,14 @@ export class CbbEvidenceService {
          ON dc.tenant_id=d.tenant_id AND dc.document_id=d.id
        JOIN LATERAL (
          SELECT c.id,c.provider,c.verification_status,c.checked_at,
-             r.id AS review_id,r.decision,r.reviewed_at
+             r.id AS review_id,r.decision,r.reviewed_by,r.reviewed_at
          FROM research_source_authenticity_checks c
          LEFT JOIN research_source_authenticity_reviews r
            ON r.tenant_id=c.tenant_id AND r.source_id=c.source_id AND r.authenticity_check_id=c.id
          WHERE c.tenant_id=s.tenant_id AND c.source_id=s.id
            AND c.source_revision=s.source_revision AND c.rights_version=s.rights_version
          ORDER BY c.checked_at DESC,c.id DESC LIMIT 1
-       ) auth ON auth.verification_status='VERIFIED' AND auth.decision='ACCEPT'
+       ) auth ON auth.verification_status='VERIFIED' AND auth.decision='ACCEPT' AND auth.reviewed_by IS DISTINCT FROM auth.checked_by
        WHERE s.tenant_id=$1 AND s.namespace='TENANT' AND s.access_status='APPROVED'
          AND s.license_status IN ('OPEN_ACCESS','LICENSED','USER_PROVIDED_AUTHORIZED')
          AND NULLIF(btrim(s.rights_basis),'') IS NOT NULL AND s.full_text_storage_allowed IS TRUE
