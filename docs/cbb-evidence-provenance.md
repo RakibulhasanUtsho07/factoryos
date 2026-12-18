@@ -66,3 +66,19 @@ Round 26 adds role-aware visibility, staleness review, canonical terminology ali
 ## Boundaries
 
 This slice provides backend provenance, versioning, and conflict governance. It does not imply that an external crawler, source authenticity verification service, legal rights review, human review UI, or SRS-wide end-to-end acceptance is delivered unless those are separately implemented and tested.
+
+
+## Governed import from the Research source registry
+
+The CBB evidence workbench can import a Research source document's **provenance metadata only**. It does not copy document bytes or extracted text. The import is available only to a reviewer in the authenticated tenant/factory context and requires all of the following to be current at the time of the transaction:
+
+- The Research source is tenant-owned, APPROVED, has a non-empty rights basis, uses an allowed reuse licence, and has full-text storage permission enabled.
+- The selected document is STORED, has a matching current source revision and rights version, and still has its protected content row.
+- The latest authenticity check for that exact source/rights snapshot is VERIFIED and has an ACCEPT decision from a reviewer other than the checker.
+- The selected CBB target is writable and belongs to the active blueprint version.
+
+The source row is locked while the document, rights and authenticity gates are revalidated and the CBB evidence plus target link and audit events are committed in one transaction. A newer authenticity check that is pending, rejected or non-verified blocks import even when an older check was accepted. Repeated imports of the same immutable document snapshot are idempotent; a conflicting source version or digest is rejected.
+
+Imported evidence is always **PROPOSED** and **RESTRICTED**. The Research authenticity acceptance establishes a provider identity match; it does not establish the truth of a claim about a CBB process or entity. The import stores the document digest, extracted-text digest, parser version and review provenance but never the document content. A CBB reviewer must assess and link the evidence through the normal governance lifecycle. Rights revocation later purges the Research document content according to the Research source lifecycle; the restricted CBB provenance record remains a digest-only historical receipt, not an entitlement to retrieve or reuse the document.
+
+API additions: GET /v1/business-model/evidence/research-sources (reviewer-only eligible document directory) and POST /v1/business-model/evidence/research-import (reviewer-only atomic import and target linkage).

@@ -90,3 +90,8 @@ The /business-model/audit workbench is read-only and requires ai.business.review
 The response is a safe projection, not the raw audit payload. It excludes source keys, source references, source URIs, content and graph hashes, metadata and arbitrary payload fields. Only selected outcome fields, actor/resource references, timestamps and correlation/request identifiers are returned. Factory scope comes from authenticated request context; legacy records are matched through payload.factoryId because earlier change/feedback/promotion writes stored factory context only inside JSONB.
 
 CBB change-proposal, feedback and promotion writers now persist factory_id in audit_events.factory_id for new records. Existing historical rows are not rewritten. Audit scanning is bounded to the newest 1,000 candidate records per category selection.
+
+
+## Research-source evidence intake bridge
+
+The Evidence Intake & Linkage page exposes a reviewer-only directory of Research documents that currently satisfy source rights, current revision, stored-content and independent authenticity review. Import locks and rechecks the Research source and document snapshot, creates CBB evidence, links it to the ACL-authorized active blueprint target, and writes audit events atomically. It does not copy source bytes or extracted text. Imported CBB evidence is PROPOSED and RESTRICTED regardless of provider identity status; a Research ACCEPT decision must never be interpreted as a CBB claim approval. The directory and import APIs are GET /evidence/research-sources and POST /evidence/research-import under /v1/business-model.
