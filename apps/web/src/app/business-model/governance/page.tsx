@@ -844,6 +844,7 @@ export default function BusinessModelGovernanceActionsPage() {
                 ) : null}
               </Panel>
             </div>
+          ) : null}
 
           {tab === "rollback" ? (
             <div className="space-y-5">
@@ -952,7 +953,6 @@ export default function BusinessModelGovernanceActionsPage() {
                 Feedback is append-only and attributed by the backend to the authenticated user, tenant and factory. This endpoint does not expose a feedback listing or decision workflow; this UI only submits a new feedback record.
               </div>
             </div>
-          ) : null}
           ) : null}
         </>
       ) : null}
