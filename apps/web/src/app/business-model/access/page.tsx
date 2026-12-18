@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 
 import { useFactoryOsSession } from "@/components/auth/factoryos-session-provider";
+import type { CbbAccessTargetOption } from "@/lib/cbb-access-profile-workbench.mjs";
 import {
   buildCbbAccessGrantPayload,
   normalizeCbbAccessTargetRows,
@@ -21,7 +22,7 @@ type AccessData = {
   factoryId: string;
   accessRows: Row[] | null;
   roles: Row[];
-  targets: Row[];
+  targets: CbbAccessTargetOption[];
   targetDirectoryAvailable: boolean;
   targetsTruncated: boolean;
   errors: string[];

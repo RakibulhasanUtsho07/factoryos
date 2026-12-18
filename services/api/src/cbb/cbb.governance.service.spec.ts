@@ -557,7 +557,7 @@ describe('CbbGovernanceService', () => {
 
     const result = await service.listAccessTargets({ tenantId, factoryId, userId });
     expect(result.items.map((item) => item.targetType)).toEqual([
-      'BLUEPRINT', 'ENTITY', 'EXCEPTION', 'PROCESS', 'PROCESS_STEP', 'RELATION', 'RULE', 'TERM',
+      'BLUEPRINT', 'ENTITY', 'ENTITY', 'EXCEPTION', 'PROCESS', 'PROCESS_STEP', 'RELATION', 'RULE', 'TERM',
     ]);
     expect(result.items.find((item) => item.targetType === 'PROCESS_STEP')).toMatchObject({
       id: stepId, label: 'Step 2 · Review supplier', detail: 'Sequence 2',
