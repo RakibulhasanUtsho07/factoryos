@@ -1,0 +1,754 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
+
+import { useFactoryOsSession } from "@/components/auth/factoryos-session-provider";
+import {
+  cbbConflictStatuses,
+  cbbImpactRelationTypes,
+  cbbImpactSourceTypes,
+  cbbImpactTargetTypes,
+  cbbTargetTypes,
+  createCbbGovernanceClient,
+} from "@/lib/cbb-governance-workbench.mjs";
+import type {
+  CbbConflictStatus,
+  CbbImpactRelationType,
+  CbbImpactSourceType,
+  CbbImpactTargetType,
+  CbbTargetType,
+} from "@/lib/cbb-governance-workbench.mjs";
+
+type Row = Record<string, unknown>;
+type Notice = { tone: "success" | "error" | "info"; message: string };
+type Tab = "conflicts" | "staleness" | "terminology" | "impact";
+type PageData = {
+  key: string;
+  conflicts: Row[];
+  conflictTotal: number;
+  staleness: Row[];
+  canonicalTerms: Row[];
+  aliases: Row[];
+  errors: string[];
+};
+type ConflictInput = { reason?: string; reference?: string; evidenceId?: string };
+type HistoryState = { id: string; items: Row[]; error: string };
+
+const PAGE_SIZE = 50;
+const FIELD = "min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50 disabled:text-slate-400";
+const PRIMARY = "inline-flex min-h-9 items-center justify-center rounded-lg bg-slate-950 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50";
+const SECONDARY = "inline-flex min-h-9 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50";
+const DANGER = "inline-flex min-h-9 items-center justify-center rounded-lg border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50";
+
+function object(value: unknown): Row {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Row : {};
+}
+function records(value: unknown): Row[] {
+  return Array.isArray(value) ? value.filter((item): item is Row => item !== null && typeof item === "object" && !Array.isArray(item)) : [];
+}
+function display(value: unknown, fallback = "—"): string {
+  if (typeof value === "string" && value.trim()) return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return fallback;
+}
+function field(row: Row, camel: string, snake: string, fallback: unknown = undefined): unknown {
+  return row[camel] ?? row[snake] ?? fallback;
+}
+function dateTime(value: unknown): string {
+  if (typeof value !== "string" || !value) return "Not recorded";
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+}
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : "The governance operation could not be completed.";
+}
+function statusTone(value: string): string {
+  const status = value.toUpperCase();
+  if (["RESOLVED", "RECONFIRMED", "VERIFIED"].includes(status)) return "border-emerald-200 bg-emerald-50 text-emerald-800";
+  if (["DISMISSED", "STALE", "MARKED_STALE"].includes(status)) return "border-rose-200 bg-rose-50 text-rose-800";
+  return "border-amber-200 bg-amber-50 text-amber-900";
+}
+function Status({ value }: { value: unknown }) {
+  const text = display(value, "UNKNOWN").toUpperCase();
+  return <span className={"inline-flex rounded-full border px-2.5 py-1 text-[10px] font-bold uppercase " + statusTone(text)}>{text}</span>;
+}
+function Panel({ title, description, children, action }: {
+  title: string; description: string; children: React.ReactNode; action?: React.ReactNode;
+}) {
+  return (
+    <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-4 py-4 sm:px-5">
+        <div>
+          <h2 className="text-sm font-bold text-slate-950">{title}</h2>
+          <p className="mt-1 max-w-3xl text-xs leading-5 text-slate-500">{description}</p>
+        </div>
+        {action}
+      </div>
+      <div className="p-4 sm:p-5">{children}</div>
+    </section>
+  );
+}
+function FieldLabel({ label, hint, children }: {
+  label: string; hint?: string; children: React.ReactNode;
+}) {
+  return (
+    <label className="block min-w-0 text-xs font-semibold text-slate-700">
+      {label}
+      <div className="mt-1.5">{children}</div>
+      {hint ? <span className="mt-1 block text-[10px] leading-4 font-normal text-slate-500">{hint}</span> : null}
+    </label>
+  );
+}
+function JsonObjectInput({ value, onChange, disabled }: {
+  value: string; onChange: (value: string) => void; disabled?: boolean;
+}) {
+  return <textarea className={FIELD + " min-h-24 font-mono text-xs"} value={value} onChange={(event) => onChange(event.target.value)} spellCheck={false} disabled={disabled} />;
+}
+
+export default function BusinessModelGovernanceActionsPage() {
+  const { status: sessionStatus, snapshot, activeFactoryId, request, hasPermission } = useFactoryOsSession();
+  const connected = sessionStatus === "connected" && snapshot !== null && Boolean(activeFactoryId);
+  const canRead = connected && hasPermission("ai.business.read");
+  const canReview = connected && hasPermission("ai.business.review");
+  const permissionKey = snapshot?.permissions.map((permission) => permission.code).sort().join(",") ?? "";
+
+  const [tab, setTab] = useState<Tab>("conflicts");
+  const [conflictStatus, setConflictStatus] = useState<CbbConflictStatus>("OPEN");
+  const [conflictPage, setConflictPage] = useState(0);
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const [data, setData] = useState<PageData | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [busy, setBusy] = useState("");
+  const [conflictInputs, setConflictInputs] = useState<Record<string, ConflictInput>>({});
+  const [conflictHistory, setConflictHistory] = useState<HistoryState | null>(null);
+  const [stalenessReasons, setStalenessReasons] = useState<Record<string, string>>({});
+  const [aliasReasons, setAliasReasons] = useState<Record<string, string>>({});
+
+  const [scanThreshold, setScanThreshold] = useState("90");
+  const [scanSummary, setScanSummary] = useState<Row | null>(null);
+  const [alias, setAlias] = useState("");
+  const [canonicalTerm, setCanonicalTerm] = useState("");
+  const [languageCode, setLanguageCode] = useState("");
+  const [sourceSystem, setSourceSystem] = useState("");
+  const [aliasMetadata, setAliasMetadata] = useState("{}");
+  const [lookupTerm, setLookupTerm] = useState("");
+  const [lookupSource, setLookupSource] = useState("");
+  const [lookupLanguage, setLookupLanguage] = useState("");
+  const [lookupResult, setLookupResult] = useState<Row | null>(null);
+
+  const [impactSourceType, setImpactSourceType] = useState<CbbImpactSourceType>("ENTITY");
+  const [impactSourceId, setImpactSourceId] = useState("");
+  const [impactedType, setImpactedType] = useState<CbbImpactTargetType>("ORDER");
+  const [impactedRef, setImpactedRef] = useState("");
+  const [impactRelation, setImpactRelation] = useState<CbbImpactRelationType>("DEPENDS_ON");
+  const [impactDescription, setImpactDescription] = useState("");
+  const [impactMetadata, setImpactMetadata] = useState("{}");
+  const [traceType, setTraceType] = useState<CbbImpactSourceType>("ENTITY");
+  const [traceId, setTraceId] = useState("");
+  const [traceDepth, setTraceDepth] = useState("3");
+  const [traceResult, setTraceResult] = useState<Row | null>(null);
+
+  const client = useMemo(() => createCbbGovernanceClient({ request }), [request]);
+  const queryKey = [activeFactoryId, permissionKey, conflictStatus, conflictPage, refreshVersion].join("|");
+  const visibleData = data?.key === queryKey ? data : null;
+
+  useEffect(() => {
+    if (!canRead) return () => undefined;
+    let live = true;
+    void Promise.allSettled([
+      client.listConflicts({ status: conflictStatus, limit: PAGE_SIZE, offset: conflictPage * PAGE_SIZE }),
+      client.listStaleness(),
+      client.listTerminology(),
+    ]).then((results) => {
+      if (!live) return;
+      const errors: string[] = [];
+      const conflictValue = results[0].status === "fulfilled" ? object(results[0].value) : {};
+      const conflictItems = results[0].status === "fulfilled" ? records(conflictValue.items) : [];
+      if (results[0].status === "rejected") errors.push(errorText(results[0].reason));
+      const stalenessItems = results[1].status === "fulfilled" ? records(results[1].value) : [];
+      if (results[1].status === "rejected") errors.push(errorText(results[1].reason));
+      const terminologyValue = results[2].status === "fulfilled" ? object(results[2].value) : {};
+      if (results[2].status === "rejected") errors.push(errorText(results[2].reason));
+      setData({
+        key: queryKey,
+        conflicts: conflictItems,
+        conflictTotal: typeof conflictValue.total === "number" ? conflictValue.total : conflictItems.length,
+        staleness: stalenessItems,
+        canonicalTerms: records(terminologyValue.canonicalTerms),
+        aliases: records(terminologyValue.aliases),
+        errors,
+      });
+    });
+    return () => { live = false; };
+  }, [canRead, client, conflictPage, conflictStatus, queryKey]);
+
+  async function runAction(key: string, action: () => Promise<unknown>, success: (result: unknown) => string) {
+    setBusy(key);
+    setNotice(null);
+    try {
+      const result = await action();
+      setNotice({ tone: "success", message: success(result) });
+      setRefreshVersion((value) => value + 1);
+      return result;
+    } catch (error) {
+      setNotice({ tone: "error", message: errorText(error) });
+      return null;
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function decideConflict(conflict: Row, action: "RESOLVE" | "DISMISS") {
+    const id = display(conflict.id, "");
+    const values = conflictInputs[id] ?? {};
+    const reason = (values.reason ?? "").trim();
+    const reference = (values.reference ?? "").trim();
+    const evidenceIds = Array.isArray(conflict.evidenceIds) ? conflict.evidenceIds.map(String) : [];
+    const selectedEvidence = (values.evidenceId ?? "").trim();
+    if (reason.length < 10) {
+      setNotice({ tone: "error", message: "Conflict reason must contain at least 10 characters." });
+      return;
+    }
+    if (reference.length < 10) {
+      setNotice({ tone: "error", message: "Resolution reference must contain at least 10 characters." });
+      return;
+    }
+    if (action === "RESOLVE" && (!selectedEvidence || !evidenceIds.includes(selectedEvidence))) {
+      setNotice({ tone: "error", message: "Select evidence already attached to this conflict before resolving it." });
+      return;
+    }
+    await runAction(id + ":conflict", () => client.decideConflict({
+      conflictId: id,
+      action,
+      expectedVersion: Number(conflict.version),
+      reason,
+      resolutionReference: reference,
+      ...(selectedEvidence ? { resolutionEvidenceId: selectedEvidence } : {}),
+    }), (result) => {
+      const value = object(result);
+      return "Conflict decision recorded as " + display(value.status, action === "RESOLVE" ? "RESOLVED" : "DISMISSED") + ".";
+    });
+  }
+
+  async function loadConflictHistory(conflictId: string) {
+    setBusy(conflictId + ":history");
+    setConflictHistory(null);
+    try {
+      const result = await client.getConflictHistory({ conflictId });
+      setConflictHistory({ id: conflictId, items: records(result), error: "" });
+    } catch (error) {
+      setConflictHistory({ id: conflictId, items: [], error: errorText(error) });
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function runStalenessScan(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const threshold = Number(scanThreshold);
+    await runAction("staleness-scan", async () => {
+      const result = await client.scanStaleness({ thresholdDays: threshold });
+      setScanSummary(object(result));
+      return result;
+    }, (result) => {
+      const value = object(result);
+      return "Staleness scan completed: " + display(value.candidateCount, "0") + " visible candidate(s), "
+        + display(value.refreshedCount, "0") + " review record(s) created or refreshed.";
+    });
+  }
+
+  async function decideStaleness(review: Row, action: "MARK_STALE" | "RECONFIRM" | "DISMISS") {
+    const id = display(review.id, "");
+    const reason = (stalenessReasons[id] ?? "").trim();
+    if (reason.length < 10) {
+      setNotice({ tone: "error", message: "Staleness review reason must contain at least 10 characters." });
+      return;
+    }
+    await runAction(id + ":staleness", () => client.decideStaleness({
+      reviewId: id,
+      action,
+      expectedVersion: Number(review.review_version),
+      reason,
+    }), (result) => {
+      const value = object(result);
+      const proposal = value.proposalId ? " A pending change proposal was created: " + display(value.proposalId).slice(0, 8) + "…" : "";
+      return "Staleness review updated to " + display(value.review_status, action) + "." + proposal;
+    });
+  }
+
+  async function createAlias(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    let metadata: unknown;
+    try { metadata = JSON.parse(aliasMetadata); } catch { setNotice({ tone: "error", message: "Alias metadata must be valid JSON." }); return; }
+    if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+      setNotice({ tone: "error", message: "Alias metadata must be a JSON object." });
+      return;
+    }
+    const canonical = canonicalTerm || display(field(visibleData?.canonicalTerms[0] ?? {}, "canonical_term", "canonical_term"), "");
+    await runAction("create-alias", () => client.createTerminologyAlias({
+      alias,
+      canonicalTerm: canonical,
+      ...(languageCode.trim() ? { languageCode: languageCode.trim() } : {}),
+      ...(sourceSystem.trim() ? { sourceSystem: sourceSystem.trim() } : {}),
+      metadata: metadata as Record<string, unknown>,
+    }), () => "Terminology alias created in PROPOSED state and awaits governed verification.");
+    setAlias("");
+    setAliasMetadata("{}");
+  }
+
+  async function decideAlias(aliasRow: Row, action: "VERIFY" | "MARK_STALE") {
+    const id = display(aliasRow.id, "");
+    const reason = (aliasReasons[id] ?? "").trim();
+    if (reason.length < 10) {
+      setNotice({ tone: "error", message: "Terminology alias decision reason must contain at least 10 characters." });
+      return;
+    }
+    await runAction(id + ":alias", () => client.decideTerminologyAlias({
+      aliasId: id,
+      action,
+      expectedVersion: Number(aliasRow.version),
+      reason,
+    }), (result) => "Terminology alias state updated to " + display(object(result).state, action) + ".");
+  }
+
+  async function resolveTerm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await runAction("resolve-term", async () => {
+      const result = await client.resolveTerminology({
+        term: lookupTerm,
+        ...(lookupSource.trim() ? { sourceSystem: lookupSource.trim() } : {}),
+        ...(lookupLanguage.trim() ? { languageCode: lookupLanguage.trim() } : {}),
+      });
+      setLookupResult(object(result));
+      return result;
+    }, (result) => {
+      const value = object(result);
+      return value.match ? "Term matched through " + display(value.matchedBy) + "." :
+        value.ambiguous ? "The term is ambiguous; review the returned candidate terms." : "No verified or inferred match; inspect any proposed candidates.";
+    });
+  }
+
+  async function createImpact(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    let metadata: unknown;
+    try { metadata = JSON.parse(impactMetadata); } catch { setNotice({ tone: "error", message: "Impact metadata must be valid JSON." }); return; }
+    if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+      setNotice({ tone: "error", message: "Impact metadata must be a JSON object." });
+      return;
+    }
+    await runAction("create-impact", () => client.createImpactLink({
+      sourceType: impactSourceType,
+      sourceId: impactSourceId,
+      impactedType,
+      impactedRef,
+      impactType: impactRelation,
+      ...(impactDescription.trim() ? { description: impactDescription.trim() } : {}),
+      metadata: metadata as Record<string, unknown>,
+    }), () => "Impact link recorded against the current blueprint version.");
+    setImpactedRef("");
+    setImpactDescription("");
+    setImpactMetadata("{}");
+  }
+
+  async function loadImpactTrace(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await runAction("impact-trace", async () => {
+      const result = await client.getImpactTrace({
+        targetType: traceType,
+        targetId: traceId,
+        depth: Number(traceDepth),
+      });
+      setTraceResult(object(result));
+      return result;
+    }, (result) => {
+      const value = object(result);
+      return "Impact trace loaded: " + records(value.graph).length + " graph node(s), "
+        + records(value.externalImpacts).length + " explicit external impact(s).";
+    });
+  }
+
+  const tabs: { id: Tab; label: string }[] = [
+    { id: "conflicts", label: "Conflicts" },
+    { id: "staleness", label: "Evidence freshness" },
+    { id: "terminology", label: "Terminology" },
+    { id: "impact", label: "Impact trace" },
+  ];
+  const openReviews = visibleData?.staleness.filter((row) => display(row.review_status).toUpperCase() === "OPEN") ?? [];
+  const pendingAliases = visibleData?.aliases.filter((row) => display(row.state).toUpperCase() === "PROPOSED") ?? [];
+  const canonicalOptions = visibleData?.canonicalTerms ?? [];
+
+  return (
+    <main className="mx-auto w-full max-w-7xl px-4 py-8 text-slate-900 sm:px-6 lg:px-8">
+      <header className="mb-7 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p className="text-xs font-bold uppercase tracking-[0.18em] text-brand-700">FactoryOS · AI / Business Model</p>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-950 sm:text-3xl">CBB Governance Action Center</h1>
+          <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">
+            Resolve evidence conflicts, review freshness, govern terminology aliases and map explicit downstream impact against the active blueprint.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Link href="/business-model" className={SECONDARY}>Business Model</Link>
+          <Link href="/business-model/evidence" className={SECONDARY}>Evidence intake</Link>
+          <Link href="/business-model/changes" className={SECONDARY}>Change proposals</Link>
+          <button type="button" className={SECONDARY} onClick={() => setRefreshVersion((value) => value + 1)} disabled={!canRead || Boolean(busy)}>Refresh</button>
+        </div>
+      </header>
+
+      {!connected ? (
+        <div role="alert" className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+          Connect through the shared session page and select an active factory before using CBB governance.
+        </div>
+      ) : null}
+      {connected && !canRead ? (
+        <div role="alert" className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+          The current permission snapshot does not grant <code>ai.business.read</code>.
+        </div>
+      ) : null}
+      {notice ? (
+        <div role="status" className={"mb-5 rounded-xl border p-4 text-sm " + (
+          notice.tone === "success" ? "border-emerald-200 bg-emerald-50 text-emerald-900" :
+          notice.tone === "error" ? "border-rose-200 bg-rose-50 text-rose-900" :
+          "border-blue-200 bg-blue-50 text-blue-900"
+        )}>{notice.message}</div>
+      ) : null}
+      {visibleData?.errors.length ? (
+        <div role="alert" className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs leading-5 text-amber-900">
+          Some governance registers could not be loaded: {visibleData.errors.join(" · ")}
+        </div>
+      ) : null}
+
+      {canRead ? (
+        <>
+          <nav className="mb-5 flex flex-wrap gap-2 border-b border-slate-200 pb-3" aria-label="Governance action sections">
+            {tabs.map((item) => (
+              <button type="button" key={item.id} className={"rounded-lg px-3 py-2 text-xs font-semibold " + (
+                tab === item.id ? "bg-slate-950 text-white" : "text-slate-600 hover:bg-slate-100"
+              )} onClick={() => setTab(item.id)} aria-current={tab === item.id ? "page" : undefined}>
+                {item.label}
+              </button>
+            ))}
+          </nav>
+          {!visibleData ? <p className="py-8 text-center text-sm text-slate-500">Loading tenant/factory-scoped governance registers…</p> : null}
+
+          {tab === "conflicts" ? (
+            <div className="space-y-5">
+              <Panel title="Business conflict register" description="Conflict decisions are version-fenced. RESOLVE requires evidence already attached to this conflict; DISMISS still requires a written resolution reference and reason." action={
+                <label className="text-xs font-semibold text-slate-700">Status
+                  <select className="mt-1 block min-h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs" value={conflictStatus} onChange={(event) => { setConflictStatus(event.target.value as CbbConflictStatus); setConflictPage(0); }}>
+                    {cbbConflictStatuses.map((value) => <option key={value} value={value}>{value}</option>)}
+                  </select>
+                </label>
+              }>
+                <div className="mb-4 grid gap-3 sm:grid-cols-3">
+                  <div className="rounded-xl border border-slate-200 p-3"><p className="text-[10px] font-bold uppercase text-slate-500">Current page</p><p className="mt-1 text-2xl font-bold tabular-nums">{visibleData?.conflicts.length ?? "—"}</p></div>
+                  <div className="rounded-xl border border-slate-200 p-3"><p className="text-[10px] font-bold uppercase text-slate-500">Matching conflicts</p><p className="mt-1 text-2xl font-bold tabular-nums">{visibleData?.conflictTotal ?? "—"}</p></div>
+                  <div className="rounded-xl border border-slate-200 p-3"><p className="text-[10px] font-bold uppercase text-slate-500">Page</p><p className="mt-1 text-2xl font-bold tabular-nums">{conflictPage + 1}</p></div>
+                </div>
+                {visibleData?.conflicts.length === 0 ? <p className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-7 text-center text-sm text-slate-500">No conflicts match the selected status.</p> : null}
+                <div className="space-y-3">
+                  {visibleData?.conflicts.map((conflict, index) => {
+                    const id = display(conflict.id, String(index));
+                    const inputs = conflictInputs[id] ?? {};
+                    const evidenceIds = Array.isArray(conflict.evidenceIds) ? conflict.evidenceIds.map(String) : [];
+                    const isOpen = display(conflict.status).toUpperCase() === "OPEN";
+                    return (
+                      <article key={id} className="rounded-xl border border-slate-200 p-4">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div>
+                            <p className="font-semibold text-slate-950">{display(conflict.subjectType).replaceAll("_", " ")}</p>
+                            <p className="mt-1 text-xs text-slate-500">Created {dateTime(conflict.createdAt)} · version {display(conflict.version)}</p>
+                          </div>
+                          <Status value={conflict.status} />
+                        </div>
+                        <p className="mt-3 text-sm leading-6 text-slate-700">{display(conflict.description, "No conflict description recorded.")}</p>
+                        <p className="mt-2 text-xs text-slate-500">{evidenceIds.length} linked evidence record(s)</p>
+                        {conflict.resolutionReason ? <p className="mt-2 text-xs text-slate-600">Resolution reason: {display(conflict.resolutionReason)}</p> : null}
+                        {conflictHistory?.id === id ? (
+                          <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                            <div className="flex items-center justify-between gap-2"><p className="text-xs font-bold">Conflict decision history</p><button className="text-xs font-semibold underline" type="button" onClick={() => setConflictHistory(null)}>Close</button></div>
+                            {conflictHistory.error ? <p className="mt-2 text-xs text-rose-700">{conflictHistory.error}</p> : null}
+                            {conflictHistory.items.map((item, itemIndex) => (
+                              <div key={display(item.id, String(itemIndex))} className="mt-2 border-t border-slate-200 pt-2 text-xs">
+                                <p className="font-semibold">{display(item.action)} · version {display(item.version)} · {display(item.fromStatus)} → {display(item.toStatus)}</p>
+                                <p className="mt-1 text-slate-600">{display(item.reason, "No decision rationale recorded.")}</p>
+                                <p className="mt-1 text-[10px] text-slate-500">{dateTime(item.createdAt)}</p>
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
+                        <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-100 pt-3">
+                          <button type="button" className={SECONDARY} onClick={() => void loadConflictHistory(id)} disabled={Boolean(busy)}>
+                            {busy === id + ":history" ? "Loading history…" : "Decision history"}
+                          </button>
+                        </div>
+                        {isOpen && canReview ? (
+                          <div className="mt-3 grid gap-3 rounded-lg bg-slate-50 p-3 md:grid-cols-2">
+                            <FieldLabel label="Decision reason (10–2000 characters)">
+                              <textarea className={FIELD + " min-h-20"} value={inputs.reason ?? ""} maxLength={2000} onChange={(event) => setConflictInputs((current) => ({ ...current, [id]: { ...current[id], reason: event.target.value } }))} />
+                            </FieldLabel>
+                            <div className="space-y-3">
+                              <FieldLabel label="Resolution reference (10–2000 characters)" hint="Control record, signed document, deviation or approved change reference.">
+                                <input className={FIELD} value={inputs.reference ?? ""} maxLength={2000} onChange={(event) => setConflictInputs((current) => ({ ...current, [id]: { ...current[id], reference: event.target.value } }))} />
+                              </FieldLabel>
+                              <FieldLabel label="Evidence attached to this conflict" hint="Required for RESOLVE. The API independently verifies membership.">
+                                <select className={FIELD} value={inputs.evidenceId ?? ""} onChange={(event) => setConflictInputs((current) => ({ ...current, [id]: { ...current[id], evidenceId: event.target.value } }))}>
+                                  <option value="">Select linked evidence</option>
+                                  {evidenceIds.map((evidenceId, evidenceIndex) => <option key={evidenceId} value={evidenceId}>Linked evidence {evidenceIndex + 1}</option>)}
+                                </select>
+                              </FieldLabel>
+                            </div>
+                            <div className="flex flex-wrap gap-2 md:col-span-2">
+                              <button type="button" className={PRIMARY} onClick={() => void decideConflict(conflict, "RESOLVE")} disabled={!canReview || !evidenceIds.length || Boolean(busy)}>Resolve conflict</button>
+                              <button type="button" className={DANGER} onClick={() => void decideConflict(conflict, "DISMISS")} disabled={!canReview || Boolean(busy)}>Dismiss conflict</button>
+                            </div>
+                          </div>
+                        ) : null}
+                      </article>
+                    );
+                  })}
+                </div>
+                {visibleData ? (
+                  <div className="mt-4 flex items-center justify-between gap-3 border-t border-slate-100 pt-4">
+                    <p className="text-xs text-slate-500">Showing {visibleData.conflicts.length} of {visibleData.conflictTotal} conflicts</p>
+                    <div className="flex gap-2">
+                      <button type="button" className={SECONDARY} onClick={() => setConflictPage((value) => Math.max(0, value - 1))} disabled={conflictPage <= 0 || Boolean(busy)}>Previous</button>
+                      <button type="button" className={SECONDARY} onClick={() => setConflictPage((value) => value + 1)} disabled={(conflictPage + 1) * PAGE_SIZE >= visibleData.conflictTotal || Boolean(busy)}>Next</button>
+                    </div>
+                  </div>
+                ) : null}
+              </Panel>
+            </div>
+          ) : null}
+
+          {tab === "staleness" ? (
+            <div className="space-y-5">
+              <Panel title="Evidence freshness scan" description="Scan the active blueprint for verified/inferred targets whose newest linked evidence is older than the selected threshold. This writes review records and an audit event." action={<span className="rounded-full border border-slate-200 px-2.5 py-1 text-[10px] font-semibold text-slate-600">Max 500 review rows</span>}>
+                {canReview ? (
+                  <form className="flex flex-wrap items-end gap-3" onSubmit={runStalenessScan}>
+                    <FieldLabel label="Stale threshold (days)">
+                      <input className={FIELD + " w-40"} type="number" min="1" max="3650" step="1" value={scanThreshold} onChange={(event) => setScanThreshold(event.target.value)} required />
+                    </FieldLabel>
+                    <button type="submit" className={PRIMARY} disabled={Boolean(busy)}>{busy === "staleness-scan" ? "Scanning…" : "Run freshness scan"}</button>
+                  </form>
+                ) : <p className="text-xs text-slate-500">Scanning and review decisions require <code>ai.business.review</code>.</p>}
+                {scanSummary ? (
+                  <div className="mt-4 grid gap-3 sm:grid-cols-3">
+                    <div className="rounded-lg border border-slate-200 p-3"><p className="text-[10px] uppercase text-slate-500">Candidates</p><p className="mt-1 text-xl font-bold">{display(scanSummary.candidateCount, "0")}</p></div>
+                    <div className="rounded-lg border border-slate-200 p-3"><p className="text-[10px] uppercase text-slate-500">Refreshed</p><p className="mt-1 text-xl font-bold">{display(scanSummary.refreshedCount, "0")}</p></div>
+                    <div className="rounded-lg border border-slate-200 p-3"><p className="text-[10px] uppercase text-slate-500">Threshold</p><p className="mt-1 text-xl font-bold">{display(scanSummary.thresholdDays)} days</p></div>
+                  </div>
+                ) : null}
+              </Panel>
+
+              <Panel title="Staleness review queue" description="OPEN reviews are version-fenced. MARK_STALE creates a pending CBB change proposal; it does not silently mutate the published blueprint.">
+                <div className="mb-3 flex flex-wrap gap-2 text-xs">
+                  <span className="rounded-full border border-slate-200 px-2.5 py-1">{openReviews.length} OPEN in loaded register</span>
+                  <span className="rounded-full border border-slate-200 px-2.5 py-1">{visibleData?.staleness.length ?? "—"} total loaded (API cap 500)</span>
+                </div>
+                {visibleData?.staleness.length === 0 ? <p className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-7 text-center text-sm text-slate-500">No visible staleness reviews are recorded. Run a scan to generate fresh observations.</p> : null}
+                <div className="space-y-3">
+                  {visibleData?.staleness.map((review, index) => {
+                    const id = display(review.id, String(index));
+                    const status = display(review.review_status, "UNKNOWN").toUpperCase();
+                    const open = status === "OPEN";
+                    return (
+                      <article key={id} className="rounded-xl border border-slate-200 p-4">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <p className="font-semibold">{display(review.target_type).replaceAll("_", " ")}</p>
+                            <p className="mt-1 text-xs text-slate-500">Last evidence {dateTime(review.last_evidence_at)} · threshold {display(review.stale_threshold_days)} day(s)</p>
+                            <p className="mt-1 text-[10px] text-slate-500">Last scanned {dateTime(review.last_scanned_at)} · review version {display(review.review_version)}</p>
+                          </div>
+                          <Status value={status} />
+                        </div>
+                        {review.review_reason ? <p className="mt-2 text-xs text-slate-600">Prior rationale: {display(review.review_reason)}</p> : null}
+                        {open && canReview ? (
+                          <div className="mt-3 border-t border-slate-100 pt-3">
+                            <FieldLabel label="Decision reason (minimum 10 characters)">
+                              <textarea className={FIELD + " min-h-16"} value={stalenessReasons[id] ?? ""} maxLength={2000} onChange={(event) => setStalenessReasons((current) => ({ ...current, [id]: event.target.value }))} />
+                            </FieldLabel>
+                            <div className="mt-3 flex flex-wrap gap-2">
+                              <button type="button" className={PRIMARY} onClick={() => void decideStaleness(review, "MARK_STALE")} disabled={Boolean(busy)}>Mark stale (creates proposal)</button>
+                              <button type="button" className={SECONDARY} onClick={() => void decideStaleness(review, "RECONFIRM")} disabled={Boolean(busy)}>Reconfirm</button>
+                              <button type="button" className={DANGER} onClick={() => void decideStaleness(review, "DISMISS")} disabled={Boolean(busy)}>Dismiss review</button>
+                            </div>
+                          </div>
+                        ) : null}
+                      </article>
+                    );
+                  })}
+                </div>
+              </Panel>
+            </div>
+          ) : null}
+
+          {tab === "terminology" ? (
+            <div className="space-y-5">
+              <Panel title="Terminology resolver" description="Resolve an observed term against current VERIFIED/INFERRED canonical terms and approved aliases. Ambiguity is returned rather than guessed.">
+                <form className="grid gap-3 md:grid-cols-3" onSubmit={resolveTerm}>
+                  <FieldLabel label="Observed term"><input className={FIELD} value={lookupTerm} onChange={(event) => setLookupTerm(event.target.value)} maxLength={300} required /></FieldLabel>
+                  <FieldLabel label="Source system (optional)"><input className={FIELD} value={lookupSource} onChange={(event) => setLookupSource(event.target.value)} maxLength={150} /></FieldLabel>
+                  <FieldLabel label="Language code (optional)"><input className={FIELD} value={lookupLanguage} onChange={(event) => setLookupLanguage(event.target.value)} maxLength={20} /></FieldLabel>
+                  <div className="md:col-span-3"><button type="submit" className={PRIMARY} disabled={Boolean(busy) || !canRead}>{busy === "resolve-term" ? "Resolving…" : "Resolve term"}</button></div>
+                </form>
+                {lookupResult ? (
+                  <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    {lookupResult.match ? (
+                      <p className="text-sm font-semibold text-emerald-800">Matched: {display(field(object(lookupResult.match), "canonical_term", "canonical_term"), display(object(lookupResult.match).term))} · {display(lookupResult.matchedBy)}</p>
+                    ) : lookupResult.ambiguous ? <p className="text-sm font-semibold text-amber-800">Ambiguous terminology match; no canonical term selected.</p> : <p className="text-sm font-semibold text-slate-700">No verified match.</p>}
+                    {records(lookupResult.candidates).length ? (
+                      <ul className="mt-2 space-y-1 text-xs text-slate-600">
+                        {records(lookupResult.candidates).map((candidate, index) => <li key={display(candidate.id, String(index))}>{display(candidate.alias, display(candidate.term))} → {display(candidate.canonical_term, "Unknown canonical")} · {display(candidate.state)}</li>)}
+                      </ul>
+                    ) : null}
+                  </div>
+                ) : null}
+              </Panel>
+
+              <Panel title="Propose a terminology alias" description="The canonical term must already exist as VERIFIED/INFERRED in the current blueprint and be writable under target ACL. New aliases start as PROPOSED." action={<span className="rounded-full border border-slate-200 px-2.5 py-1 text-[10px] text-slate-600">{canonicalOptions.length} canonical term(s)</span>}>
+                {canReview ? (
+                  <form className="grid gap-3 md:grid-cols-2" onSubmit={createAlias}>
+                    <FieldLabel label="Alias"><input className={FIELD} value={alias} onChange={(event) => setAlias(event.target.value)} maxLength={300} required /></FieldLabel>
+                    <FieldLabel label="Canonical term">
+                      <select className={FIELD} value={canonicalTerm} onChange={(event) => setCanonicalTerm(event.target.value)} required>
+                        <option value="">Select a canonical term</option>
+                        {canonicalOptions.map((term, index) => {
+                          const canonical = display(term.canonical_term, display(term.canonicalTerm, display(term.term, "")));
+                          return <option key={display(term.id, String(index))} value={canonical}>{canonical}</option>;
+                        })}
+                      </select>
+                    </FieldLabel>
+                    <FieldLabel label="Language code (optional)"><input className={FIELD} value={languageCode} onChange={(event) => setLanguageCode(event.target.value)} maxLength={20} /></FieldLabel>
+                    <FieldLabel label="Source system (optional)"><input className={FIELD} value={sourceSystem} onChange={(event) => setSourceSystem(event.target.value)} maxLength={150} /></FieldLabel>
+                    <div className="md:col-span-2"><FieldLabel label="Metadata JSON (maximum 8 KiB)"><JsonObjectInput value={aliasMetadata} onChange={setAliasMetadata} disabled={Boolean(busy)} /></FieldLabel></div>
+                    <div className="md:col-span-2"><button type="submit" className={PRIMARY} disabled={Boolean(busy) || !canonicalOptions.length}>Propose alias</button></div>
+                  </form>
+                ) : <p className="text-xs text-slate-500">Creating and deciding aliases requires <code>ai.business.review</code>.</p>}
+              </Panel>
+
+              <Panel title="Alias review register" description="VERIFY is available for PROPOSED aliases only. MARK_STALE is terminal: a stale alias cannot be reactivated; create a new alias revision instead." action={<span className="rounded-full border border-slate-200 px-2.5 py-1 text-[10px] text-slate-600">{pendingAliases.length} proposed</span>}>
+                {visibleData?.aliases.length === 0 ? <p className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-500">No terminology aliases are visible.</p> : null}
+                <div className="space-y-3">
+                  {visibleData?.aliases.map((item, index) => {
+                    const id = display(item.id, String(index));
+                    const state = display(item.state, "UNKNOWN").toUpperCase();
+                    return (
+                      <article key={id} className="rounded-xl border border-slate-200 p-4">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <p className="font-semibold">{display(item.alias)} → {display(item.canonical_term)}</p>
+                            <p className="mt-1 text-xs text-slate-500">{display(item.language_code, "Any language")} · {display(item.source_system, "Any source")} · version {display(item.version)}</p>
+                          </div>
+                          <Status value={state} />
+                        </div>
+                        {canReview && state !== "STALE" ? (
+                          <div className="mt-3 border-t border-slate-100 pt-3">
+                            <FieldLabel label="Decision reason (minimum 10 characters)">
+                              <textarea className={FIELD + " min-h-16"} value={aliasReasons[id] ?? ""} maxLength={2000} onChange={(event) => setAliasReasons((current) => ({ ...current, [id]: event.target.value }))} />
+                            </FieldLabel>
+                            <div className="mt-3 flex flex-wrap gap-2">
+                              {state === "PROPOSED" ? <button type="button" className={PRIMARY} onClick={() => void decideAlias(item, "VERIFY")} disabled={Boolean(busy)}>Verify alias</button> : null}
+                              <button type="button" className={DANGER} onClick={() => void decideAlias(item, "MARK_STALE")} disabled={Boolean(busy)}>Mark stale</button>
+                            </div>
+                          </div>
+                        ) : null}
+                      </article>
+                    );
+                  })}
+                </div>
+              </Panel>
+            </div>
+          ) : null}
+
+          {tab === "impact" ? (
+            <div className="space-y-5">
+              <Panel title="Create explicit impact link" description="An impact link is version-bound to the current CBB. Source IDs are validated against the active graph and source write ACL by the API. External references are not inferred operational facts.">
+                {canReview ? (
+                  <form className="grid gap-3 md:grid-cols-2" onSubmit={createImpact}>
+                    <FieldLabel label="Source target type">
+                      <select className={FIELD} value={impactSourceType} onChange={(event) => setImpactSourceType(event.target.value as CbbImpactSourceType)}>
+                        {cbbImpactSourceTypes.map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
+                      </select>
+                    </FieldLabel>
+                    <FieldLabel label="Source target UUID"><input className={FIELD + " font-mono"} value={impactSourceId} onChange={(event) => setImpactSourceId(event.target.value)} required maxLength={36} /></FieldLabel>
+                    <FieldLabel label="Impacted category">
+                      <select className={FIELD} value={impactedType} onChange={(event) => setImpactedType(event.target.value as CbbImpactTargetType)}>
+                        {cbbImpactTargetTypes.map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
+                      </select>
+                    </FieldLabel>
+                    <FieldLabel label="Impacted reference"><input className={FIELD} value={impactedRef} onChange={(event) => setImpactedRef(event.target.value)} required maxLength={300} placeholder="Order number, KPI code, system identifier…" /></FieldLabel>
+                    <FieldLabel label="Relationship">
+                      <select className={FIELD} value={impactRelation} onChange={(event) => setImpactRelation(event.target.value as CbbImpactRelationType)}>
+                        {cbbImpactRelationTypes.map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
+                      </select>
+                    </FieldLabel>
+                    <FieldLabel label="Description (optional)"><input className={FIELD} value={impactDescription} onChange={(event) => setImpactDescription(event.target.value)} maxLength={2000} /></FieldLabel>
+                    <div className="md:col-span-2"><FieldLabel label="Metadata JSON (maximum 8 KiB)"><JsonObjectInput value={impactMetadata} onChange={setImpactMetadata} disabled={Boolean(busy)} /></FieldLabel></div>
+                    <div className="md:col-span-2"><button type="submit" className={PRIMARY} disabled={Boolean(busy)}>Add impact link</button></div>
+                  </form>
+                ) : <p className="text-xs text-slate-500">Impact link creation requires <code>ai.business.review</code>.</p>}
+              </Panel>
+
+              <Panel title="Impact trace explorer" description="Traverse readable verified/inferred entity relations up to five graph levels and inspect explicit external-impact references for the selected source.">
+                <form className="grid gap-3 md:grid-cols-3" onSubmit={loadImpactTrace}>
+                  <FieldLabel label="Source target type">
+                    <select className={FIELD} value={traceType} onChange={(event) => setTraceType(event.target.value as CbbImpactSourceType)}>
+                      {cbbImpactSourceTypes.map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
+                    </select>
+                  </FieldLabel>
+                  <FieldLabel label="Source target UUID"><input className={FIELD + " font-mono"} value={traceId} onChange={(event) => setTraceId(event.target.value)} required maxLength={36} /></FieldLabel>
+                  <FieldLabel label="Traversal depth">
+                    <select className={FIELD} value={traceDepth} onChange={(event) => setTraceDepth(event.target.value)}>
+                      {[1, 2, 3, 4, 5].map((value) => <option key={value} value={String(value)}>{value}</option>)}
+                    </select>
+                  </FieldLabel>
+                  <div className="md:col-span-3"><button type="submit" className={PRIMARY} disabled={Boolean(busy) || !canRead}>{busy === "impact-trace" ? "Tracing…" : "Load impact trace"}</button></div>
+                </form>
+                {traceResult ? (
+                  <div className="mt-5 space-y-4">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="rounded-lg border border-slate-200 p-3"><p className="text-[10px] uppercase text-slate-500">Graph nodes returned</p><p className="mt-1 text-xl font-bold">{records(traceResult.graph).length}</p></div>
+                      <div className="rounded-lg border border-slate-200 p-3"><p className="text-[10px] uppercase text-slate-500">External impacts</p><p className="mt-1 text-xl font-bold">{records(traceResult.externalImpacts).length}</p></div>
+                    </div>
+                    <div>
+                      <h3 className="text-xs font-bold uppercase tracking-wide text-slate-600">Graph traversal</h3>
+                      {records(traceResult.graph).length ? (
+                        <div className="mt-2 space-y-2">{records(traceResult.graph).map((node, index) => (
+                          <div key={display(node.id, String(index))} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-3 text-xs">
+                            <span className="font-semibold">{display(node.name, display(node.term, "Graph target"))}</span>
+                            <span className="text-slate-500">{display(node.entity_type, display(node.state))} · depth {display(node.depth, "0")}</span>
+                          </div>
+                        ))}</div>
+                      ) : <p className="mt-2 text-xs text-slate-500">No traversable entity relations were returned for this source type. Explicit impacts may still be available below.</p>}
+                    </div>
+                    <div>
+                      <h3 className="text-xs font-bold uppercase tracking-wide text-slate-600">Explicit external impacts</h3>
+                      {records(traceResult.externalImpacts).length ? (
+                        <div className="mt-2 space-y-2">{records(traceResult.externalImpacts).map((item, index) => (
+                          <div key={display(item.id, String(index))} className="rounded-lg border border-slate-200 p-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <p className="text-sm font-semibold">{display(item.impacted_type, display(item.impactedType))} · {display(item.impacted_ref, display(item.impactedRef))}</p>
+                              <Status value={display(item.impact_type, display(item.impactType, "RELATED_TO"))} />
+                            </div>
+                            {item.description ? <p className="mt-1 text-xs text-slate-600">{display(item.description)}</p> : null}
+                          </div>
+                        ))}</div>
+                      ) : <p className="mt-2 text-xs text-slate-500">No explicit external impact links were found.</p>}
+                    </div>
+                    {traceResult.caveat ? <p className="rounded-lg border border-blue-100 bg-blue-50 p-3 text-xs leading-5 text-blue-900">{display(traceResult.caveat)}</p> : null}
+                  </div>
+                ) : null}
+              </Panel>
+            </div>
+          ) : null}
+        </>
+      ) : null}
+
+      <footer className="mt-6 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-5 text-slate-600">
+        All reads and writes use the shared authenticated workspace session and active factory. Read operations require <code>ai.business.read</code>; governance mutations require <code>ai.business.review</code>. The backend remains authoritative for tenant/factory scope, target-level ACL, current blueprint version, optimistic version checks, canonical-term eligibility, evidence attachment, immutable audit history and decision conflicts. MARK_STALE creates a governed pending change proposal; it does not directly alter the published blueprint.
+      </footer>
+    </main>
+  );
+}
