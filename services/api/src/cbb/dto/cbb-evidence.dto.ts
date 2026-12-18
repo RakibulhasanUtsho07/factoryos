@@ -68,3 +68,17 @@ export class DecideCbbConflictDto {
   @IsString() @MaxLength(2000) resolution_reference!: string;
   @IsOptional() @IsUUID() resolution_evidence_id?: string;
 }
+
+
+export class ListCbbResearchImportDocumentsQueryDto {
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number;
+}
+
+export class ImportCbbResearchEvidenceDto {
+  @IsUUID() source_id!: string;
+  @IsUUID() document_id!: string;
+  @IsIn([...CBB_EVIDENCE_TARGET_TYPES]) target_type!: CbbEvidenceTargetType;
+  @IsUUID() target_id!: string;
+  @IsIn([...CBB_EVIDENCE_LINK_TYPES]) link_type!: CbbEvidenceLinkType;
+  @IsOptional() @IsString() @MaxLength(1000) reason?: string;
+}
