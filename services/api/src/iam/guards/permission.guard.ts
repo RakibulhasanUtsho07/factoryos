@@ -54,8 +54,11 @@ export class PermissionGuard implements CanActivate {
 
     /*
      * A route may require one permission or an explicit AND-set of permissions.
-     * Every permission is independently authorized by IAM.
+     * Empty-but-present metadata is a configuration error and must fail closed.
      */
+    if (requiredPermission !== undefined && requiredPermissions.length === 0) {
+      throw new ForbiddenException('Route permission metadata is invalid.');
+    }
     if (requiredPermissions.length === 0) {
       return true;
     }
