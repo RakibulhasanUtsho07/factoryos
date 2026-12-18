@@ -583,6 +583,21 @@ export default function BusinessModelEvidenceWorkbenchPage() {
                 const provenance = object(evidence.metadata);
                 const documentProvenance = object(provenance.document);
                 const authenticityProvenance = object(provenance.authenticity);
+                const provenanceFields: Array<[string, unknown]> = [
+                  ["Source reference", evidence.sourceRef],
+                  ["Source key", evidence.sourceKey],
+                  ["Source record", evidence.sourceRecordId],
+                  ["Source URI", evidence.sourceUri],
+                  ["Content SHA-256", evidence.contentHash],
+                  ["Provenance origin", provenance.origin],
+                  ["Research source ID", provenance.researchSourceId],
+                  ["Research document ID", provenance.researchDocumentId],
+                  ["Source revision", provenance.researchSourceRevision],
+                  ["Rights version", provenance.researchRightsVersion],
+                  ["Extracted-text SHA-256", documentProvenance.extractedTextSha256],
+                  ["Provider authenticity check", authenticityProvenance.checkId],
+                  ["Provider authenticity review", authenticityProvenance.reviewId],
+                ];
                 return (
                   <article key={id || String(index)} className="rounded-xl border border-slate-200 p-4">
                     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -608,21 +623,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
                       <details className="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
                         <summary className="cursor-pointer text-xs font-semibold text-slate-800">Inspect provenance & verification snapshot</summary>
                         <dl className="mt-3 grid gap-x-5 gap-y-3 sm:grid-cols-2">
-                          {[
-                            ["Source reference", evidence.sourceRef],
-                            ["Source key", evidence.sourceKey],
-                            ["Source record", evidence.sourceRecordId],
-                            ["Source URI", evidence.sourceUri],
-                            ["Content SHA-256", evidence.contentHash],
-                            ["Provenance origin", provenance.origin],
-                            ["Research source ID", provenance.researchSourceId],
-                            ["Research document ID", provenance.researchDocumentId],
-                            ["Source revision", provenance.researchSourceRevision],
-                            ["Rights version", provenance.researchRightsVersion],
-                            ["Extracted-text SHA-256", documentProvenance.extractedTextSha256],
-                            ["Provider authenticity check", authenticityProvenance.checkId],
-                            ["Provider authenticity review", authenticityProvenance.reviewId],
-                          ].map(([label, value]) => (
+                          {provenanceFields.map(([label, value]) => (
                             <div key={label} className="min-w-0">
                               <dt className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{label}</dt>
                               <dd className="mt-1 break-all font-mono text-[11px] leading-5 text-slate-800">{display(value)}</dd>
