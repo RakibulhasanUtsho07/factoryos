@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { CbbEvidenceService } from './cbb.evidence.service';
 import type { CreateCbbEvidenceDto, LinkCbbEvidenceDto } from './dto/cbb-evidence.dto';
@@ -307,6 +307,7 @@ describe('CbbEvidenceService', () => {
     queue(
       { rows: [{ source_key: 'erp:po-100' }] },
       { rows: [evidenceRow()] },
+      { rows: [] },
     );
 
     const result = await service.getEvidenceHistory(tenantId, factoryId, evidenceId, 'INTERNAL');
@@ -501,6 +502,185 @@ describe('CbbEvidenceService', () => {
     } as never)).rejects.toThrow('Current approved reuse rights');
     expect(query).toHaveBeenCalledTimes(1);
     expect(auditRecordWithClient).not.toHaveBeenCalled();
+  });
+
+  it('records one immutable CBB evidence review decision in the transaction audit ledger', async () => {
+    queue(
+      { rows: [{ source_key: 'erp:po-100' }] },
+      { rows: [] },
+      { rows: [evidenceRow({ created_by: otherEvidenceId })] },
+      { rows: [{ id: evidenceId, revision_no: 1 }] },
+      { rows: [] },
+    );
+    const result = await service.reviewEvidence(
+      { tenantId, factoryId, userId },
+      evidenceId,
+      { decision: 'ACCEPT', expected_revision_no: 1, reason: 'Reviewed the origin and corroborating record.' } as never,
+    );
+    expect(result).toMatchObject({
+      evidenceId, decision: 'ACCEPT', revisionNo: 1, evidenceState: 'PROPOSED', graphStateChanged: false,
+    });
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(auditRecordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
+      eventType: 'BUSINESS_MODEL_EVIDENCE', action: 'REVIEW_ACCEPT',
+      resourceType: 'BUSINESS_EVIDENCE', resourceId: evidenceId,
+      dataClass: 'INTERNAL',
+      payload: expect.objectContaining({
+        decision: 'ACCEPT', revisionNo: 1, evidenceStateUnchanged: true, graphStateChanged: false,
+      }),
+    }));
+  });
+
+  it('rejects a stale evidence revision before writing a review event', async () => {
+    queue(
+      { rows: [{ source_key: 'erp:po-100' }] },
+      { rows: [] },
+      { rows: [evidenceRow({ revision_no: 2, created_by: otherEvidenceId })] },
+    );
+    await expect(service.reviewEvidence(
+      { tenantId, factoryId, userId },
+      evidenceId,
+      { decision: 'REJECT', expected_revision_no: 1, reason: 'The evidence revision is no longer current.' } as never,
+    )).rejects.toBeInstanceOf(ConflictException);
+    expect(auditRecordWithClient).not.toHaveBeenCalled();
+  });
+
+  it('prevents a second review decision for the same immutable evidence revision', async () => {
+    queue(
+      { rows: [{ source_key: 'erp:po-100' }] },
+      { rows: [] },
+      { rows: [evidenceRow({ created_by: otherEvidenceId })] },
+      { rows: [{ id: evidenceId, revision_no: 1 }] },
+      { rows: [{ id: 'audit-event-id' }] },
+    );
+    await expect(service.reviewEvidence(
+      { tenantId, factoryId, userId },
+      evidenceId,
+      { decision: 'REQUEST_REVISION', expected_revision_no: 1, reason: 'Please provide a more current source snapshot.' } as never,
+    )).rejects.toBeInstanceOf(ConflictException);
+    expect(auditRecordWithClient).not.toHaveBeenCalled();
+  });
+
+  it('requires the source creator to be different from the CBB evidence reviewer', async () => {
+    queue(
+      { rows: [{ source_key: 'erp:po-100' }] },
+      { rows: [] },
+      { rows: [evidenceRow({ source_type: 'RESEARCH_DOCUMENT', metadata: { origin: 'RESEARCH_SOURCE_DOCUMENT' } })] },
+      { rows: [{ id: evidenceId, revision_no: 1 }] },
+      { rows: [] },
+    );
+    await expect(service.reviewEvidence(
+      { tenantId, factoryId, userId },
+      evidenceId,
+      { decision: 'REJECT', expected_revision_no: 1, reason: 'The business claim is unsupported by current context.' } as never,
+    )).rejects.toBeInstanceOf(ForbiddenException);
+    expect(auditRecordWithClient).not.toHaveBeenCalled();
+  });
+
+  it('revalidates live Research rights and the exact stored digest before CBB acceptance', async () => {
+    const researchSourceId = '11111111-1111-4111-8111-111111111111';
+    const researchDocumentId = '22222222-2222-4222-8222-222222222222';
+    const checkId = '33333333-3333-4333-8333-333333333333';
+    const row = evidenceRow({
+      source_type: 'RESEARCH_DOCUMENT',
+      created_by: otherEvidenceId,
+      metadata: {
+        origin: 'RESEARCH_SOURCE_DOCUMENT', researchSourceId, researchDocumentId,
+        researchSourceRevision: 3, researchRightsVersion: 2,
+        document: { contentSha256: digestA, extractedTextSha256: digestB },
+        authenticity: { checkId },
+      },
+    });
+    query.mockResolvedValueOnce({ rows: [{ source_key: 'erp:po-100' }] } as never);
+    query.mockResolvedValueOnce({ rows: [] } as never);
+    query.mockResolvedValueOnce({ rows: [row] } as never);
+    query.mockResolvedValueOnce({ rows: [{ id: evidenceId, revision_no: 1 }] } as never);
+    query.mockResolvedValueOnce({ rows: [] } as never);
+    query.mockResolvedValueOnce({ rows: [] } as never);
+    await expect(service.reviewEvidence(
+      { tenantId, factoryId, userId },
+      evidenceId,
+      { decision: 'ACCEPT', expected_revision_no: 1, reason: 'Reviewed the source evidence and its business relevance.' } as never,
+    )).rejects.toBeInstanceOf(ForbiddenException);
+    expect(auditRecordWithClient).not.toHaveBeenCalled();
+    expect(String(query.mock.calls[5]?.[0])).toContain('research_source_document_content');
+  });
+
+  it('accepts Research evidence only when the exact stored snapshot and latest independent authenticity review remain current', async () => {
+    const researchSourceId = '11111111-1111-4111-8111-111111111111';
+    const researchDocumentId = '22222222-2222-4222-8222-222222222222';
+    const checkId = '33333333-3333-4333-8333-333333333333';
+    const reviewerId = '44444444-4444-4444-8444-444444444444';
+    const row = evidenceRow({
+      source_type: 'RESEARCH_DOCUMENT',
+      created_by: otherEvidenceId,
+      metadata: {
+        origin: 'RESEARCH_SOURCE_DOCUMENT', researchSourceId, researchDocumentId,
+        researchSourceRevision: 3, researchRightsVersion: 2,
+        document: { contentSha256: digestA, extractedTextSha256: digestB },
+        authenticity: { checkId },
+      },
+    });
+    queue(
+      { rows: [{ source_key: 'erp:po-100' }] },
+      { rows: [] },
+      { rows: [row] },
+      { rows: [{ id: evidenceId, revision_no: 1 }] },
+      { rows: [] },
+      { rows: [{
+        source_id: researchSourceId, namespace: 'TENANT', access_status: 'APPROVED',
+        license_status: 'OPEN_ACCESS', rights_basis: 'Current licence', full_text_storage_allowed: true,
+        source_revision: 3, rights_version: 2, document_id: researchDocumentId, storage_status: 'STORED',
+        document_source_revision: 3, document_rights_version: 2,
+        content_sha256: digestA, extracted_text_sha256: digestB,
+      }] },
+      { rows: [{
+        id: checkId, verification_status: 'VERIFIED', checked_by: reviewerId,
+        review_id: '55555555-5555-4555-8555-555555555555', decision: 'ACCEPT',
+        reviewed_by: '66666666-6666-4666-8666-666666666666',
+      }] },
+    );
+    const result = await service.reviewEvidence(
+      { tenantId, factoryId, userId },
+      evidenceId,
+      { decision: 'ACCEPT', expected_revision_no: 1, reason: 'Current source rights and independent authenticity were rechecked.' } as never,
+    );
+    expect(result).toMatchObject({ decision: 'ACCEPT', evidenceState: 'PROPOSED', graphStateChanged: false });
+    expect(query.mock.calls[5]?.[0]).toContain("s.access_status");
+    expect(query.mock.calls[6]?.[0]).toContain("ORDER BY c.checked_at DESC,c.id DESC LIMIT 1");
+    expect(auditRecordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
+      action: 'REVIEW_ACCEPT',
+      payload: expect.objectContaining({ origin: 'RESEARCH_SOURCE_DOCUMENT', graphStateChanged: false }),
+    }));
+  });
+
+  it('does not report an evidence review success when the transactional audit insert fails', async () => {
+    queue(
+      { rows: [{ source_key: 'erp:po-100' }] },
+      { rows: [] },
+      { rows: [evidenceRow({ created_by: otherEvidenceId })] },
+      { rows: [{ id: evidenceId, revision_no: 1 }] },
+      { rows: [] },
+    );
+    auditRecordWithClient.mockRejectedValueOnce(new Error('AUDIT_EVENT_INSERT_FAILED'));
+    await expect(service.reviewEvidence(
+      { tenantId, factoryId, userId },
+      evidenceId,
+      { decision: 'ACCEPT', expected_revision_no: 1, reason: 'Review audit must commit with the evidence decision.' } as never,
+    )).rejects.toThrow('AUDIT_EVENT_INSERT_FAILED');
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(auditRecordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
+      action: 'REVIEW_ACCEPT', resourceId: evidenceId,
+    }));
+  });
+
+  it('rejects a review reason shorter than the audit threshold before opening a transaction', async () => {
+    await expect(service.reviewEvidence(
+      { tenantId, factoryId, userId },
+      evidenceId,
+      { decision: 'REJECT', expected_revision_no: 1, reason: 'too short' } as never,
+    )).rejects.toBeInstanceOf(BadRequestException);
+    expect(transaction).not.toHaveBeenCalled();
   });
 
 });
