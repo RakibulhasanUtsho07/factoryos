@@ -25,6 +25,7 @@ const TERMINOLOGY_ALIAS_ACTIONS = Object.freeze(["VERIFY", "MARK_STALE"]);
 const IMPACT_SOURCE_TYPES = Object.freeze(["ENTITY", "RELATION", "PROCESS", "PROCESS_STEP", "RULE", "TERM", "EXCEPTION"]);
 const IMPACT_TARGET_TYPES = Object.freeze(["PROCESS", "RULE", "TERM", "EXCEPTION", "KPI", "ORDER", "ANALYST_WORKFLOW", "SYSTEM", "OTHER"]);
 const IMPACT_RELATION_TYPES = Object.freeze(["DEPENDS_ON", "AFFECTS", "OWNED_BY", "MEASURES", "CONSUMED_BY", "BLOCKS", "RELATED_TO"]);
+const FEEDBACK_SUBJECT_TYPES = Object.freeze(["BLUEPRINT", "ENTITY", "RELATION", "PROCESS", "PROCESS_STEP", "RULE", "TERM", "EXCEPTION", "CHANGE_PROPOSAL", "CONFLICT", "EVIDENCE"]);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function requiredRequest(request) {
@@ -322,6 +323,67 @@ export function createCbbGovernanceClient({ request }) {
     },
 
 
+
+    async listRollbackHistory() {
+      return sessionRequest(root + "/rollback-history");
+    },
+
+    async rollbackToVersion({
+      sourceVersionId: sourceVersionIdInput,
+      expectedCurrentVersionId: expectedCurrentVersionIdInput,
+      reason: reasonInput,
+      correlationId: correlationIdInput,
+    } = {}) {
+      const sourceVersionId = uuid(sourceVersionIdInput, "Rollback source version ID");
+      const expectedCurrentVersionId = uuid(expectedCurrentVersionIdInput, "Expected current version ID");
+      if (sourceVersionId === expectedCurrentVersionId) {
+        throw new Error("Rollback source version is already the current version.");
+      }
+      const reason = typeof reasonInput === "string" ? reasonInput.trim() : "";
+      if (reason.length < 10 || reason.length > 2000) throw new Error("Rollback reason must contain 10-2000 characters.");
+      const correlationId = correlationIdInput
+        ? uuid(correlationIdInput, "Rollback correlation ID")
+        : undefined;
+      return sessionRequest(root + "/versions/rollback", {
+        method: "POST",
+        body: {
+          source_version_id: sourceVersionId,
+          expected_current_version_id: expectedCurrentVersionId,
+          reason,
+          ...(correlationId ? { correlation_id: correlationId } : {}),
+        },
+      });
+    },
+
+    async createBusinessFeedback({
+      subjectType: subjectTypeInput,
+      subjectId: subjectIdInput,
+      feedbackType: feedbackTypeInput,
+      payload: payloadInput = {},
+    } = {}) {
+      const subjectType = enumValue(subjectTypeInput, FEEDBACK_SUBJECT_TYPES, "Business feedback subject type");
+      if (!subjectType) throw new Error("Business feedback subject type is required.");
+      const subjectId = uuid(subjectIdInput, "Business feedback subject ID");
+      const feedbackType = typeof feedbackTypeInput === "string" ? feedbackTypeInput.trim() : "";
+      if (!feedbackType || feedbackType.length > 100) throw new Error("Feedback type must contain 1-100 characters.");
+      const payload = payloadInput === null || payloadInput === undefined ? {} : payloadInput;
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+        throw new Error("Business feedback payload must be a JSON object.");
+      }
+      if (new TextEncoder().encode(JSON.stringify(payload)).length > 16384) {
+        throw new Error("Business feedback payload cannot exceed 16 KiB.");
+      }
+      return sessionRequest(root + "/feedback", {
+        method: "POST",
+        body: {
+          subject_type: subjectType,
+          subject_id: subjectId,
+          feedback_type: feedbackType,
+          payload_json: payload,
+        },
+      });
+    },
+
     async getConflictHistory({ conflictId: conflictIdInput } = {}) {
       const conflictId = uuid(conflictIdInput, "Conflict ID");
       return sessionRequest(root + "/conflicts/" + conflictId + "/history");
@@ -604,3 +666,5 @@ export const cbbTerminologyAliasActions = TERMINOLOGY_ALIAS_ACTIONS;
 export const cbbImpactSourceTypes = IMPACT_SOURCE_TYPES;
 export const cbbImpactTargetTypes = IMPACT_TARGET_TYPES;
 export const cbbImpactRelationTypes = IMPACT_RELATION_TYPES;
+
+export const cbbFeedbackSubjectTypes = FEEDBACK_SUBJECT_TYPES;
