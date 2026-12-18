@@ -19,6 +19,12 @@ const CONFLICT_STATUSES = Object.freeze(["OPEN", "RESOLVED", "DISMISSED"]);
 const CHANGE_PROPOSAL_STATUSES = Object.freeze(["PENDING", "APPROVED", "REJECTED", "CANCELLED"]);
 const EVIDENCE_LINK_TYPES = Object.freeze(["SUPPORTS", "CONTRADICTS", "SUPERSEDES", "RELATED_TO"]);
 const EVIDENCE_VISIBILITIES = Object.freeze(["INTERNAL", "RESTRICTED"]);
+const CONFLICT_ACTIONS = Object.freeze(["RESOLVE", "DISMISS"]);
+const STALENESS_ACTIONS = Object.freeze(["MARK_STALE", "RECONFIRM", "DISMISS"]);
+const TERMINOLOGY_ALIAS_ACTIONS = Object.freeze(["VERIFY", "MARK_STALE"]);
+const IMPACT_SOURCE_TYPES = Object.freeze(["ENTITY", "RELATION", "PROCESS", "PROCESS_STEP", "RULE", "TERM", "EXCEPTION"]);
+const IMPACT_TARGET_TYPES = Object.freeze(["PROCESS", "RULE", "TERM", "EXCEPTION", "KPI", "ORDER", "ANALYST_WORKFLOW", "SYSTEM", "OTHER"]);
+const IMPACT_RELATION_TYPES = Object.freeze(["DEPENDS_ON", "AFFECTS", "OWNED_BY", "MEASURES", "CONSUMED_BY", "BLOCKS", "RELATED_TO"]);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function requiredRequest(request) {
@@ -315,6 +321,198 @@ export function createCbbGovernanceClient({ request }) {
       });
     },
 
+
+    async getConflictHistory({ conflictId: conflictIdInput } = {}) {
+      const conflictId = uuid(conflictIdInput, "Conflict ID");
+      return sessionRequest(root + "/conflicts/" + conflictId + "/history");
+    },
+
+    async decideConflict({
+      conflictId: conflictIdInput,
+      action: actionInput,
+      expectedVersion: expectedVersionInput,
+      reason: reasonInput,
+      resolutionReference: resolutionReferenceInput,
+      resolutionEvidenceId: resolutionEvidenceIdInput,
+    } = {}) {
+      const conflictId = uuid(conflictIdInput, "Conflict ID");
+      const action = enumValue(actionInput, CONFLICT_ACTIONS, "Conflict action");
+      if (!action) throw new Error("Conflict action is required.");
+      const expectedVersion = boundedInteger(expectedVersionInput, "Expected conflict version", 1, 2147483647);
+      const reason = typeof reasonInput === "string" ? reasonInput.trim() : "";
+      if (reason.length < 10 || reason.length > 2000) throw new Error("Conflict reason must contain 10-2000 characters.");
+      const resolutionReference = typeof resolutionReferenceInput === "string" ? resolutionReferenceInput.trim() : "";
+      if (resolutionReference.length < 10 || resolutionReference.length > 2000) {
+        throw new Error("Resolution reference must contain 10-2000 characters.");
+      }
+      const resolutionEvidenceId = resolutionEvidenceIdInput
+        ? uuid(resolutionEvidenceIdInput, "Resolution evidence ID")
+        : undefined;
+      if (action === "RESOLVE" && !resolutionEvidenceId) {
+        throw new Error("A resolution evidence ID attached to this conflict is required to resolve it.");
+      }
+      return sessionRequest(root + "/conflicts/" + conflictId + "/decision", {
+        method: "POST",
+        body: {
+          action,
+          expected_version: expectedVersion,
+          reason,
+          resolution_reference: resolutionReference,
+          ...(resolutionEvidenceId ? { resolution_evidence_id: resolutionEvidenceId } : {}),
+        },
+      });
+    },
+
+    async scanStaleness({ thresholdDays: thresholdDaysInput } = {}) {
+      const thresholdDays = boundedInteger(thresholdDaysInput, "Staleness threshold days", 1, 3650);
+      return sessionRequest(root + "/staleness/scan", {
+        method: "POST",
+        body: { threshold_days: thresholdDays },
+      });
+    },
+
+    async decideStaleness({
+      reviewId: reviewIdInput,
+      action: actionInput,
+      expectedVersion: expectedVersionInput,
+      reason: reasonInput,
+    } = {}) {
+      const reviewId = uuid(reviewIdInput, "Staleness review ID");
+      const action = enumValue(actionInput, STALENESS_ACTIONS, "Staleness action");
+      if (!action) throw new Error("Staleness action is required.");
+      const expectedVersion = boundedInteger(expectedVersionInput, "Expected staleness version", 1, 2147483647);
+      const reason = typeof reasonInput === "string" ? reasonInput.trim() : "";
+      if (reason.length < 10 || reason.length > 2000) throw new Error("Staleness reason must contain 10-2000 characters.");
+      return sessionRequest(root + "/staleness/" + reviewId + "/decision", {
+        method: "POST",
+        body: { action, expected_version: expectedVersion, reason },
+      });
+    },
+
+    async resolveTerminology({
+      term: termInput,
+      sourceSystem: sourceSystemInput,
+      languageCode: languageCodeInput,
+    } = {}) {
+      const term = typeof termInput === "string" ? termInput.trim() : "";
+      if (!term || term.length > 300) throw new Error("Terminology term is required and cannot exceed 300 characters.");
+      const sourceSystem = sourceSystemInput === undefined || sourceSystemInput === null || sourceSystemInput === ""
+        ? undefined : String(sourceSystemInput).trim();
+      const languageCode = languageCodeInput === undefined || languageCodeInput === null || languageCodeInput === ""
+        ? undefined : String(languageCodeInput).trim();
+      if (sourceSystem && sourceSystem.length > 150) throw new Error("Source system cannot exceed 150 characters.");
+      if (languageCode && languageCode.length > 20) throw new Error("Language code cannot exceed 20 characters.");
+      return sessionRequest(root + "/terminology/resolve" + queryString([
+        ["term", term],
+        ["source_system", sourceSystem],
+        ["language_code", languageCode],
+      ]));
+    },
+
+    async createTerminologyAlias({
+      alias: aliasInput,
+      canonicalTerm: canonicalTermInput,
+      languageCode: languageCodeInput,
+      sourceSystem: sourceSystemInput,
+      metadata: metadataInput = {},
+    } = {}) {
+      const alias = typeof aliasInput === "string" ? aliasInput.trim() : "";
+      const canonicalTerm = typeof canonicalTermInput === "string" ? canonicalTermInput.trim() : "";
+      if (!alias || alias.length > 300) throw new Error("Alias must contain 1-300 characters.");
+      if (!canonicalTerm || canonicalTerm.length > 300) throw new Error("Canonical term must contain 1-300 characters.");
+      if (alias.normalize("NFKC").toLocaleLowerCase() === canonicalTerm.normalize("NFKC").toLocaleLowerCase()) {
+        throw new Error("Alias must differ from its canonical term.");
+      }
+      const languageCode = languageCodeInput === undefined || languageCodeInput === null || languageCodeInput === ""
+        ? undefined : String(languageCodeInput).trim();
+      const sourceSystem = sourceSystemInput === undefined || sourceSystemInput === null || sourceSystemInput === ""
+        ? undefined : String(sourceSystemInput).trim();
+      if (languageCode && languageCode.length > 20) throw new Error("Language code cannot exceed 20 characters.");
+      if (sourceSystem && sourceSystem.length > 150) throw new Error("Source system cannot exceed 150 characters.");
+      const metadata = metadataInput === null || metadataInput === undefined ? {} : metadataInput;
+      if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) throw new Error("Terminology metadata must be a JSON object.");
+      if (new TextEncoder().encode(JSON.stringify(metadata)).length > 8192) throw new Error("Terminology metadata cannot exceed 8 KiB.");
+      return sessionRequest(root + "/terminology/aliases", {
+        method: "POST",
+        body: {
+          alias,
+          canonical_term: canonicalTerm,
+          ...(languageCode ? { language_code: languageCode } : {}),
+          ...(sourceSystem ? { source_system: sourceSystem } : {}),
+          metadata,
+        },
+      });
+    },
+
+    async decideTerminologyAlias({
+      aliasId: aliasIdInput,
+      action: actionInput,
+      expectedVersion: expectedVersionInput,
+      reason: reasonInput,
+    } = {}) {
+      const aliasId = uuid(aliasIdInput, "Terminology alias ID");
+      const action = enumValue(actionInput, TERMINOLOGY_ALIAS_ACTIONS, "Terminology alias action");
+      if (!action) throw new Error("Terminology alias action is required.");
+      const expectedVersion = boundedInteger(expectedVersionInput, "Expected alias version", 1, 2147483647);
+      const reason = typeof reasonInput === "string" ? reasonInput.trim() : "";
+      if (reason.length < 10 || reason.length > 2000) throw new Error("Terminology alias reason must contain 10-2000 characters.");
+      return sessionRequest(root + "/terminology/aliases/" + aliasId + "/decision", {
+        method: "POST",
+        body: { action, expected_version: expectedVersion, reason },
+      });
+    },
+
+    async createImpactLink({
+      sourceType: sourceTypeInput,
+      sourceId: sourceIdInput,
+      impactedType: impactedTypeInput,
+      impactedRef: impactedRefInput,
+      impactType: impactTypeInput,
+      description: descriptionInput,
+      metadata: metadataInput = {},
+    } = {}) {
+      const sourceType = enumValue(sourceTypeInput, IMPACT_SOURCE_TYPES, "Impact source type");
+      if (!sourceType) throw new Error("Impact source type is required and cannot be BLUEPRINT.");
+      const sourceId = uuid(sourceIdInput, "Impact source ID");
+      const impactedType = enumValue(impactedTypeInput, IMPACT_TARGET_TYPES, "Impacted type");
+      if (!impactedType) throw new Error("Impacted type is required.");
+      const impactedRef = typeof impactedRefInput === "string" ? impactedRefInput.trim() : "";
+      if (!impactedRef || impactedRef.length > 300) throw new Error("Impacted reference must contain 1-300 characters.");
+      const impactType = enumValue(impactTypeInput, IMPACT_RELATION_TYPES, "Impact relationship type");
+      const description = descriptionInput === undefined || descriptionInput === null || descriptionInput === ""
+        ? undefined : String(descriptionInput).trim();
+      if (description && description.length > 2000) throw new Error("Impact description cannot exceed 2000 characters.");
+      const metadata = metadataInput === null || metadataInput === undefined ? {} : metadataInput;
+      if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) throw new Error("Impact metadata must be a JSON object.");
+      if (new TextEncoder().encode(JSON.stringify(metadata)).length > 8192) throw new Error("Impact metadata cannot exceed 8 KiB.");
+      return sessionRequest(root + "/impact-links", {
+        method: "POST",
+        body: {
+          source_type: sourceType,
+          source_id: sourceId,
+          impacted_type: impactedType,
+          impacted_ref: impactedRef,
+          ...(impactType ? { impact_type: impactType } : {}),
+          ...(description ? { description } : {}),
+          metadata,
+        },
+      });
+    },
+
+    async getImpactTrace({
+      targetType: targetTypeInput,
+      targetId: targetIdInput,
+      depth: depthInput = 3,
+    } = {}) {
+      const targetType = enumValue(targetTypeInput, TARGET_TYPES, "Impact trace target type");
+      if (!targetType || targetType === "BLUEPRINT") {
+        throw new Error("Impact trace requires a typed graph target, not BLUEPRINT.");
+      }
+      const targetId = uuid(targetIdInput, "Impact trace target ID");
+      const depth = boundedInteger(depthInput, "Impact trace depth", 1, 5);
+      return sessionRequest(root + "/impact/" + targetType + "/" + targetId + queryString([["depth", depth]]));
+    },
+
     async listChangeProposals({
       status: statusInput,
       targetType: targetTypeInput,
@@ -399,3 +597,10 @@ export const cbbChangeProposalStatuses = CHANGE_PROPOSAL_STATUSES;
 
 export const cbbEvidenceLinkTypes = EVIDENCE_LINK_TYPES;
 export const cbbEvidenceVisibilities = EVIDENCE_VISIBILITIES;
+
+export const cbbConflictActions = CONFLICT_ACTIONS;
+export const cbbStalenessActions = STALENESS_ACTIONS;
+export const cbbTerminologyAliasActions = TERMINOLOGY_ALIAS_ACTIONS;
+export const cbbImpactSourceTypes = IMPACT_SOURCE_TYPES;
+export const cbbImpactTargetTypes = IMPACT_TARGET_TYPES;
+export const cbbImpactRelationTypes = IMPACT_RELATION_TYPES;
