@@ -12,6 +12,7 @@ import {
   createCbbGovernanceClient,
 } from "@/lib/cbb-governance-workbench.mjs";
 import type {
+  CbbCreateEvidenceInput,
   CbbEvidenceLinkType,
   CbbEvidenceState,
   CbbEvidenceVisibility,
@@ -138,7 +139,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
       }
       const timestamp = new Date(sourceTimestamp);
       if (!Number.isFinite(timestamp.getTime())) throw new Error("Choose a valid source timestamp.");
-      const payload: Record<string, unknown> = {
+      const payload: CbbCreateEvidenceInput = {
         sourceType,
         sourceRef,
         sourceTimestamp: timestamp.toISOString(),
@@ -155,7 +156,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
         ...(confidence !== "" ? { confidence: Number(confidence) } : {}),
         ...(supersedesEvidenceId ? { supersedesEvidenceId } : {}),
       };
-      const result = object(await client.createEvidence(payload as Parameters<typeof client.createEvidence>[0]));
+      const result = object(await client.createEvidence(payload));
       const replayed = result.replayed === true;
       setNotice({
         tone: "success",
