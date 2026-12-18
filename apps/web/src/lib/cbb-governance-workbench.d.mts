@@ -74,6 +74,7 @@ export interface CbbGovernanceClient {
   listTerminology(query?: CbbTerminologyQuery): Promise<unknown>;
   listChangeProposals(query?: CbbChangeProposalQuery): Promise<unknown>;
   createChangeProposal(input: CbbCreateChangeProposalInput): Promise<unknown>;
+  promoteChangeProposal(input: { proposalId: string }): Promise<unknown>;
   approveChangeProposal(input: CbbChangeProposalDecisionInput): Promise<unknown>;
   rejectChangeProposal(input: CbbRejectChangeProposalInput): Promise<unknown>;
 }
