@@ -337,7 +337,7 @@ test("evidence intake validates timezone, digest, confidence, metadata, visibili
   await assert.rejects(client.createEvidence({ ...base, visibility: "PUBLIC" }), /Evidence visibility/i);
   await assert.rejects(client.createEvidence({ ...base, metadata: [] }), /JSON object/i);
   await assert.rejects(client.createEvidence({ ...base, supersedesEvidenceId: "bad" }), /Superseded evidence ID/i);
-  await assert.rejects(client.createEvidence({ ...base, sourceUri: "javascript:alert(1)" }), /HTTP\(S\)/i);
+  await assert.rejects(client.createEvidence({ ...base, sourceUri: "javascript:alert(1)" }), /HTTP or HTTPS/i);
   assert.equal(calls.length, 0);
 });
 
