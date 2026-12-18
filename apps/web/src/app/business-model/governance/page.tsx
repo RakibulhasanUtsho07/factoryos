@@ -9,6 +9,7 @@ import {
   cbbImpactRelationTypes,
   cbbImpactSourceTypes,
   cbbImpactTargetTypes,
+  cbbFeedbackSubjectTypes,
   createCbbGovernanceClient,
 } from "@/lib/cbb-governance-workbench.mjs";
 import type {
@@ -16,11 +17,12 @@ import type {
   CbbImpactRelationType,
   CbbImpactSourceType,
   CbbImpactTargetType,
+  CbbFeedbackSubjectType,
 } from "@/lib/cbb-governance-workbench.mjs";
 
 type Row = Record<string, unknown>;
 type Notice = { tone: "success" | "error" | "info"; message: string };
-type Tab = "conflicts" | "staleness" | "terminology" | "impact";
+type Tab = "conflicts" | "staleness" | "terminology" | "impact" | "rollback" | "feedback";
 type PageData = {
   key: string;
   conflicts: Row[];
@@ -28,6 +30,8 @@ type PageData = {
   staleness: Row[];
   canonicalTerms: Row[];
   aliases: Row[];
+  versions: Row[];
+  rollbackHistory: Row[];
   errors: string[];
 };
 type ConflictInput = { reason?: string; reference?: string; evidenceId?: string };
@@ -109,6 +113,7 @@ export default function BusinessModelGovernanceActionsPage() {
   const connected = sessionStatus === "connected" && snapshot !== null && Boolean(activeFactoryId);
   const canRead = connected && hasPermission("ai.business.read");
   const canReview = connected && hasPermission("ai.business.review");
+  const canFeedback = connected && hasPermission("ai.business.feedback");
   const permissionKey = snapshot?.permissions.map((permission) => permission.code).sort().join(",") ?? "";
 
   const [tab, setTab] = useState<Tab>("conflicts");
@@ -146,6 +151,14 @@ export default function BusinessModelGovernanceActionsPage() {
   const [traceId, setTraceId] = useState("");
   const [traceDepth, setTraceDepth] = useState("3");
   const [traceResult, setTraceResult] = useState<Row | null>(null);
+  const [rollbackSourceVersion, setRollbackSourceVersion] = useState("");
+  const [rollbackReason, setRollbackReason] = useState("");
+  const [rollbackCorrelation, setRollbackCorrelation] = useState("");
+  const [rollbackAcknowledged, setRollbackAcknowledged] = useState(false);
+  const [feedbackSubjectType, setFeedbackSubjectType] = useState<CbbFeedbackSubjectType>("CONFLICT");
+  const [feedbackSubjectId, setFeedbackSubjectId] = useState("");
+  const [feedbackType, setFeedbackType] = useState("GOVERNANCE_FEEDBACK");
+  const [feedbackPayload, setFeedbackPayload] = useState("{}");
 
   const client = useMemo(() => createCbbGovernanceClient({ request }), [request]);
   const queryKey = [activeFactoryId, permissionKey, conflictStatus, conflictPage, refreshVersion].join("|");
@@ -158,6 +171,8 @@ export default function BusinessModelGovernanceActionsPage() {
       client.listConflicts({ status: conflictStatus, limit: PAGE_SIZE, offset: conflictPage * PAGE_SIZE }),
       client.listStaleness(),
       client.listTerminology(),
+      client.listVersions(),
+      client.listRollbackHistory(),
     ]).then((results) => {
       if (!live) return;
       const errors: string[] = [];
@@ -168,6 +183,10 @@ export default function BusinessModelGovernanceActionsPage() {
       if (results[1].status === "rejected") errors.push(errorText(results[1].reason));
       const terminologyValue = results[2].status === "fulfilled" ? object(results[2].value) : {};
       if (results[2].status === "rejected") errors.push(errorText(results[2].reason));
+      const versionItems = results[3].status === "fulfilled" ? records(results[3].value) : [];
+      if (results[3].status === "rejected") errors.push(errorText(results[3].reason));
+      const rollbackItems = results[4].status === "fulfilled" ? records(results[4].value) : [];
+      if (results[4].status === "rejected") errors.push(errorText(results[4].reason));
       setData({
         key: queryKey,
         conflicts: conflictItems,
@@ -175,6 +194,8 @@ export default function BusinessModelGovernanceActionsPage() {
         staleness: stalenessItems,
         canonicalTerms: records(terminologyValue.canonicalTerms),
         aliases: records(terminologyValue.aliases),
+        versions: versionItems,
+        rollbackHistory: rollbackItems,
         errors,
       });
     });
@@ -370,15 +391,94 @@ export default function BusinessModelGovernanceActionsPage() {
     });
   }
 
+
+  async function submitRollback(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!visibleData) {
+      setNotice({ tone: "error", message: "The current version register is not available. Refresh before attempting rollback." });
+      return;
+    }
+    const current = visibleData.versions.find((version) =>
+      version.isCurrent === true || version.is_current === true);
+    const expectedCurrentVersionId = display(field(current ?? {}, "versionId", "version_id"), "");
+    if (!expectedCurrentVersionId) {
+      setNotice({ tone: "error", message: "The API has not identified a current blueprint version. Rollback is blocked." });
+      return;
+    }
+    if (!rollbackSourceVersion || rollbackSourceVersion === expectedCurrentVersionId) {
+      setNotice({ tone: "error", message: "Choose a historical version that is not the current version." });
+      return;
+    }
+    if (!rollbackAcknowledged) {
+      setNotice({ tone: "error", message: "Acknowledge the audited rollback effect before submitting." });
+      return;
+    }
+    const reason = rollbackReason.trim();
+    if (reason.length < 10) {
+      setNotice({ tone: "error", message: "Rollback reason must contain at least 10 characters." });
+      return;
+    }
+    const result = await runAction("rollback-version", () => client.rollbackToVersion({
+      sourceVersionId: rollbackSourceVersion,
+      expectedCurrentVersionId,
+      reason,
+      ...(rollbackCorrelation.trim() ? { correlationId: rollbackCorrelation.trim() } : {}),
+    }), (value) => {
+      const response = object(value);
+      const version = object(response.version);
+      const counts = object(response.counts);
+      return "Audited rollback completed. New active blueprint version: " + display(version.number)
+        + ". Restored " + display(counts.entities, "0") + " entities, "
+        + display(counts.relations, "0") + " relations and "
+        + display(counts.evidenceLinks, "0") + " evidence links.";
+    });
+    if (result !== null) {
+      setRollbackReason("");
+      setRollbackCorrelation("");
+      setRollbackAcknowledged(false);
+      setRollbackSourceVersion("");
+    }
+  }
+
+  async function submitFeedback(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    let payload: unknown;
+    try { payload = JSON.parse(feedbackPayload); } catch {
+      setNotice({ tone: "error", message: "Feedback payload must be valid JSON." });
+      return;
+    }
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      setNotice({ tone: "error", message: "Feedback payload must be a JSON object." });
+      return;
+    }
+    const result = await runAction("feedback-submit", () => client.createBusinessFeedback({
+      subjectType: feedbackSubjectType,
+      subjectId: feedbackSubjectId,
+      feedbackType,
+      payload: payload as Record<string, unknown>,
+    }), () => "Business feedback was submitted to the factory-scoped CBB feedback register.");
+    if (result !== null) {
+      setFeedbackSubjectId("");
+      setFeedbackPayload("{}");
+    }
+  }
+
   const tabs: { id: Tab; label: string }[] = [
     { id: "conflicts", label: "Conflicts" },
     { id: "staleness", label: "Evidence freshness" },
     { id: "terminology", label: "Terminology" },
     { id: "impact", label: "Impact trace" },
+    { id: "rollback", label: "Version rollback" },
+    { id: "feedback", label: "Feedback" },
   ];
   const openReviews = visibleData?.staleness.filter((row) => display(row.review_status).toUpperCase() === "OPEN") ?? [];
   const pendingAliases = visibleData?.aliases.filter((row) => display(row.state).toUpperCase() === "PROPOSED") ?? [];
   const canonicalOptions = visibleData?.canonicalTerms ?? [];
+  const currentVersionRow = visibleData?.versions.find((version) =>
+    version.isCurrent === true || version.is_current === true) ?? null;
+  const currentVersionId = display(field(currentVersionRow ?? {}, "versionId", "version_id"), "");
+  const rollbackCandidates = visibleData?.versions.filter((version) =>
+    display(field(version, "versionId", "version_id"), "") !== currentVersionId) ?? [];
 
   return (
     <main className="mx-auto w-full max-w-7xl px-4 py-8 text-slate-900 sm:px-6 lg:px-8">
@@ -387,7 +487,7 @@ export default function BusinessModelGovernanceActionsPage() {
           <p className="text-xs font-bold uppercase tracking-[0.18em] text-brand-700">FactoryOS · AI / Business Model</p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-950 sm:text-3xl">CBB Governance Action Center</h1>
           <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">
-            Resolve evidence conflicts, review freshness, govern terminology aliases and map explicit downstream impact against the active blueprint.
+            Resolve conflicts, review evidence freshness, govern aliases, trace impact, restore historical blueprint versions and submit scoped feedback.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -744,12 +844,121 @@ export default function BusinessModelGovernanceActionsPage() {
                 ) : null}
               </Panel>
             </div>
+
+          {tab === "rollback" ? (
+            <div className="space-y-5">
+              <Panel title="Audited blueprint rollback" description="Rollback creates a brand-new immutable active version cloned from a historical version. It does not delete the current version. The API checks the expected current version, blueprint target ACL and target-version membership inside one transaction.">
+                {!canReview ? (
+                  <p className="text-xs text-slate-500">Rollback requires <code>ai.business.review</code> and write access to the blueprint target.</p>
+                ) : (
+                  <form className="space-y-4" onSubmit={submitRollback}>
+                    <div className="grid gap-3 md:grid-cols-2">
+                      <FieldLabel label="Current version (fenced by the API)">
+                        <input className={FIELD + " font-mono"} value={currentVersionRow ? "v" + display(currentVersionRow.version) : "Current version unavailable"} readOnly />
+                      </FieldLabel>
+                      <FieldLabel label="Historical version to restore">
+                        <select className={FIELD} value={rollbackSourceVersion} onChange={(event) => { setRollbackSourceVersion(event.target.value); setRollbackAcknowledged(false); }} required>
+                          <option value="">Select a historical version</option>
+                          {rollbackCandidates.map((version, index) => {
+                            const id = display(field(version, "versionId", "version_id"), "");
+                            return <option key={id || String(index)} value={id}>
+                              v{display(version.version)} · {display(version.status)} · {dateTime(field(version, "createdAt", "created_at"))}
+                            </option>;
+                          })}
+                        </select>
+                      </FieldLabel>
+                      <div className="md:col-span-2">
+                        <FieldLabel label="Rollback reason (10–2000 characters)">
+                          <textarea className={FIELD + " min-h-20"} value={rollbackReason} onChange={(event) => setRollbackReason(event.target.value)} maxLength={2000} required />
+                        </FieldLabel>
+                      </div>
+                      <FieldLabel label="Correlation ID (optional UUID)">
+                        <input className={FIELD + " font-mono"} value={rollbackCorrelation} onChange={(event) => setRollbackCorrelation(event.target.value)} maxLength={36} placeholder="External incident/change correlation UUID" />
+                      </FieldLabel>
+                    </div>
+                    <label className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">
+                      <input type="checkbox" className="mt-1" checked={rollbackAcknowledged} onChange={(event) => setRollbackAcknowledged(event.target.checked)} />
+                      <span>
+                        **I acknowledge:** rollback will create a new version and make it current. The backend clones graph entities, relations, processes, terms, rules, exceptions, evidence links, impact links, applicable access grants and open conflicts from the selected historical version. The prior current version remains in history.
+                      </span>
+                    </label>
+                    {currentVersionId && rollbackCandidates.length === 0 ? (
+                      <p className="text-xs text-slate-500">No historical version is available to restore for this factory.</p>
+                    ) : null}
+                    <button type="submit" className={DANGER} disabled={!currentVersionId || !rollbackSourceVersion || !rollbackAcknowledged || rollbackReason.trim().length < 10 || Boolean(busy)}>
+                      {busy === "rollback-version" ? "Creating audited rollback…" : "Create new version from history"}
+                    </button>
+                  </form>
+                )}
+              </Panel>
+              <Panel title="Rollback audit history" description="Read-only history of previous rollback events. Actor identifiers are intentionally not displayed.">
+                {visibleData?.rollbackHistory.length === 0 ? <p className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-500">No rollback events recorded for this factory.</p> : null}
+                <div className="space-y-2">
+                  {visibleData?.rollbackHistory.map((event, index) => {
+                    const fromId = display(event.from_version_id, "");
+                    const restoredId = display(event.restored_from_version_id, "");
+                    const toId = display(event.to_version_id, "");
+                    const versionLabel = (id: string) => {
+                      const version = visibleData.versions.find((item) => display(field(item, "versionId", "version_id"), "") === id);
+                      return version ? "v" + display(version.version) : id.slice(0, 8) + "…";
+                    };
+                    return (
+                      <article key={display(event.id, String(index))} className="rounded-lg border border-slate-200 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-xs font-semibold">{versionLabel(fromId)} → {versionLabel(toId)}</p>
+                          <span className="text-[10px] text-slate-500">{dateTime(event.created_at)}</span>
+                        </div>
+                        <p className="mt-1 text-xs text-slate-600">Restored from {versionLabel(restoredId)}</p>
+                        <p className="mt-2 text-xs leading-5 text-slate-700">{display(event.reason, "No rollback reason recorded.")}</p>
+                      </article>
+                    );
+                  })}
+                </div>
+                <p className="mt-3 text-[10px] leading-4 text-slate-500">The API returns at most 200 rollback events. This page does not reverse, edit or delete any rollback event.</p>
+              </Panel>
+            </div>
+          ) : null}
+
+          {tab === "feedback" ? (
+            <div className="space-y-5">
+              <Panel title="Submit business-model feedback" description="Feedback is recorded separately from evidence and conflict decisions. It does not change blueprint content or approve a proposal.">
+                {canFeedback ? (
+                  <form className="grid gap-3 md:grid-cols-2" onSubmit={submitFeedback}>
+                    <FieldLabel label="Subject type">
+                      <select className={FIELD} value={feedbackSubjectType} onChange={(event) => setFeedbackSubjectType(event.target.value as CbbFeedbackSubjectType)}>
+                        {cbbFeedbackSubjectTypes.map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
+                      </select>
+                    </FieldLabel>
+                    <FieldLabel label="Subject UUID">
+                      <input className={FIELD + " font-mono"} value={feedbackSubjectId} onChange={(event) => setFeedbackSubjectId(event.target.value)} maxLength={36} required />
+                    </FieldLabel>
+                    <FieldLabel label="Feedback type">
+                      <input className={FIELD} value={feedbackType} onChange={(event) => setFeedbackType(event.target.value)} maxLength={100} required />
+                    </FieldLabel>
+                    <div className="md:col-span-2">
+                      <FieldLabel label="Structured payload (JSON object, max 16 KiB)">
+                        <JsonObjectInput value={feedbackPayload} onChange={setFeedbackPayload} disabled={Boolean(busy)} />
+                      </FieldLabel>
+                    </div>
+                    <div className="md:col-span-2">
+                      <button type="submit" className={PRIMARY} disabled={Boolean(busy)}>Submit feedback</button>
+                    </div>
+                  </form>
+                ) : (
+                  <p className="text-xs text-slate-500">The current IAM permission snapshot does not grant <code>ai.business.feedback</code>. This is separate from <code>ai.business.review</code>.</p>
+                )}
+              </Panel>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs leading-5 text-slate-600">
+                Feedback is append-only and attributed by the backend to the authenticated user, tenant and factory. This endpoint does not expose a feedback listing or decision workflow; this UI only submits a new feedback record.
+              </div>
+            </div>
+          ) : null}
           ) : null}
         </>
       ) : null}
 
       <footer className="mt-6 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-5 text-slate-600">
-        All reads and writes use the shared authenticated workspace session and active factory. Read operations require <code>ai.business.read</code>; governance mutations require <code>ai.business.review</code>. The backend remains authoritative for tenant/factory scope, target-level ACL, current blueprint version, optimistic version checks, canonical-term eligibility, evidence attachment, immutable audit history and decision conflicts. MARK_STALE creates a governed pending change proposal; it does not directly alter the published blueprint.
+        All reads and writes use the shared authenticated workspace session and active factory. Read operations require <code>ai.business.read</code>; governance mutations and rollback require <code>ai.business.review</code>; feedback submission separately requires <code>ai.business.feedback</code>. The backend remains authoritative for tenant/factory scope, target-level ACL, current blueprint version, optimistic version checks, canonical-term eligibility, evidence attachment, immutable audit history and decision conflicts. MARK_STALE creates a governed pending change proposal; it does not directly alter the published blueprint.
       </footer>
     </main>
   );
