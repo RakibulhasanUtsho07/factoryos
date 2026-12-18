@@ -522,6 +522,9 @@ export default function CbbGovernanceWorkbenchPage() {
           <Link href="/business-model/evidence" className="inline-flex min-h-9 items-center rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50">
             Evidence intake
           </Link>
+          <Link href="/business-model/governance" className="inline-flex min-h-9 items-center rounded-lg border border-slate-300 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+            Governance actions
+          </Link>
           <Button variant="outline" onClick={refresh} disabled={!connected}>
             Refresh
           </Button>
