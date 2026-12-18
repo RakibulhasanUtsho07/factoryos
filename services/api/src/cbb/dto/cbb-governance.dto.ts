@@ -70,3 +70,12 @@ export class RollbackCbbVersionDto {
   @IsString() @MaxLength(2000) reason!: string;
   @IsOptional() @IsUUID() correlation_id?: string;
 }
+
+
+export const CBB_AUDIT_CATEGORIES = ['ALL','CHANGES','EVIDENCE','CONFLICTS','ACCESS','STALENESS','TERMINOLOGY','IMPACT','ROLLBACK','FEEDBACK'] as const;
+export type CbbAuditCategory = (typeof CBB_AUDIT_CATEGORIES)[number];
+export class ListCbbAuditQueryDto {
+  @IsOptional() @IsIn([...CBB_AUDIT_CATEGORIES]) category?: CbbAuditCategory = 'ALL';
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number = 50;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000) offset?: number = 0;
+}

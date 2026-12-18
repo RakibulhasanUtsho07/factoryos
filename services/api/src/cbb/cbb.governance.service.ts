@@ -1155,6 +1155,167 @@ export class CbbGovernanceService {
     return rows.rows;
   }
 
+
+  async listAuditEvents(
+    scope: Scope,
+    options: { category?: string; limit?: number; offset?: number } = {},
+  ) {
+    this.validateScope(scope);
+    const categories: Record<string, string[]> = {
+      ALL: ['BUSINESS_MODEL_CHANGE','BUSINESS_MODEL_FEEDBACK','BUSINESS_MODEL_EVIDENCE','BUSINESS_MODEL_CONFLICT','CBB_ACCESS_CONTROL','CBB_STALENESS','CBB_TERMINOLOGY','CBB_IMPACT_TRACE','BUSINESS_MODEL_ROLLBACK'],
+      CHANGES: ['BUSINESS_MODEL_CHANGE'], EVIDENCE: ['BUSINESS_MODEL_EVIDENCE'],
+      CONFLICTS: ['BUSINESS_MODEL_CONFLICT'], ACCESS: ['CBB_ACCESS_CONTROL'],
+      STALENESS: ['CBB_STALENESS'], TERMINOLOGY: ['CBB_TERMINOLOGY'],
+      IMPACT: ['CBB_IMPACT_TRACE'], ROLLBACK: ['BUSINESS_MODEL_ROLLBACK'],
+      FEEDBACK: ['BUSINESS_MODEL_FEEDBACK'],
+    };
+    const category = String(options.category ?? 'ALL').trim().toUpperCase();
+    if (!categories[category]) throw new BadRequestException('Unsupported CBB audit category');
+    const limit = options.limit ?? 50, offset = options.offset ?? 0;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new BadRequestException('Audit page limit must be between 1 and 100');
+    if (!Number.isInteger(offset) || offset < 0 || offset > 1000) throw new BadRequestException('Audit page offset must be between 0 and 1000');
+    if (!(await this.canReadActiveBlueprint(scope.tenantId, scope.factoryId, scope.userId))) {
+      return { items: [], total: 0, limit, offset, truncated: false };
+    }
+    const result = await this.database.query<DbRow>(
+      `SELECT id::text AS id, actor_user_id::text AS actor_user_id, event_type, action,
+         resource_type, resource_id::text AS resource_id, correlation_id::text AS correlation_id,
+         request_id::text AS request_id, created_at::text AS created_at, payload
+       FROM audit_events
+       WHERE tenant_id=$1
+         AND (factory_id=$2 OR (factory_id IS NULL AND payload->>'factoryId'=$2))
+         AND data_class='INTERNAL'
+         AND event_type=ANY($3::text[])
+       ORDER BY created_at DESC, id DESC
+       LIMIT 1000`,
+      [scope.tenantId, scope.factoryId, categories[category]],
+      { tenantId: scope.tenantId },
+    );
+    const events = result.rows;
+    const parsePayload = (value: unknown): Record<string, unknown> => {
+      if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
+      if (typeof value === 'string') {
+        try { const parsed = JSON.parse(value); return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {}; }
+        catch { return {}; }
+      }
+      return {};
+    };
+    const textValue = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+    const validTypes = ['BLUEPRINT','ENTITY','RELATION','PROCESS','PROCESS_STEP','RULE','TERM','EXCEPTION'];
+    const addReference = (map: Map<string, { refs: DbRow[]; wide: boolean }>, eventId: string, type: unknown, id: unknown) => {
+      const normalized = textValue(type).toUpperCase(), targetId = textValue(id);
+      const value = map.get(eventId) ?? { refs: [], wide: false };
+      if (normalized === 'BLUEPRINT') value.wide = true;
+      else if (validTypes.includes(normalized) && isUUID(targetId)) value.refs.push({ target_type: normalized, target_id: targetId });
+      map.set(eventId, value);
+    };
+    const resourceIds = (resourceType: string, eventType: string) => [...new Set(events
+      .filter((row) => String(row.resource_type) === resourceType && String(row.event_type) === eventType)
+      .map((row) => String(row.resource_id ?? '')).filter(isUUID))];
+    const proposalIds = resourceIds('BUSINESS_CHANGE_PROPOSAL','BUSINESS_MODEL_CHANGE');
+    const conflictIds = resourceIds('BUSINESS_CONFLICT','BUSINESS_MODEL_CONFLICT');
+    const reviewIds = resourceIds('CBB_STALENESS_REVIEW','CBB_STALENESS');
+    const aliasIds = resourceIds('CBB_TERMINOLOGY_ALIAS','CBB_TERMINOLOGY');
+    const evidenceIds = resourceIds('BUSINESS_EVIDENCE','BUSINESS_MODEL_EVIDENCE');
+    const [proposalRows, conflictRows, reviewRows, aliasRows, evidenceLinks] = await Promise.all([
+      proposalIds.length ? this.database.query<DbRow>(
+        'SELECT id::text AS id,target_type,target_id::text AS target_id FROM business_change_proposals WHERE tenant_id=$1 AND factory_id=$2 AND id=ANY($3::uuid[])',
+        [scope.tenantId,scope.factoryId,proposalIds],{tenantId:scope.tenantId}) : Promise.resolve({rows:[] as DbRow[]}),
+      conflictIds.length ? this.database.query<DbRow>(
+        'SELECT id::text AS id,subject_type AS target_type,subject_id::text AS target_id FROM business_conflicts WHERE tenant_id=$1 AND factory_id=$2 AND id=ANY($3::uuid[])',
+        [scope.tenantId,scope.factoryId,conflictIds],{tenantId:scope.tenantId}) : Promise.resolve({rows:[] as DbRow[]}),
+      reviewIds.length ? this.database.query<DbRow>(
+        'SELECT id::text AS id,target_type,target_id::text AS target_id FROM business_cbb_staleness_reviews WHERE tenant_id=$1 AND factory_id=$2 AND id=ANY($3::uuid[])',
+        [scope.tenantId,scope.factoryId,reviewIds],{tenantId:scope.tenantId}) : Promise.resolve({rows:[] as DbRow[]}),
+      aliasIds.length ? this.database.query<DbRow>(
+        'SELECT id::text AS id,canonical_term FROM business_terminology_aliases WHERE tenant_id=$1 AND factory_id=$2 AND id=ANY($3::uuid[])',
+        [scope.tenantId,scope.factoryId,aliasIds],{tenantId:scope.tenantId}) : Promise.resolve({rows:[] as DbRow[]}),
+      evidenceIds.length ? this.database.query<DbRow>(
+        'SELECT evidence_id::text AS evidence_id,target_type,target_id::text AS target_id FROM business_evidence_links WHERE tenant_id=$1 AND factory_id=$2 AND evidence_id=ANY($3::uuid[])',
+        [scope.tenantId,scope.factoryId,evidenceIds],{tenantId:scope.tenantId}) : Promise.resolve({rows:[] as DbRow[]}),
+    ]);
+    const byId = (rows: DbRow[]) => new Map(rows.map((row) => [String(row.id), row]));
+    const proposals = byId(proposalRows.rows), conflicts = byId(conflictRows.rows), reviews = byId(reviewRows.rows);
+    const evidenceById = new Map<string, DbRow[]>();
+    for (const link of evidenceLinks.rows) {
+      const key = String(link.evidence_id);
+      evidenceById.set(key,[...(evidenceById.get(key) ?? []),link]);
+    }
+    const aliasTargets = new Map<string,string[]>();
+    if (aliasRows.rows.length) {
+      const blueprint = await this.database.query<DbRow>(
+        `SELECT current_version_id::text AS version_id FROM business_blueprints WHERE tenant_id=$1 AND factory_id=$2 AND status='ACTIVE' LIMIT 1`,
+        [scope.tenantId,scope.factoryId],{tenantId:scope.tenantId});
+      const versionId = textValue(blueprint.rows[0]?.version_id);
+      const names = [...new Set(aliasRows.rows.map((r) => textValue(r.canonical_term).toLowerCase()).filter(Boolean))];
+      if (versionId && names.length) {
+        const terms = await this.database.query<DbRow>(
+          'SELECT id::text AS id,term,canonical_term FROM business_terms WHERE tenant_id=$1 AND factory_id=$2 AND blueprint_version_id=$3 AND (LOWER(term)=ANY($4::text[]) OR LOWER(canonical_term)=ANY($4::text[]))',
+          [scope.tenantId,scope.factoryId,versionId,names],{tenantId:scope.tenantId});
+        for (const alias of aliasRows.rows) {
+          const name = textValue(alias.canonical_term).toLowerCase();
+          aliasTargets.set(String(alias.id),terms.rows.filter((r) =>
+            textValue(r.term).toLowerCase()===name || textValue(r.canonical_term).toLowerCase()===name).map((r)=>String(r.id)));
+        }
+      }
+    }
+    const refsByEvent = new Map<string,{refs:DbRow[];wide:boolean}>();
+    for (const event of events) {
+      const key=String(event.id), payload=parsePayload(event.payload), type=String(event.event_type), action=String(event.action), resourceId=String(event.resource_id??'');
+      switch(type) {
+        case 'BUSINESS_MODEL_CHANGE': {
+          const proposal=proposals.get(resourceId);
+          addReference(refsByEvent,key,payload.targetType??proposal?.target_type,payload.targetId??proposal?.target_id);
+          break;
+        }
+        case 'BUSINESS_MODEL_FEEDBACK':
+          addReference(refsByEvent,key,payload.subjectType,payload.subjectId); break;
+        case 'BUSINESS_MODEL_EVIDENCE': {
+          if(action==='LINK_SOURCE_EVIDENCE') addReference(refsByEvent,key,payload.targetType,payload.targetId);
+          else {
+            const links=evidenceById.get(resourceId)??[];
+            if(!links.length) addReference(refsByEvent,key,'BLUEPRINT',null);
+            else for(const link of links) addReference(refsByEvent,key,link.target_type,link.target_id);
+          }
+          break;
+        }
+        case 'BUSINESS_MODEL_CONFLICT': {
+          const target=conflicts.get(resourceId); addReference(refsByEvent,key,target?.target_type,target?.target_id); break;
+        }
+        case 'CBB_ACCESS_CONTROL':
+          addReference(refsByEvent,key,payload.targetType,payload.targetId); break;
+        case 'CBB_STALENESS': {
+          if(action==='SCAN_STALE_EVIDENCE') addReference(refsByEvent,key,'BLUEPRINT',null);
+          else { const target=reviews.get(resourceId); addReference(refsByEvent,key,target?.target_type,target?.target_id); }
+          break;
+        }
+        case 'CBB_TERMINOLOGY':
+          for(const id of aliasTargets.get(resourceId)??[]) addReference(refsByEvent,key,'TERM',id);
+          break;
+        case 'CBB_IMPACT_TRACE':
+          addReference(refsByEvent,key,payload.sourceType,payload.sourceId); break;
+        case 'BUSINESS_MODEL_ROLLBACK':
+          addReference(refsByEvent,key,'BLUEPRINT',null); break;
+      }
+    }
+    const allRefs=[...refsByEvent.values()].flatMap((entry)=>entry.refs);
+    const visibleRefs=allRefs.length ? await this.filterTargetRowsByAcl(scope.tenantId,scope.factoryId,scope.userId,allRefs) : [];
+    const visibleKeys=new Set(visibleRefs.map((row)=>String(row.target_type).toUpperCase()+':'+String(row.target_id).toLowerCase()));
+    const stringKeys=['reason','decisionReason','reviewReason','status','proposalStatus','state','proposalType','proposedState','feedbackType','targetType','subjectType','sourceType','linkType','impactType','impactedType','result'];
+    const numberKeys=['thresholdDays','candidateCount','refreshedCount','revisionNo','version','restoredVersionNumber','createdVersionNumber','sourceVersion','promotedVersion'];
+    const visibleEvents=events.flatMap((event)=>{
+      const access=refsByEvent.get(String(event.id));
+      if(!access || (!access.wide && !access.refs.some((ref)=>visibleKeys.has(String(ref.target_type).toUpperCase()+':'+String(ref.target_id).toLowerCase())))) return [];
+      const payload=parsePayload(event.payload), details:Record<string,string|number|boolean>={};
+      for(const key of stringKeys){const v=payload[key];if(typeof v==='string'&&v.trim()&&v.length<=2000)details[key]=v.trim();}
+      for(const key of numberKeys){const v=payload[key],n=typeof v==='number'?v:typeof v==='string'?Number(v):NaN;if(Number.isFinite(n))details[key]=n;}
+      if(typeof payload.idempotent==='boolean')details.idempotent=payload.idempotent;
+      const targets=access.refs.filter((ref)=>visibleKeys.has(String(ref.target_type).toUpperCase()+':'+String(ref.target_id).toLowerCase())).map((ref)=>({type:String(ref.target_type),id:String(ref.target_id)}));
+      return [{id:String(event.id),actorUserId:event.actor_user_id?String(event.actor_user_id):null,eventType:String(event.event_type),action:String(event.action),resourceType:event.resource_type?String(event.resource_type):null,resourceId:event.resource_id?String(event.resource_id):null,correlationId:event.correlation_id?String(event.correlation_id):null,requestId:event.request_id?String(event.request_id):null,createdAt:String(event.created_at),targets,details}];
+    });
+    return {items:visibleEvents.slice(offset,offset+limit),total:visibleEvents.length,limit,offset,truncated:visibleEvents.length===1000};
+  }
+
   async filterEvidenceResult(tenantId: string, factoryId: string, userId: string, result: unknown) {
     if (!(await this.canReadActiveBlueprint(tenantId, factoryId, userId))) {
       if (result && typeof result === 'object') {
