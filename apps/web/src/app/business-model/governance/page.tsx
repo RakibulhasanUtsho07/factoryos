@@ -9,7 +9,6 @@ import {
   cbbImpactRelationTypes,
   cbbImpactSourceTypes,
   cbbImpactTargetTypes,
-  cbbTargetTypes,
   createCbbGovernanceClient,
 } from "@/lib/cbb-governance-workbench.mjs";
 import type {
