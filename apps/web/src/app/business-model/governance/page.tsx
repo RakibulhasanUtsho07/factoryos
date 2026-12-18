@@ -880,7 +880,7 @@ export default function BusinessModelGovernanceActionsPage() {
                     <label className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">
                       <input type="checkbox" className="mt-1" checked={rollbackAcknowledged} onChange={(event) => setRollbackAcknowledged(event.target.checked)} />
                       <span>
-                        **I acknowledge:** rollback will create a new version and make it current. The backend clones graph entities, relations, processes, terms, rules, exceptions, evidence links, impact links, applicable access grants and open conflicts from the selected historical version. The prior current version remains in history.
+                        <strong>I acknowledge:</strong> rollback will create a new version and make it current. The backend clones graph entities, relations, processes, terms, rules, exceptions, evidence links, impact links, applicable access grants and open conflicts from the selected historical version. The prior current version remains in history.
                       </span>
                     </label>
                     {currentVersionId && rollbackCandidates.length === 0 ? (
