@@ -1395,7 +1395,15 @@ export class CbbGovernanceService {
        FROM audit_events
        WHERE tenant_id=$1
          AND (factory_id=$2 OR (factory_id IS NULL AND payload->>'factoryId'=$2))
-         AND data_class='INTERNAL'
+         AND (
+           data_class='INTERNAL'
+           OR (
+             data_class='RESTRICTED'
+             AND event_type='BUSINESS_MODEL_EVIDENCE'
+             AND resource_type='BUSINESS_EVIDENCE'
+             AND action IN ('REVIEW_ACCEPT','REVIEW_REJECT','REVIEW_REQUEST_REVISION')
+           )
+         )
          AND event_type=ANY($3::text[])
        ORDER BY created_at DESC, id DESC
        LIMIT 1000`,

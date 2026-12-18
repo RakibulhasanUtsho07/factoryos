@@ -87,7 +87,9 @@ const promoteApprovedChange =
 
 const listImportableResearchDocuments = jest.fn(async (_scope: unknown, _limit?: number) => ({ items: [], total: 0 }));
 const importResearchDocument = jest.fn(async (_scope: unknown, _body: unknown) => ({ evidence: {}, link: {} }));
-const cbbEvidenceService = { listImportableResearchDocuments, importResearchDocument };
+const reviewEvidence = jest.fn(async (_scope: unknown, _evidenceId: string, _body: unknown) => ({ decision: 'ACCEPT' }));
+const listEvidenceReviewTargets = jest.fn(async (_scope: unknown, _evidenceId: string) => [{ target_type: 'ENTITY', target_id: '9fa03a36-4e3e-45ff-8f48-9ce3e2af0004' }]);
+const cbbEvidenceService = { listImportableResearchDocuments, importResearchDocument, listEvidenceReviewTargets, reviewEvidence };
 
 const cbbPromotionService = {
   promoteApprovedChange,
@@ -490,6 +492,16 @@ describe(
       },
     );
 
+
+    it('reviews CBB evidence using the verified factory identity and expected revision DTO', async () => {
+      const body = { decision: 'ACCEPT', expected_revision_no: 2, reason: 'Reviewed the current provenance and business claim.' };
+      const result = { evidenceId: proposalId, decision: 'ACCEPT', revisionNo: 2, graphStateChanged: false };
+      reviewEvidence.mockResolvedValue(result);
+      await expect(controller.reviewEvidence(request, proposalId, body as never)).resolves.toBe(result);
+      expect(listEvidenceReviewTargets).toHaveBeenCalledWith({ tenantId, factoryId, userId }, proposalId);
+      expect(assertTargetWriteAccess).toHaveBeenCalledWith({ tenantId, factoryId, userId }, 'ENTITY', processId);
+      expect(reviewEvidence).toHaveBeenCalledWith({ tenantId, factoryId, userId }, proposalId, body);
+    });
 
     it('lists eligible Research evidence documents in authenticated factory scope', async () => {
       const result = { items: [{ documentId: '22222222-2222-4222-8222-222222222222' }], total: 1 };

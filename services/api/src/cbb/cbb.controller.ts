@@ -68,6 +68,7 @@ import {
 import {
   CreateCbbEvidenceDto,
   ImportCbbResearchEvidenceDto,
+  ReviewCbbEvidenceDto,
   ListCbbResearchImportDocumentsQueryDto,
   LinkCbbEvidenceDto,
   ListCbbEvidenceQueryDto,
@@ -465,6 +466,23 @@ export class CbbController {
     const context=this.getAuthenticatedFactoryContext(request);
     await this.cbbGovernanceService.assertTargetWriteAccess(context,body.target_type,body.target_id);
     return this.cbbEvidenceService.importResearchDocument(context,body);
+  }
+
+  @Post('evidence/:evidenceId/review')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.review')
+  @RequireFactoryScope()
+  async reviewEvidence(
+    @Req() request: FactoryOsRequest,
+    @Param('evidenceId', new ParseUUIDPipe()) evidenceId: string,
+    @Body() body: ReviewCbbEvidenceDto,
+  ) {
+    const context = this.getAuthenticatedFactoryContext(request);
+    const targets = await this.cbbEvidenceService.listEvidenceReviewTargets(context, evidenceId);
+    for (const target of targets) {
+      await this.cbbGovernanceService.assertTargetWriteAccess(context, target.target_type, target.target_id);
+    }
+    return this.cbbEvidenceService.reviewEvidence(context, evidenceId, body);
   }
 
   @Get('evidence')
