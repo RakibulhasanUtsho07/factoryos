@@ -1422,6 +1422,7 @@ export class CbbPromotionService {
 
     await this.recordAuditSafely({
       tenantId,
+      factoryId: result.factoryId,
       actorUserId,
       eventType:
         'BUSINESS_MODEL_CHANGE',
@@ -6317,6 +6318,8 @@ export class CbbPromotionService {
     input: {
       tenantId: string;
 
+      factoryId: string;
+
       actorUserId:
         | string
         | null;
@@ -6337,6 +6340,9 @@ export class CbbPromotionService {
       await this.auditService.record({
         tenantId:
           input.tenantId,
+
+        factoryId:
+          input.factoryId,
 
         actorUserId:
           input.actorUserId,

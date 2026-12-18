@@ -361,6 +361,7 @@ export class CbbChangeService {
 
     await this.recordAuditSafely({
       tenantId,
+      factoryId: created.factory_id,
       actorUserId,
       eventType:
         'BUSINESS_MODEL_CHANGE',
@@ -774,6 +775,7 @@ export class CbbChangeService {
 
     await this.recordAuditSafely({
       tenantId,
+      factoryId: row.factory_id,
       actorUserId,
       eventType:
         'BUSINESS_MODEL_FEEDBACK',
@@ -1009,6 +1011,7 @@ export class CbbChangeService {
      */
     await this.recordAuditSafely({
       tenantId,
+      factoryId: row.factory_id,
       actorUserId,
       eventType:
         'BUSINESS_MODEL_CHANGE',
@@ -1873,6 +1876,8 @@ export class CbbChangeService {
     input: {
       tenantId: string;
 
+      factoryId: string;
+
       actorUserId:
         | string
         | null;
@@ -1893,6 +1898,9 @@ export class CbbChangeService {
       await this.auditService.record({
         tenantId:
           input.tenantId,
+
+        factoryId:
+          input.factoryId,
 
         actorUserId:
           input.actorUserId,

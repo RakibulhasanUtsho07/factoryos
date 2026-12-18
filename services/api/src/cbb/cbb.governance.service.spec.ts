@@ -528,4 +528,67 @@ describe('CbbGovernanceService', () => {
     expect(query.mock.calls[4]?.[0]).toContain('MAX(context_specificity)');
     expect(query.mock.calls[4]?.[1]).toEqual([tenantId, factoryId, 'PO', versionId, 'ERP', 'en-us']);
   });
+
+  it('returns allow-listed INTERNAL audit events and omits raw evidence hashes and source keys', async () => {
+    query.mockImplementation(async (sql: string, values?: unknown[]) => {
+      if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId }] };
+      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3')) return { rows: [] };
+      if (sql.includes('FROM audit_events')) {
+        expect(values?.[0]).toBe(tenantId);
+        expect(values?.[1]).toBe(factoryId);
+        expect(values?.[2]).toEqual(['BUSINESS_MODEL_ROLLBACK']);
+        expect(sql).toContain("payload->>'factoryId'");
+        expect(sql).toContain("data_class='INTERNAL'");
+        return { rows: [{
+          id: '82000000-0000-4000-8000-000000000001', actor_user_id: userId,
+          event_type: 'BUSINESS_MODEL_ROLLBACK', action: 'ROLLBACK_TO_VERSION',
+          resource_type: 'CBB_BLUEPRINT_VERSION', resource_id: versionId,
+          correlation_id: null, request_id: null, created_at: '2026-12-18T01:00:00.000Z',
+          payload: { factoryId, reason: 'Restore the reviewed baseline.', restoredVersionNumber: 3,
+            graphHash: 'private-graph-hash', contentHash: 'private-content-hash', sourceKey: 'private-source-key' },
+        }] };
+      }
+      throw new Error('Unexpected SQL in audit projection test: ' + sql);
+    });
+    const result = await service.listAuditEvents({ tenantId, factoryId, userId }, { category: 'ROLLBACK', limit: 20 });
+    expect(result.total).toBe(1);
+    expect(result.items[0]).toMatchObject({ eventType: 'BUSINESS_MODEL_ROLLBACK',
+      action: 'ROLLBACK_TO_VERSION', actorUserId: userId,
+      details: { reason: 'Restore the reviewed baseline.', restoredVersionNumber: 3 } });
+    expect(result.items[0]).not.toHaveProperty('payload');
+    expect(JSON.stringify(result)).not.toContain('private-');
+  });
+
+  it('filters target-specific audit events through active user object ACL', async () => {
+    query.mockImplementation(async (sql: string, values?: unknown[]) => {
+      if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId }] };
+      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3')) {
+        return values?.[2] === 'ENTITY' ? { rows: [{
+          role_id: roleId, target_type: 'ENTITY', target_id: entityId, field_name: null, access_level: 'READ',
+        }] } : { rows: [] };
+      }
+      if (sql.includes('FROM audit_events')) return { rows: [{
+        id: '84000000-0000-4000-8000-000000000001', actor_user_id: userId,
+        event_type: 'BUSINESS_MODEL_CHANGE', action: 'APPROVE_PROPOSAL',
+        resource_type: 'BUSINESS_CHANGE_PROPOSAL', resource_id: '83000000-0000-4000-8000-000000000001',
+        correlation_id: null, request_id: null, created_at: '2026-12-18T01:00:00.000Z',
+        payload: { targetType: 'ENTITY', targetId: entityId, reason: 'Hidden action' },
+      }] };
+      if (sql.includes('FROM business_change_proposals')) return { rows: [] };
+      throw new Error('Unexpected SQL in ACL audit test: ' + sql);
+    });
+    const result = await service.listAuditEvents({ tenantId, factoryId, userId }, { category: 'CHANGES' });
+    expect(result.items).toEqual([]);
+    expect(result.total).toBe(0);
+  });
+
+  it('rejects invalid audit filters and pagination bounds without querying', async () => {
+    await expect(service.listAuditEvents({ tenantId, factoryId, userId }, { category: 'SECRET' })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.listAuditEvents({ tenantId, factoryId, userId }, { limit: 101 })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.listAuditEvents({ tenantId, factoryId, userId }, { offset: 1001 })).rejects.toBeInstanceOf(BadRequestException);
+    expect(query).not.toHaveBeenCalled();
+  });
+
 });

@@ -37,6 +37,7 @@ All routes are under `/v1/business-model`. Existing IAM permission checks and au
 | `GET /impact/:targetType/:targetId?depth=3` | `ai.business.read` | Traverses visible downstream graph entities and returns explicit external impact references. Depth is bounded to 1–5. |
 | `POST /versions/rollback` | `ai.business.review` | Restores content from a historical version by creating a new immutable version. Requires both `source_version_id` and `expected_current_version_id`, plus a reason. |
 | `GET /rollback-history` | `ai.business.read` | Lists immutable rollback receipts with actor, from/restored/to version IDs, reason and correlation ID. |
+| `GET /audit` | `ai.business.review` | Returns an allow-listed, category-filtered CBB audit timeline for the authenticated factory; legacy rows match using payload.factoryId and target ACL is checked before return. Raw audit payloads are never exposed. |
 
 ## Access-control semantics
 
@@ -79,3 +80,12 @@ A reason is mandatory. `business_cbb_rollback_events` stores the from-version, r
 Migration `132_cbb_governance.sql` adds staleness review records, terminology aliases and append-only history, explicit impact links, rollback receipts, ACL change history, indexes, triggers and forced tenant RLS. Migration `133_cbb_terminology_context.sql` adds a source/language-aware unique key and context lookup index; API creation and resolution use the same context key and reject ambiguous equally specific mappings. The PostgreSQL contract lives in `services/api/test/cbb-governance.sql` and is run from `.github/workflows/api-postgres-ci.yml`. Focused application tests are in `services/api/src/cbb/cbb.governance.service.spec.ts` and `services/api/src/cbb/cbb.controller.spec.ts`; they cover role-hidden targets and evidence links, field redaction and proposal write checks, source/language-aware terminology lookup, canonical-term write permission on alias review, hidden-edge impact traversal, stale-review proposal creation, conflicting version guards, and audited rollback receipt creation.
 
 Before production rollout, run the full API CI and PostgreSQL integration workflow at the exact branch head and apply migrations in the repository's supported order. No database was changed outside the CI disposable PostgreSQL environment by this documentation.
+
+
+## CBB audit timeline and write-scope integrity
+
+The /business-model/audit workbench is read-only and requires ai.business.review, an authenticated active factory session and visible active blueprint. The API accepts fixed CBB event categories and bounded pagination. It reads only allow-listed CBB event types from audit_events, requires INTERNAL data classification and reapplies target-level CBB ACL for graph-bound events. Blueprint-wide events require active-blueprint visibility.
+
+The response is a safe projection, not the raw audit payload. It excludes source keys, source references, source URIs, content and graph hashes, metadata and arbitrary payload fields. Only selected outcome fields, actor/resource references, timestamps and correlation/request identifiers are returned. Factory scope comes from authenticated request context; legacy records are matched through payload.factoryId because earlier change/feedback/promotion writes stored factory context only inside JSONB.
+
+CBB change-proposal, feedback and promotion writers now persist factory_id in audit_events.factory_id for new records. Existing historical rows are not rewritten. Audit scanning is bounded to the newest 1,000 candidate records per category selection.
