@@ -98,6 +98,15 @@ BEGIN
     RAISE EXCEPTION 'CBB_EVIDENCE_REVIEW_TENANT_POLICY_MISSING';
   END IF;
 
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='factoryos_app') THEN
+    IF NOT has_table_privilege('factoryos_app','public.business_evidence_review_decisions','SELECT')
+       OR NOT has_table_privilege('factoryos_app','public.business_evidence_review_decisions','INSERT')
+       OR has_table_privilege('factoryos_app','public.business_evidence_review_decisions','UPDATE')
+       OR has_table_privilege('factoryos_app','public.business_evidence_review_decisions','DELETE') THEN
+      RAISE EXCEPTION 'CBB_EVIDENCE_REVIEW_RUNTIME_PRIVILEGES_INVALID';
+    END IF;
+  END IF;
+
   IF NOT EXISTS (
     SELECT 1 FROM pg_constraint
     WHERE conrelid='public.business_evidence_review_decisions'::regclass

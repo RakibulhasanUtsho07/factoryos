@@ -285,6 +285,17 @@ ON business_evidence_review_decisions
 USING (tenant_id = factoryos_current_tenant_id())
 WITH CHECK (tenant_id = factoryos_current_tenant_id());
 
+-- The API role may inspect and append decisions, but cannot rewrite or erase
+-- the immutable ledger even if broad default table grants are configured.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='factoryos_app') THEN
+    EXECUTE 'REVOKE ALL PRIVILEGES ON TABLE public.business_evidence_review_decisions FROM factoryos_app';
+    EXECUTE 'GRANT SELECT, INSERT ON TABLE public.business_evidence_review_decisions TO factoryos_app';
+  END IF;
+END;
+$$;
+
 -- Keep immutable review decisions out of generic export/erasure until a
 -- category-specific adapter and retention policy are separately reviewed.
 INSERT INTO factoryos_governance.tenant_relation_inventory (

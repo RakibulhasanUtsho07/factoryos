@@ -100,3 +100,6 @@ API addition: `POST /v1/business-model/evidence/:evidenceId/review` requires `ai
 
 
 Migration 244 registers `business_evidence_review_decisions` in tenant privacy inventory as excluded from generic export and blocked from erasure pending a separately reviewed category-specific policy. The PostgreSQL CBB evidence contract verifies its required columns, forced RLS, tenant policy, unique decision constraint, scoped foreign keys and immutable/insert guards.
+
+
+Runtime database access is restricted to `SELECT` and `INSERT` on the review ledger; migration 244 revokes all direct privileges before granting those two permissions. If infrastructure provisions `factoryos_app` only after migration replay, run `scripts/security/grant-cbb-evidence-review-runtime-access.sql` after role creation. The script fails closed unless migration 244 and the runtime role both exist, then verifies that UPDATE/DELETE are not granted.
