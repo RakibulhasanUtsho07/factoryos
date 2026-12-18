@@ -389,3 +389,222 @@ test("evidence link requires explicit target and relationship types", async () =
   }), /link type is required/i);
   assert.equal(calls.length, 0);
 });
+
+
+test("conflict history reads the exact factory-scoped conflict route", async () => {
+  const { client, calls } = createClient();
+  await client.getConflictHistory({ conflictId: VERSION_ID });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/conflicts/" + VERSION_ID + "/history",
+    options: {},
+  }]);
+  await assert.rejects(client.getConflictHistory({ conflictId: "bad" }), /Conflict ID/i);
+});
+
+test("conflict decisions serialize optimistic version, rationale and attached resolution evidence", async () => {
+  const { client, calls } = createClient();
+  await client.decideConflict({
+    conflictId: VERSION_ID,
+    action: "resolve",
+    expectedVersion: 3,
+    reason: "Signed specification confirms the approved receiving process.",
+    resolutionReference: "QMS deviation record QMS-2026-00124",
+    resolutionEvidenceId: TARGET_ID,
+  });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/conflicts/" + VERSION_ID + "/decision",
+    options: {
+      method: "POST",
+      body: {
+        action: "RESOLVE",
+        expected_version: 3,
+        reason: "Signed specification confirms the approved receiving process.",
+        resolution_reference: "QMS deviation record QMS-2026-00124",
+        resolution_evidence_id: TARGET_ID,
+      },
+    },
+  }]);
+});
+
+test("conflict dismissal permits no resolution evidence but still requires version and reference", async () => {
+  const { client, calls } = createClient();
+  await client.decideConflict({
+    conflictId: VERSION_ID,
+    action: "DISMISS",
+    expectedVersion: 1,
+    reason: "The difference is an obsolete source mapping.",
+    resolutionReference: "Change control CC-00024",
+  });
+  assert.equal(calls[0].options.body.action, "DISMISS");
+  assert.equal("resolution_evidence_id" in calls[0].options.body, false);
+});
+
+test("conflict decisions reject missing evidence for RESOLVE, short reasons and bad versions", async () => {
+  const { client, calls } = createClient();
+  const base = {
+    conflictId: VERSION_ID,
+    action: "RESOLVE",
+    expectedVersion: 1,
+    reason: "A sufficiently long reason.",
+    resolutionReference: "A sufficiently long reference.",
+  };
+  await assert.rejects(client.decideConflict({ ...base, resolutionEvidenceId: undefined }), /resolution evidence ID/i);
+  await assert.rejects(client.decideConflict({ ...base, reason: "short" , resolutionEvidenceId: TARGET_ID}), /10-2000/i);
+  await assert.rejects(client.decideConflict({ ...base, expectedVersion: 0, resolutionEvidenceId: TARGET_ID }), /Expected conflict version/i);
+  await assert.rejects(client.decideConflict({ ...base, action: "IGNORE", resolutionEvidenceId: TARGET_ID }), /Conflict action/i);
+  assert.equal(calls.length, 0);
+});
+
+test("staleness scan and version-fenced review decisions use exact backend DTOs", async () => {
+  const { client, calls } = createClient();
+  await client.scanStaleness({ thresholdDays: 180 });
+  await client.decideStaleness({
+    reviewId: PROCESS_ID,
+    action: "MARK_STALE",
+    expectedVersion: 4,
+    reason: "No supporting source evidence has been refreshed for this review period.",
+  });
+  assert.deepEqual(calls, [
+    {
+      path: "/v1/business-model/staleness/scan",
+      options: { method: "POST", body: { threshold_days: 180 } },
+    },
+    {
+      path: "/v1/business-model/staleness/" + PROCESS_ID + "/decision",
+      options: {
+        method: "POST",
+        body: {
+          action: "MARK_STALE",
+          expected_version: 4,
+          reason: "No supporting source evidence has been refreshed for this review period.",
+        },
+      },
+    },
+  ]);
+});
+
+test("staleness scan and review decisions reject invalid bounds, actions and reasons", async () => {
+  const { client, calls } = createClient();
+  await assert.rejects(client.scanStaleness({ thresholdDays: 0 }), /between 1 and 3650/i);
+  await assert.rejects(client.scanStaleness({ thresholdDays: 3651 }), /between 1 and 3650/i);
+  await assert.rejects(client.decideStaleness({
+    reviewId: PROCESS_ID, action: "APPROVE", expectedVersion: 1, reason: "A sufficiently long reason.",
+  }), /Staleness action/i);
+  await assert.rejects(client.decideStaleness({
+    reviewId: PROCESS_ID, action: "RECONFIRM", expectedVersion: 1, reason: "short",
+  }), /10-2000/i);
+  assert.equal(calls.length, 0);
+});
+
+test("terminology resolution encodes exact phrase and optional language context", async () => {
+  const { client, calls } = createClient();
+  await client.resolveTerminology({ term: "Purchase Order", sourceSystem: "ERP", languageCode: "en" });
+  assert.equal(calls[0].path, "/v1/business-model/terminology/resolve?term=Purchase%20Order&source_system=ERP&language_code=en");
+  await assert.rejects(client.resolveTerminology({ term: "" }), /term is required/i);
+  await assert.rejects(client.resolveTerminology({ term: "x".repeat(301) }), /300 characters/i);
+  assert.equal(calls.length, 1);
+});
+
+test("terminology alias create maps its canonical dictionary context and metadata", async () => {
+  const { client, calls } = createClient();
+  await client.createTerminologyAlias({
+    alias: "PO",
+    canonicalTerm: "Purchase Order",
+    languageCode: "en",
+    sourceSystem: "ERP",
+    metadata: { origin: "legacy" },
+  });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/terminology/aliases",
+    options: {
+      method: "POST",
+      body: {
+        alias: "PO",
+        canonical_term: "Purchase Order",
+        language_code: "en",
+        source_system: "ERP",
+        metadata: { origin: "legacy" },
+      },
+    },
+  }]);
+});
+
+test("terminology alias create rejects equal terms, overlong fields and unsafe metadata shape", async () => {
+  const { client, calls } = createClient();
+  await assert.rejects(client.createTerminologyAlias({ alias: "same", canonicalTerm: "SAME" }), /must differ/i);
+  await assert.rejects(client.createTerminologyAlias({ alias: "x".repeat(301), canonicalTerm: "Term" }), /1-300/i);
+  await assert.rejects(client.createTerminologyAlias({ alias: "PO", canonicalTerm: "Purchase Order", languageCode: "x".repeat(21) }), /20 characters/i);
+  await assert.rejects(client.createTerminologyAlias({ alias: "PO", canonicalTerm: "Purchase Order", metadata: [] }), /JSON object/i);
+  assert.equal(calls.length, 0);
+});
+
+test("terminology alias decisions require optimistic version, governed action and reason", async () => {
+  const { client, calls } = createClient();
+  await client.decideTerminologyAlias({
+    aliasId: VERSION_ID,
+    action: "VERIFY",
+    expectedVersion: 2,
+    reason: "The ERP abbreviation is confirmed by the approved glossary.",
+  });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/terminology/aliases/" + VERSION_ID + "/decision",
+    options: {
+      method: "POST",
+      body: {
+        action: "VERIFY",
+        expected_version: 2,
+        reason: "The ERP abbreviation is confirmed by the approved glossary.",
+      },
+    },
+  }]);
+  await assert.rejects(client.decideTerminologyAlias({
+    aliasId: VERSION_ID, action: "VERIFY", expectedVersion: 2, reason: "short",
+  }), /10-2000/i);
+});
+
+test("impact link creation maps source and external impact DTO", async () => {
+  const { client, calls } = createClient();
+  await client.createImpactLink({
+    sourceType: "ENTITY",
+    sourceId: TARGET_ID,
+    impactedType: "ORDER",
+    impactedRef: "SO-2026-00042",
+    impactType: "BLOCKS",
+    description: "Order is blocked until the governed entity is released.",
+    metadata: { source: "release-control" },
+  });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/impact-links",
+    options: {
+      method: "POST",
+      body: {
+        source_type: "ENTITY",
+        source_id: TARGET_ID,
+        impacted_type: "ORDER",
+        impacted_ref: "SO-2026-00042",
+        impact_type: "BLOCKS",
+        description: "Order is blocked until the governed entity is released.",
+        metadata: { source: "release-control" },
+      },
+    },
+  }]);
+});
+
+test("impact links reject blueprint roots, unsupported categories and excessive metadata", async () => {
+  const { client, calls } = createClient();
+  const base = { sourceId: TARGET_ID, impactedType: "ORDER", impactedRef: "SO-1" };
+  await assert.rejects(client.createImpactLink({ ...base, sourceType: "BLUEPRINT" }), /cannot be BLUEPRINT/i);
+  await assert.rejects(client.createImpactLink({ ...base, sourceType: "ENTITY", impactedType: "CUSTOMER" }), /Impacted type/i);
+  await assert.rejects(client.createImpactLink({ ...base, sourceType: "ENTITY", metadata: [] }), /JSON object/i);
+  assert.equal(calls.length, 0);
+});
+
+test("impact trace validates typed target, UUID and traversal depth", async () => {
+  const { client, calls } = createClient();
+  await client.getImpactTrace({ targetType: "entity", targetId: TARGET_ID, depth: 5 });
+  assert.equal(calls[0].path, "/v1/business-model/impact/ENTITY/" + TARGET_ID + "?depth=5");
+  await assert.rejects(client.getImpactTrace({ targetType: "BLUEPRINT", targetId: TARGET_ID }), /not BLUEPRINT/i);
+  await assert.rejects(client.getImpactTrace({ targetType: "ENTITY", targetId: "bad" }), /Impact trace target ID/i);
+  await assert.rejects(client.getImpactTrace({ targetType: "ENTITY", targetId: TARGET_ID, depth: 6 }), /between 1 and 5/i);
+  assert.equal(calls.length, 1);
+});
