@@ -59,6 +59,9 @@ export interface CbbGovernanceClient {
   createEvidenceLink(input: CbbCreateEvidenceLinkInput): Promise<unknown>;
   listConflicts(query?: CbbConflictQuery): Promise<unknown>;
   listStaleness(): Promise<unknown>;
+  listRollbackHistory(): Promise<unknown>;
+  rollbackToVersion(input: CbbRollbackInput): Promise<unknown>;
+  createBusinessFeedback(input: CbbCreateBusinessFeedbackInput): Promise<unknown>;
   getConflictHistory(input: CbbConflictHistoryQuery): Promise<unknown>;
   decideConflict(input: CbbDecideConflictInput): Promise<unknown>;
   scanStaleness(input: CbbScanStalenessInput): Promise<unknown>;
@@ -221,3 +224,24 @@ export const cbbTerminologyAliasActions: readonly CbbTerminologyAliasAction[];
 export const cbbImpactSourceTypes: readonly CbbImpactSourceType[];
 export const cbbImpactTargetTypes: readonly CbbImpactTargetType[];
 export const cbbImpactRelationTypes: readonly CbbImpactRelationType[];
+
+
+export type CbbFeedbackSubjectType =
+  | "BLUEPRINT" | "ENTITY" | "RELATION" | "PROCESS" | "PROCESS_STEP" | "RULE"
+  | "TERM" | "EXCEPTION" | "CHANGE_PROPOSAL" | "CONFLICT" | "EVIDENCE";
+
+export interface CbbRollbackInput {
+  sourceVersionId: string;
+  expectedCurrentVersionId: string;
+  reason: string;
+  correlationId?: string;
+}
+
+export interface CbbCreateBusinessFeedbackInput {
+  subjectType: CbbFeedbackSubjectType;
+  subjectId: string;
+  feedbackType: string;
+  payload?: Record<string, unknown>;
+}
+
+export const cbbFeedbackSubjectTypes: readonly CbbFeedbackSubjectType[];
