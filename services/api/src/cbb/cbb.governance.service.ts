@@ -1211,7 +1211,7 @@ export class CbbGovernanceService {
     };
     const resourceIds = (resourceType: string, eventType: string) => [...new Set(events
       .filter((row) => String(row.resource_type) === resourceType && String(row.event_type) === eventType)
-      .map((row) => String(row.resource_id ?? '')).filter(isUUID))];
+      .map((row) => String(row.resource_id ?? '')).filter((id) => isUUID(id)))];
     const proposalIds = resourceIds('BUSINESS_CHANGE_PROPOSAL','BUSINESS_MODEL_CHANGE');
     const conflictIds = resourceIds('BUSINESS_CONFLICT','BUSINESS_MODEL_CONFLICT');
     const reviewIds = resourceIds('CBB_STALENESS_REVIEW','CBB_STALENESS');
@@ -1301,7 +1301,7 @@ export class CbbGovernanceService {
     const allRefs=[...refsByEvent.values()].flatMap((entry)=>entry.refs);
     const visibleRefs=allRefs.length ? await this.filterTargetRowsByAcl(scope.tenantId,scope.factoryId,scope.userId,allRefs) : [];
     const visibleKeys=new Set(visibleRefs.map((row)=>String(row.target_type).toUpperCase()+':'+String(row.target_id).toLowerCase()));
-    const stringKeys=['reason','decisionReason','reviewReason','status','proposalStatus','state','proposalType','proposedState','feedbackType','targetType','subjectType','sourceType','linkType','impactType','impactedType','result'];
+    const stringKeys=['reason','decisionReason','reviewReason','status','proposalStatus','state','proposalType','proposedState','feedbackType','targetType','subjectType','sourceType','linkType','impactType','impactedType','accessLevel','fieldName','alias','canonicalTerm','sourceSystem','languageCode','result'];
     const numberKeys=['thresholdDays','candidateCount','refreshedCount','revisionNo','version','restoredVersionNumber','createdVersionNumber','sourceVersion','promotedVersion'];
     const visibleEvents=events.flatMap((event)=>{
       const access=refsByEvent.get(String(event.id));

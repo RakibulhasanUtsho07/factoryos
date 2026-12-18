@@ -584,6 +584,27 @@ describe('CbbGovernanceService', () => {
     expect(result.total).toBe(0);
   });
 
+
+  it('projects useful access and terminology fields without returning the raw ACL payload', async () => {
+    query.mockImplementation(async (sql: string, values?: unknown[]) => {
+      if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId }] };
+      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3')) return { rows: [] };
+      if (sql.includes('FROM audit_events')) return { rows: [{
+        id: '85000000-0000-4000-8000-000000000001', actor_user_id: userId,
+        event_type: 'CBB_ACCESS_CONTROL', action: 'GRANT_ACCESS',
+        resource_type: 'BUSINESS_ACL', resource_id: '86000000-0000-4000-8000-000000000001',
+        correlation_id: null, request_id: null, created_at: '2026-12-18T01:00:00.000Z',
+        payload: { targetType: 'ENTITY', targetId: entityId, accessLevel: 'EDIT', fieldName: 'status', roleId, secret: 'must-not-appear' },
+      }] };
+      throw new Error('Unexpected SQL in access audit projection test: ' + sql);
+    });
+    const result = await service.listAuditEvents({ tenantId, factoryId, userId }, { category: 'ACCESS' });
+    expect(result.items[0]?.details).toMatchObject({ accessLevel: 'EDIT', fieldName: 'status' });
+    expect(JSON.stringify(result)).not.toContain(roleId);
+    expect(JSON.stringify(result)).not.toContain('must-not-appear');
+  });
+
   it('rejects invalid audit filters and pagination bounds without querying', async () => {
     await expect(service.listAuditEvents({ tenantId, factoryId, userId }, { category: 'SECRET' })).rejects.toBeInstanceOf(BadRequestException);
     await expect(service.listAuditEvents({ tenantId, factoryId, userId }, { limit: 101 })).rejects.toBeInstanceOf(BadRequestException);
