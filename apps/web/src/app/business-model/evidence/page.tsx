@@ -90,7 +90,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
   const [supersedesEvidenceId, setSupersedesEvidenceId] = useState("");
   const [revisionMode, setRevisionMode] = useState(false);
   const [researchImportDocuments, setResearchImportDocuments] = useState<Row[]>([]);
-  const [researchImportLoading, setResearchImportLoading] = useState(false);
+  const [researchImportLoading, setResearchImportLoading] = useState(true);
   const [researchImportError, setResearchImportError] = useState("");
   const [researchImportDocumentId, setResearchImportDocumentId] = useState("");
   const [researchImportTargetType, setResearchImportTargetType] = useState<CbbTargetType>("ENTITY");
@@ -138,20 +138,14 @@ export default function BusinessModelEvidenceWorkbenchPage() {
 
 
   useEffect(() => {
-    if (!canReview) {
-      setResearchImportDocuments([]);
-      setResearchImportDocumentId("");
-      setResearchImportError("");
-      return () => undefined;
-    }
+    if (!canReview) return () => undefined;
     let live = true;
-    setResearchImportLoading(true);
-    setResearchImportError("");
     void client.listImportableResearchDocuments({ limit: 100 }).then((payload) => {
       if (!live) return;
       const data = object(payload);
       const next = records(data.items);
       setResearchImportDocuments(next);
+      setResearchImportError("");
       setResearchImportDocumentId((current) =>
         current && next.some((item) => display(item.documentId, "") === current)
           ? current
@@ -475,7 +469,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
                   <button type="submit" className={PRIMARY} disabled={busy || researchImportLoading || !researchImportDocumentId || !researchImportTargetId.trim()}>
                     {busy ? "Importing…" : "Import and link Research evidence"}
                   </button>
-                  <button type="button" className={SECONDARY} onClick={() => setRefreshVersion((value) => value + 1)} disabled={busy || researchImportLoading}>
+                  <button type="button" className={SECONDARY} onClick={() => { setResearchImportLoading(true); setRefreshVersion((value) => value + 1); }} disabled={busy || researchImportLoading}>
                     Refresh eligible documents
                   </button>
                 </div>

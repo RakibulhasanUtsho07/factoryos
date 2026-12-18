@@ -211,7 +211,7 @@ export class CbbEvidenceService {
         });
       }
       const link=await this.createEvidenceLinkInTransaction(client,scope,String(evidenceRow.id),
-        {target_type:targetType,target_id:dto.target_id,link_type:linkType,reason},
+        {target_type:targetType,target_id:dto.target_id,link_type:linkType,reason: reason ?? undefined},
         {id:String(blueprint.id),current_version_id:String(blueprint.current_version_id)});
       await this.auditService.recordWithClient(client,{
         tenantId:scope.tenantId,factoryId:scope.factoryId,actorUserId:scope.userId,
