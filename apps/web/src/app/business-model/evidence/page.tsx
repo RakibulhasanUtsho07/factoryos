@@ -580,6 +580,9 @@ export default function BusinessModelEvidenceWorkbenchPage() {
                 const id = display(evidence.id, "");
                 const links = records(evidence.links);
                 const priorReview = display(evidence.reviewDecision, "");
+                const provenance = object(evidence.metadata);
+                const documentProvenance = object(provenance.document);
+                const authenticityProvenance = object(provenance.authenticity);
                 return (
                   <article key={id || String(index)} className="rounded-xl border border-slate-200 p-4">
                     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -601,6 +604,34 @@ export default function BusinessModelEvidenceWorkbenchPage() {
                       {links.map((link, linkIndex) => <span key={display(link.id, String(linkIndex))} className="rounded-full border border-blue-200 bg-blue-50 px-2.5 py-1 text-[10px] font-semibold text-blue-800">{display(link.link_type, display(link.linkType)).replaceAll("_", " ")} · {display(link.target_type, display(link.targetType)).replaceAll("_", " ")}</span>)}
                       {links.length === 0 ? <span className="text-xs text-slate-500">No visible target links</span> : null}
                     </div>
+                    {canReview ? (
+                      <details className="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                        <summary className="cursor-pointer text-xs font-semibold text-slate-800">Inspect provenance & verification snapshot</summary>
+                        <dl className="mt-3 grid gap-x-5 gap-y-3 sm:grid-cols-2">
+                          {[
+                            ["Source reference", evidence.sourceRef],
+                            ["Source key", evidence.sourceKey],
+                            ["Source record", evidence.sourceRecordId],
+                            ["Source URI", evidence.sourceUri],
+                            ["Content SHA-256", evidence.contentHash],
+                            ["Provenance origin", provenance.origin],
+                            ["Research source ID", provenance.researchSourceId],
+                            ["Research document ID", provenance.researchDocumentId],
+                            ["Source revision", provenance.researchSourceRevision],
+                            ["Rights version", provenance.researchRightsVersion],
+                            ["Extracted-text SHA-256", documentProvenance.extractedTextSha256],
+                            ["Provider authenticity check", authenticityProvenance.checkId],
+                            ["Provider authenticity review", authenticityProvenance.reviewId],
+                          ].map(([label, value]) => (
+                            <div key={label} className="min-w-0">
+                              <dt className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{label}</dt>
+                              <dd className="mt-1 break-all font-mono text-[11px] leading-5 text-slate-800">{display(value)}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                        <p className="mt-3 text-[10px] leading-4 text-slate-500">Reviewer-only provenance metadata. No source bytes or extracted text are loaded or displayed here.</p>
+                      </details>
+                    ) : null}
                     <div className="mt-4 flex flex-wrap gap-2 border-t border-slate-100 pt-3">
                       <button type="button" className={SECONDARY} onClick={() => { setSelectedEvidenceId(id); setNotice({tone:"success",message:"Evidence selected for target linkage. Enter a target UUID and relationship type below."}); }} disabled={!canReview || busy}>Link to target</button>
                       <button type="button" className={SECONDARY} onClick={() => void loadHistory(id)} disabled={busy}>Revision history</button>
@@ -709,7 +740,10 @@ export default function BusinessModelEvidenceWorkbenchPage() {
                       {history.reviewDecisions.map((decision, index) => (
                         <div key={display(decision.evidenceId, String(index)) + ":" + String(index)} className="rounded-lg border border-slate-200 p-3">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <p className="text-xs font-semibold text-slate-800">{display(decision.decision)} · revision {display(decision.revisionNo)}</p>
+                            <div>
+                              <p className="text-xs font-semibold text-slate-800">{display(decision.decision)} · revision {display(decision.revisionNo)}</p>
+                              <p className="mt-1 text-[10px] text-slate-500">Reviewer: {display(decision.reviewedBy)}</p>
+                            </div>
                             <p className="text-xs text-slate-500">{dateTime(decision.reviewedAt)}</p>
                           </div>
                           <p className="mt-1 text-xs leading-5 text-slate-600">{display(decision.reason, "No reason recorded")}</p>
@@ -725,7 +759,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
       ) : null}
 
       <footer className="mt-6 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-5 text-slate-600">
-        Source records are revisioned by a stable source key and SHA-256 digest. A changed source revision must identify the prior evidence record; identical content may be replayed idempotently. Restricted evidence and all write operations remain behind the backend&apos;s review permission and target-level ACL checks. Raw hashes and source references are not displayed in the evidence register or history.
+        Source records are revisioned by a stable source key and SHA-256 digest. A changed source revision must identify the prior evidence record; identical content may be replayed idempotently. Restricted evidence and provenance inspection remain behind the backend&apos;s review permission and target-level ACL checks. Raw source bytes and extracted text are never loaded into this workbench.
       </footer>
     </main>
   );
