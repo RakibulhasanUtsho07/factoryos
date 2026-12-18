@@ -85,6 +85,10 @@ const promoteApprovedChange =
     ) => Promise<unknown>
   >();
 
+const listImportableResearchDocuments = jest.fn(async (_scope: unknown, _limit?: number) => ({ items: [], total: 0 }));
+const importResearchDocument = jest.fn(async (_scope: unknown, _body: unknown) => ({ evidence: {}, link: {} }));
+const cbbEvidenceService = { listImportableResearchDocuments, importResearchDocument };
+
 const cbbPromotionService = {
   promoteApprovedChange,
 };
@@ -180,7 +184,7 @@ describe(
           new CbbController(
             cbbService as never,
             cbbChangeService as never,
-            {} as never,
+            cbbEvidenceService as never,
             cbbGovernanceService as never,
             cbbPromotionService as never,
           );
@@ -485,6 +489,27 @@ describe(
         );
       },
     );
+
+
+    it('lists eligible Research evidence documents in authenticated factory scope', async () => {
+      const result = { items: [{ documentId: '22222222-2222-4222-8222-222222222222' }], total: 1 };
+      listImportableResearchDocuments.mockResolvedValue(result);
+      await expect(controller.listImportableResearchDocuments(request, { limit: 25 })).resolves.toBe(result);
+      expect(listImportableResearchDocuments).toHaveBeenCalledWith({ tenantId, factoryId, userId }, 25);
+    });
+
+    it('checks target write ACL before importing a Research document in authenticated scope', async () => {
+      const body = {
+        source_id: '11111111-1111-4111-8111-111111111111',
+        document_id: '22222222-2222-4222-8222-222222222222',
+        target_type: 'ENTITY', target_id: processId, link_type: 'SUPPORTS',
+      };
+      const result = { evidence: { state: 'PROPOSED', visibility: 'RESTRICTED' }, link: {} };
+      importResearchDocument.mockResolvedValue(result);
+      await expect(controller.importResearchDocument(request, body as never)).resolves.toBe(result);
+      expect(assertTargetWriteAccess).toHaveBeenCalledWith({ tenantId, factoryId, userId }, 'ENTITY', processId);
+      expect(importResearchDocument).toHaveBeenCalledWith({ tenantId, factoryId, userId }, body);
+    });
 
     it('lists CBB access targets in authenticated tenant/factory scope', async () => {
       const result = { items: [{ id: 'e0000000-0000-4000-8000-000000000001', targetType: 'TERM', label: 'Purchase Order' }], total: 1, truncated: false };
