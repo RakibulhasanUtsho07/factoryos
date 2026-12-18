@@ -504,6 +504,24 @@ describe('CbbEvidenceService', () => {
     expect(auditRecordWithClient).not.toHaveBeenCalled();
   });
 
+  it('returns only valid tenant/factory-scoped CBB review targets', async () => {
+    query.mockResolvedValueOnce({ rows: [
+      { target_type: 'ENTITY', target_id: entityId },
+      { target_type: 'PROCESS', target_id: otherEvidenceId },
+    ] } as never);
+    await expect(service.listEvidenceReviewTargets({ tenantId, factoryId, userId }, evidenceId)).resolves.toEqual([
+      { target_type: 'ENTITY', target_id: entityId },
+      { target_type: 'PROCESS', target_id: otherEvidenceId },
+    ]);
+    expect(query.mock.calls[0]?.[0]).toContain('tenant_id=$1 AND factory_id=$2 AND evidence_id=$3');
+  });
+
+  it('fails closed when evidence links contain an unsupported CBB target type', async () => {
+    query.mockResolvedValueOnce({ rows: [{ target_type: 'UNKNOWN', target_id: entityId }] } as never);
+    await expect(service.listEvidenceReviewTargets({ tenantId, factoryId, userId }, evidenceId))
+      .rejects.toBeInstanceOf(ConflictException);
+  });
+
   it('records one immutable CBB evidence review decision in the transaction audit ledger', async () => {
     queue(
       { rows: [{ source_key: 'erp:po-100' }] },

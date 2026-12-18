@@ -336,7 +336,13 @@ export class CbbEvidenceService {
       [scope.tenantId, scope.factoryId, evidenceId],
       { tenantId: scope.tenantId },
     );
-    return result.rows.map((row) => ({ target_type: String(row.target_type), target_id: String(row.target_id) }));
+    return result.rows.map((row) => {
+      const targetType = String(row.target_type);
+      if (!CBB_EVIDENCE_TARGET_TYPES.includes(targetType as CbbEvidenceTargetType)) {
+        throw new ConflictException('Evidence link contains an unsupported CBB target type');
+      }
+      return { target_type: targetType as CbbEvidenceTargetType, target_id: String(row.target_id) };
+    });
   }
 
   async reviewEvidence(scope: Scope, evidenceId: string, dto: ReviewCbbEvidenceDto) {
