@@ -63,6 +63,7 @@ import {
   ResolveCbbTerminologyQueryDto,
   RollbackCbbVersionDto,
   ScanCbbStalenessDto,
+  ListCbbAuditQueryDto,
 } from './dto/cbb-governance.dto';
 import {
   CreateCbbEvidenceDto,
@@ -705,6 +706,16 @@ export class CbbController {
   @RequireFactoryScope()
   async rollbackCbbVersion(@Req() request: FactoryOsRequest, @Body() body: RollbackCbbVersionDto) {
     return this.cbbGovernanceService.rollbackToVersion(this.getAuthenticatedFactoryContext(request), body);
+  }
+
+  @Get('audit')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.review')
+  @RequireFactoryScope()
+  async listCbbAuditEvents(@Req() request: FactoryOsRequest, @Query() query: ListCbbAuditQueryDto) {
+    return this.cbbGovernanceService.listAuditEvents(this.getAuthenticatedFactoryContext(request), {
+      category: query.category, limit: query.limit, offset: query.offset,
+    });
   }
 
   @Get('rollback-history')

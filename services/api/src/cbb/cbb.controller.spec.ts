@@ -117,11 +117,12 @@ const filterConflictResult = jest.fn(async (_tenantId: string, _factoryId: strin
 const filterEvidenceResult = jest.fn(async (_tenantId: string, _factoryId: string, _userId: string, result: unknown) => result);
 const listStaleness = jest.fn(async () => []);
 const listRollbackEvents = jest.fn(async () => []);
+const listAuditEvents = jest.fn(async (_scope: unknown, _options: unknown) => ({ items: [], total: 0 }));
 const cbbGovernanceService = {
   filterBusinessMap, filterProcessResult,
   assertTargetWriteAccess, assertTargetReadAccess, assertProposalWriteAccess, assertConflictWriteAccess,
   assertConflictReadAccess, canReadActiveBlueprint, filterChangeProposalResult, filterConflictResult,
-  filterEvidenceResult, listStaleness, listRollbackEvents,
+  filterEvidenceResult, listStaleness, listRollbackEvents, listAuditEvents,
 };
 
 describe(
@@ -483,6 +484,13 @@ describe(
         );
       },
     );
+
+    it('lists audit events using authenticated tenant/factory context', async () => {
+      const result = { items: [], total: 0 };
+      listAuditEvents.mockResolvedValue(result);
+      await expect(controller.listCbbAuditEvents(request, { category: 'CHANGES', limit: 25, offset: 50 })).resolves.toBe(result);
+      expect(listAuditEvents).toHaveBeenCalledWith({ tenantId, factoryId, userId }, { category: 'CHANGES', limit: 25, offset: 50 });
+    });
 
     // ==========================================================
     // FEEDBACK

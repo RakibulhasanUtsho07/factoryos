@@ -328,6 +328,7 @@ describe(
         ).toEqual(
           expect.objectContaining({
             tenantId,
+            factoryId,
             actorUserId:
               userId,
             eventType:

@@ -837,6 +837,20 @@ test("impact trace validates root, UUID and maximum traversal depth", async () =
 });
 
 
+test("CBB audit history submits category and bounded pagination", async () => {
+  const { client, calls } = createClient();
+  await client.listAuditEvents({ category: "changes", limit: 25, offset: 50 });
+  assert.deepEqual(calls, [{ path: "/v1/business-model/audit?category=CHANGES&limit=25&offset=50", options: {} }]);
+});
+
+test("CBB audit history rejects invalid categories and pagination bounds", async () => {
+  const { client, calls } = createClient();
+  await assert.rejects(client.listAuditEvents({ category: "SECRET" }), /CBB audit category/i);
+  await assert.rejects(client.listAuditEvents({ limit: 101 }), /between 1 and 100/i);
+  await assert.rejects(client.listAuditEvents({ offset: 1001 }), /between 0 and 1000/i);
+  assert.equal(calls.length, 0);
+});
+
 test("rollback history reads the factory-scoped rollback register", async () => {
   const { client, calls } = createClient();
   await client.listRollbackHistory();
