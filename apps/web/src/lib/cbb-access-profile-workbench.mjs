@@ -63,6 +63,19 @@ export function normalizeCbbRoleRows(value) {
   return normalizedList(value, ["items", "roles", "rows"]);
 }
 
+export function normalizeCbbAccessTargetRows(value) {
+  return normalizedList(value, ["items", "targets", "rows"]).flatMap((row) => {
+    const targetType = String(row.targetType ?? row.target_type ?? "").trim().toUpperCase();
+    const id = typeof row.id === "string" ? row.id.trim().toLowerCase() : "";
+    if (!TARGET_TYPES.includes(targetType) || !UUID_PATTERN.test(id)) return [];
+    const text = (candidate) => typeof candidate === "string" && candidate.trim() ? candidate.trim() : "";
+    const label = text(row.label) || targetType.replaceAll("_", " ") + " target " + id.slice(0, 8).toUpperCase();
+    const detail = text(row.detail);
+    const state = text(row.state);
+    return [{ id, targetType, label, ...(detail ? { detail } : {}), ...(state ? { state } : {}) }];
+  });
+}
+
 export function buildCbbAccessGrantPayload(input = {}) {
   const targetType = enumValue(input.target_type, TARGET_TYPES, "Target type");
   const accessLevel = enumValue(input.access_level, ACCESS_LEVELS, "Access level");
@@ -99,6 +112,7 @@ export function buildCbbAccessTargetOptions({ targetType, model, businessMap, pr
     .filter((row) => typeof row.id === "string" && UUID_PATTERN.test(row.id))
     .map((row) => ({
       id: row.id.toLowerCase(),
+      targetType: type,
       label: labelOf(row, type + " " + row.id.slice(0, 8)),
       detail: type === "ENTITY"
         ? String(row.type ?? row.entity_type ?? "")

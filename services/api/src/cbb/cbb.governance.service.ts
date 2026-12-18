@@ -31,6 +31,217 @@ export class CbbGovernanceService {
     private readonly auditService: AuditService,
   ) {}
 
+
+  async listAccessTargets(scope: Scope) {
+    this.validateScope(scope);
+    const blueprintResult = await this.database.query<DbRow>(
+      `SELECT id::text AS id,current_version_id::text AS version_id
+       FROM business_blueprints
+       WHERE tenant_id=$1 AND factory_id=$2 AND status='ACTIVE'
+       LIMIT 1`,
+      [scope.tenantId, scope.factoryId],
+      { tenantId: scope.tenantId },
+    );
+    const blueprint = blueprintResult.rows[0];
+    if (!blueprint?.id || !blueprint?.version_id) {
+      return { items: [], total: 0, truncated: false };
+    }
+    const blueprintId = String(blueprint.id);
+    const versionId = String(blueprint.version_id);
+    const visibleBlueprints = await this.filterItemsByAcl(
+      scope.tenantId, scope.factoryId, scope.userId, 'BLUEPRINT', [{ id: blueprintId }],
+    );
+    if (!visibleBlueprints.length) {
+      return { items: [], total: 0, truncated: false };
+    }
+
+    const values = [scope.tenantId, scope.factoryId, versionId, blueprintId];
+    const [entities, relations, processes, rules, terms, exceptions] = await Promise.all([
+      this.database.query<DbRow>(
+        `SELECT e.id::text AS id,'ENTITY'::text AS target_type,e.name,e.entity_type,e.state
+         FROM business_entities e
+         WHERE e.tenant_id=$1 AND e.factory_id=$2 AND e.blueprint_version_id=$3
+           AND e.state IN ('VERIFIED','INFERRED')
+           AND NOT EXISTS (
+             SELECT 1 FROM business_conflicts c
+             WHERE c.tenant_id=e.tenant_id AND c.factory_id=e.factory_id
+               AND c.blueprint_id=$4 AND c.subject_type='ENTITY'
+               AND c.subject_id=e.id AND c.status='OPEN'
+           )
+         ORDER BY e.name,e.id LIMIT 1001`,
+        values, { tenantId: scope.tenantId },
+      ),
+      this.database.query<DbRow>(
+        `SELECT r.id::text AS id,'RELATION'::text AS target_type,r.from_entity_id::text AS from_entity_id,r.to_entity_id::text AS to_entity_id,r.relation_type,r.state
+         FROM business_relations r
+         WHERE r.tenant_id=$1 AND r.factory_id=$2 AND r.blueprint_version_id=$3
+           AND r.state IN ('VERIFIED','INFERRED')
+           AND NOT EXISTS (
+             SELECT 1 FROM business_conflicts c
+             WHERE c.tenant_id=r.tenant_id AND c.factory_id=r.factory_id
+               AND c.blueprint_id=$4 AND c.subject_type='RELATION'
+               AND c.subject_id=r.id AND c.status='OPEN'
+           )
+         ORDER BY r.relation_type,r.id LIMIT 1001`,
+        values, { tenantId: scope.tenantId },
+      ),
+      this.database.query<DbRow>(
+        `SELECT p.id::text AS id,'PROCESS'::text AS target_type,p.name,p.state
+         FROM business_processes p
+         WHERE p.tenant_id=$1 AND p.factory_id=$2 AND p.blueprint_version_id=$3
+           AND p.state IN ('VERIFIED','INFERRED')
+           AND NOT EXISTS (
+             SELECT 1 FROM business_conflicts c
+             WHERE c.tenant_id=p.tenant_id AND c.factory_id=p.factory_id
+               AND c.blueprint_id=$4 AND c.subject_type='PROCESS'
+               AND c.subject_id=p.id AND c.status='OPEN'
+           )
+         ORDER BY p.name,p.id LIMIT 1001`,
+        values, { tenantId: scope.tenantId },
+      ),
+      this.database.query<DbRow>(
+        `SELECT r.id::text AS id,'RULE'::text AS target_type,r.name,r.rule_type,r.state
+         FROM business_rules r
+         WHERE r.tenant_id=$1 AND r.factory_id=$2 AND r.blueprint_version_id=$3
+           AND r.state IN ('VERIFIED','INFERRED')
+           AND NOT EXISTS (
+             SELECT 1 FROM business_conflicts c
+             WHERE c.tenant_id=r.tenant_id AND c.factory_id=r.factory_id
+               AND c.blueprint_id=$4 AND c.subject_type='RULE'
+               AND c.subject_id=r.id AND c.status='OPEN'
+           )
+         ORDER BY r.name,r.id LIMIT 1001`,
+        values, { tenantId: scope.tenantId },
+      ),
+      this.database.query<DbRow>(
+        `SELECT t.id::text AS id,'TERM'::text AS target_type,t.term,t.canonical_term,t.state
+         FROM business_terms t
+         WHERE t.tenant_id=$1 AND t.factory_id=$2 AND t.blueprint_version_id=$3
+           AND t.state IN ('VERIFIED','INFERRED')
+           AND NOT EXISTS (
+             SELECT 1 FROM business_conflicts c
+             WHERE c.tenant_id=t.tenant_id AND c.factory_id=t.factory_id
+               AND c.blueprint_id=$4 AND c.subject_type='TERM'
+               AND c.subject_id=t.id AND c.status='OPEN'
+           )
+         ORDER BY t.canonical_term,t.term,t.id LIMIT 1001`,
+        values, { tenantId: scope.tenantId },
+      ),
+      this.database.query<DbRow>(
+        `SELECT e.id::text AS id,'EXCEPTION'::text AS target_type,e.name,e.state
+         FROM business_exceptions e
+         WHERE e.tenant_id=$1 AND e.factory_id=$2 AND e.blueprint_version_id=$3
+           AND e.state IN ('VERIFIED','INFERRED')
+           AND NOT EXISTS (
+             SELECT 1 FROM business_conflicts c
+             WHERE c.tenant_id=e.tenant_id AND c.factory_id=e.factory_id
+               AND c.blueprint_id=$4 AND c.subject_type='EXCEPTION'
+               AND c.subject_id=e.id AND c.status='OPEN'
+           )
+         ORDER BY e.name,e.id LIMIT 1001`,
+        values, { tenantId: scope.tenantId },
+      ),
+    ]);
+
+    const [visibleEntities, visibleRelations, visibleProcesses, visibleRules, visibleTerms, visibleExceptions] =
+      await Promise.all([
+        this.filterItemsByAcl(scope.tenantId, scope.factoryId, scope.userId, 'ENTITY', entities.rows),
+        this.filterItemsByAcl(scope.tenantId, scope.factoryId, scope.userId, 'RELATION', relations.rows),
+        this.filterItemsByAcl(scope.tenantId, scope.factoryId, scope.userId, 'PROCESS', processes.rows),
+        this.filterItemsByAcl(scope.tenantId, scope.factoryId, scope.userId, 'RULE', rules.rows),
+        this.filterItemsByAcl(scope.tenantId, scope.factoryId, scope.userId, 'TERM', terms.rows),
+        this.filterItemsByAcl(scope.tenantId, scope.factoryId, scope.userId, 'EXCEPTION', exceptions.rows),
+      ]);
+
+    const visibleEntityIds = new Set(visibleEntities.map((row) => String(row.id)));
+    const visibleRelationsWithVisibleEndpoints = visibleRelations.filter((row) =>
+      visibleEntityIds.has(String(row.from_entity_id)) && visibleEntityIds.has(String(row.to_entity_id)),
+    );
+    const visibleProcessIds = visibleProcesses.map((row) => String(row.id)).filter((id) => isUUID(id));
+    const steps = visibleProcessIds.length
+      ? await this.database.query<DbRow>(
+          `SELECT ps.id::text AS id,'PROCESS_STEP'::text AS target_type,
+             ps.name,ps.sequence_no,ps.state
+           FROM business_process_steps ps
+           INNER JOIN business_processes p
+             ON p.id=ps.process_id AND p.tenant_id=ps.tenant_id
+            AND p.factory_id=ps.factory_id AND p.blueprint_version_id=ps.blueprint_version_id
+           WHERE ps.tenant_id=$1 AND ps.factory_id=$2 AND ps.blueprint_version_id=$3
+             AND ps.process_id=ANY($5::uuid[])
+             AND ps.state IN ('VERIFIED','INFERRED')
+             AND p.state IN ('VERIFIED','INFERRED')
+             AND NOT EXISTS (
+               SELECT 1 FROM business_conflicts c
+               WHERE c.tenant_id=ps.tenant_id AND c.factory_id=ps.factory_id
+                 AND c.blueprint_id=$4 AND c.subject_type='PROCESS_STEP'
+                 AND c.subject_id=ps.id AND c.status='OPEN'
+             )
+           ORDER BY ps.process_id,ps.sequence_no,ps.id LIMIT 1001`,
+          [...values, visibleProcessIds],
+          { tenantId: scope.tenantId },
+        )
+      : { rows: [] as DbRow[] };
+    const visibleSteps = await this.filterItemsByAcl(
+      scope.tenantId, scope.factoryId, scope.userId, 'PROCESS_STEP', steps.rows,
+    );
+
+    const toOption = (type: Exclude<TargetType, 'BLUEPRINT'>, row: DbRow) => {
+      const id = String(row.id);
+      const safeText = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : '';
+      const name = safeText(row.name);
+      const sequence = Number(row.sequence_no);
+      let label = '';
+      let detail = '';
+      switch (type) {
+        case 'ENTITY':
+          label = name;
+          detail = safeText(row.entity_type);
+          break;
+        case 'RELATION':
+          label = safeText(row.relation_type);
+          break;
+        case 'PROCESS':
+        case 'EXCEPTION':
+          label = name;
+          break;
+        case 'PROCESS_STEP':
+          label = name ? 'Step ' + (Number.isFinite(sequence) && sequence > 0 ? sequence + ' · ' : '') + name : '';
+          detail = Number.isFinite(sequence) && sequence > 0 ? 'Sequence ' + sequence : '';
+          break;
+        case 'RULE':
+          label = name;
+          detail = safeText(row.rule_type);
+          break;
+        case 'TERM':
+          label = safeText(row.term);
+          detail = safeText(row.canonical_term);
+          break;
+      }
+      const state = safeText(row.state);
+      return {
+        id,
+        targetType: type,
+        label: label || type.replaceAll('_', ' ') + ' target ' + id.slice(0, 8).toUpperCase(),
+        ...(detail ? { detail } : {}),
+        ...(state ? { state } : {}),
+      };
+    };
+
+    const items = [
+      { id: blueprintId, targetType: 'BLUEPRINT', label: 'Active factory blueprint', detail: 'Current active blueprint', state: 'ACTIVE' },
+      ...visibleEntities.slice(0, 1000).map((row) => toOption('ENTITY', row as DbRow)),
+      ...visibleRelationsWithVisibleEndpoints.slice(0, 1000).map((row) => toOption('RELATION', row as DbRow)),
+      ...visibleProcesses.slice(0, 1000).map((row) => toOption('PROCESS', row as DbRow)),
+      ...visibleSteps.slice(0, 1000).map((row) => toOption('PROCESS_STEP', row as DbRow)),
+      ...visibleRules.slice(0, 1000).map((row) => toOption('RULE', row as DbRow)),
+      ...visibleTerms.slice(0, 1000).map((row) => toOption('TERM', row as DbRow)),
+      ...visibleExceptions.slice(0, 1000).map((row) => toOption('EXCEPTION', row as DbRow)),
+    ].sort((a, b) => a.targetType.localeCompare(b.targetType) || a.label.localeCompare(b.label));
+    const truncated = [entities, relations, processes, rules, terms, exceptions, steps]
+      .some((result) => result.rows.length > 1000);
+    return { items, total: items.length, truncated };
+  }
+
   async listAccess(tenantId: string, factoryId: string) {
     this.validateReadScope(tenantId, factoryId);
     const result = await this.database.query<DbRow>(
