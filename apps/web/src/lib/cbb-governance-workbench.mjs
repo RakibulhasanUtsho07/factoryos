@@ -107,6 +107,10 @@ export function createCbbGovernanceClient({ request }) {
       return sessionRequest(root + "/versions");
     },
 
+    async listAccessTargets() {
+      return sessionRequest(root + "/access/targets");
+    },
+
     async listImportableResearchDocuments({ limit: limitInput = 50 } = {}) {
       const limit = boundedInteger(limitInput, "Research import page limit", 1, 100);
       return sessionRequest(root + "/evidence/research-sources" + queryString([["limit", limit]]));

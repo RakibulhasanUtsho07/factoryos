@@ -95,6 +95,8 @@ export default function BusinessModelEvidenceWorkbenchPage() {
   const [researchImportDocumentId, setResearchImportDocumentId] = useState("");
   const [researchImportTargetType, setResearchImportTargetType] = useState<CbbTargetType>("ENTITY");
   const [researchImportTargetId, setResearchImportTargetId] = useState("");
+  const [researchImportTargets, setResearchImportTargets] = useState<Row[]>([]);
+  const [researchImportTargetError, setResearchImportTargetError] = useState("");
   const [researchImportLinkType, setResearchImportLinkType] = useState<CbbEvidenceLinkType>("SUPPORTS");
   const [researchImportReason, setResearchImportReason] = useState("");
 
@@ -108,60 +110,54 @@ export default function BusinessModelEvidenceWorkbenchPage() {
   const client = useMemo(() => createCbbGovernanceClient({ request }), [request]);
   const queryKey = [activeFactoryId, permissionKey, visibility, stateFilter, sourceTypeFilter, page, refreshVersion].join("|");
   const visibleResult = evidenceResult?.key === queryKey ? evidenceResult : null;
-
-  useEffect(() => {
-    if (!canRead || (visibility === "RESTRICTED" && !canReview)) return () => undefined;
-    let live = true;
-    const query = {
-      limit: PAGE_SIZE,
-      offset: page * PAGE_SIZE,
-      ...(stateFilter ? { state: stateFilter } : {}),
-      ...(sourceTypeFilter.trim() ? { sourceType: sourceTypeFilter.trim() } : {}),
-    };
-    const load = visibility === "RESTRICTED"
-      ? client.listRestrictedEvidence(query)
-      : client.listEvidence(query);
-    void load.then((payload) => {
-      if (!live) return;
-      const data = object(payload);
-      setEvidenceResult({
-        key: queryKey,
-        items: records(data.items),
-        total: typeof data.total === "number" && Number.isFinite(data.total) ? data.total : 0,
-        error: "",
-      });
-    }).catch((error: unknown) => {
-      if (live) setEvidenceResult({ key: queryKey, items: [], total: 0, error: errorText(error) });
-    });
-    return () => { live = false; };
-  }, [canRead, canReview, client, page, queryKey, sourceTypeFilter, stateFilter, visibility]);
-
+  const researchImportTargetOptions = researchImportTargets.filter((item) =>
+    display(item.targetType, "").toUpperCase() === researchImportTargetType,
+  );
+  const selectedResearchImportTargetId = researchImportTargetId
+    || display(researchImportTargetOptions[0]?.id, "");
 
   useEffect(() => {
     if (!canReview) return () => undefined;
     let live = true;
-    void client.listImportableResearchDocuments({ limit: 100 }).then((payload) => {
+    void Promise.allSettled([
+      client.listImportableResearchDocuments({ limit: 100 }),
+      client.listAccessTargets(),
+    ]).then(([documentResult, targetResult]) => {
       if (!live) return;
-      const data = object(payload);
-      const next = records(data.items);
-      setResearchImportDocuments(next);
-      setResearchImportError("");
-      setResearchImportDocumentId((current) =>
-        current && next.some((item) => display(item.documentId, "") === current)
-          ? current
-          : display(next[0]?.documentId, ""),
-      );
-    }).catch((error: unknown) => {
-      if (live) {
+      if (documentResult.status === "fulfilled") {
+        const data = object(documentResult.value);
+        const next = records(data.items);
+        setResearchImportDocuments(next);
+        setResearchImportError("");
+        setResearchImportDocumentId((current) =>
+          current && next.some((item) => display(item.documentId, "") === current)
+            ? current
+            : display(next[0]?.documentId, ""),
+        );
+      } else {
         setResearchImportDocuments([]);
         setResearchImportDocumentId("");
-        setResearchImportError(errorText(error));
+        setResearchImportError(errorText(documentResult.reason));
+      }
+      if (targetResult.status === "fulfilled") {
+        const nextTargets = records(object(targetResult.value).items);
+        setResearchImportTargets(nextTargets);
+        setResearchImportTargetError("");
+        setResearchImportTargetId((current) =>
+          current && nextTargets.some((item) => display(item.id, "") === current)
+            ? current
+            : "",
+        );
+      } else {
+        setResearchImportTargets([]);
+        setResearchImportTargetError(errorText(targetResult.reason));
       }
     }).finally(() => {
       if (live) setResearchImportLoading(false);
     });
     return () => { live = false; };
   }, [canReview, client, refreshVersion]);
+
 
   async function submitEvidence(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -231,7 +227,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
         sourceId: display(selected.sourceId, ""),
         documentId: display(selected.documentId, ""),
         targetType: researchImportTargetType,
-        targetId: researchImportTargetId,
+        targetId: selectedResearchImportTargetId,
         linkType: researchImportLinkType,
         ...(researchImportReason.trim() ? { reason: researchImportReason.trim() } : {}),
       }));
@@ -447,13 +443,29 @@ export default function BusinessModelEvidenceWorkbenchPage() {
                   {researchImportError ? <span role="alert" className="mt-1 block font-normal text-rose-700">{researchImportError}</span> : null}
                 </label>
                 <label className="block text-xs font-semibold text-slate-700">CBB target type
-                  <select className={FIELD + " mt-1.5"} value={researchImportTargetType} onChange={(e) => setResearchImportTargetType(e.target.value as CbbTargetType)} disabled={busy}>
+                  <select className={FIELD + " mt-1.5"} value={researchImportTargetType} onChange={(e) => { setResearchImportTargetType(e.target.value as CbbTargetType); setResearchImportTargetId(""); }} disabled={busy}>
                     {cbbTargetTypes.map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
                   </select>
                 </label>
-                <label className="block text-xs font-semibold text-slate-700">CBB target UUID
-                  <input className={FIELD + " mt-1.5 font-mono"} value={researchImportTargetId} onChange={(e) => setResearchImportTargetId(e.target.value)} required maxLength={36} disabled={busy} placeholder="Target ID from the active blueprint" />
-                </label>
+                <div className="block text-xs font-semibold text-slate-700">
+                  <label htmlFor="research-import-target-picker">Visible CBB target</label>
+                  {researchImportTargetOptions.length ? (
+                    <select id="research-import-target-picker" className={FIELD + " mt-1.5"} value={selectedResearchImportTargetId} onChange={(e) => setResearchImportTargetId(e.target.value)} disabled={busy}>
+                      {researchImportTargetOptions.map((item) => (
+                        <option key={display(item.id)} value={display(item.id)}>
+                          {display(item.label)}{item.detail ? " · " + display(item.detail) : ""}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <p className="mt-1.5 rounded-lg border border-amber-200 bg-amber-50 p-3 font-normal text-amber-900">
+                      No ACL-visible target options are available for this type. Enter a UUID from the owning workbench; the API will revalidate it.
+                    </p>
+                  )}
+                  {researchImportTargetError ? <p role="alert" className="mt-1 font-normal text-rose-700">Target directory unavailable: {researchImportTargetError}</p> : null}
+                  <input aria-label="CBB target UUID" className={FIELD + " mt-1.5 font-mono"} value={selectedResearchImportTargetId} onChange={(e) => setResearchImportTargetId(e.target.value)} required maxLength={36} disabled={busy} placeholder="Select above or paste a UUID" />
+                  <span className="mt-1 block font-normal text-slate-500">Visible options are filtered by the active factory's target ACL. The API still checks the target again at import.</span>
+                </div>
                 <label className="block text-xs font-semibold text-slate-700">Relationship
                   <select className={FIELD + " mt-1.5"} value={researchImportLinkType} onChange={(e) => setResearchImportLinkType(e.target.value as CbbEvidenceLinkType)} disabled={busy}>
                     {cbbEvidenceLinkTypes.map((value) => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}
@@ -466,7 +478,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
                   Import creates PROPOSED / RESTRICTED CBB evidence. Research provider identity acceptance is not approval of a CBB claim. No raw document bytes or extracted text are copied; the import records provenance and digest metadata only.
                 </div>
                 <div className="flex flex-wrap items-center gap-2 md:col-span-2">
-                  <button type="submit" className={PRIMARY} disabled={busy || researchImportLoading || !researchImportDocumentId || !researchImportTargetId.trim()}>
+                  <button type="submit" className={PRIMARY} disabled={busy || researchImportLoading || !researchImportDocumentId || !selectedResearchImportTargetId.trim()}>
                     {busy ? "Importing…" : "Import and link Research evidence"}
                   </button>
                   <button type="button" className={SECONDARY} onClick={() => { setResearchImportLoading(true); setRefreshVersion((value) => value + 1); }} disabled={busy || researchImportLoading}>

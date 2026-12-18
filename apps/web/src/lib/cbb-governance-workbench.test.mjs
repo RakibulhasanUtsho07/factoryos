@@ -955,6 +955,12 @@ test("change promotion validates the proposal identifier before requesting", asy
   assert.equal(calls.length, 0);
 });
 
+test("CBB access target directory is loaded through the authenticated client", async () => {
+  const { client, calls } = createClient();
+  await client.listAccessTargets();
+  assert.deepEqual(calls, [{ path: "/v1/business-model/access/targets", options: {} }]);
+});
+
 test("Research document evidence import uses a bounded reviewer route and exact DTO", async () => {
   const { client, calls } = createClient();
   await client.listImportableResearchDocuments({ limit: 100 });

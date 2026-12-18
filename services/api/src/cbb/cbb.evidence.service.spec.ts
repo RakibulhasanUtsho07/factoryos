@@ -390,6 +390,7 @@ describe('CbbEvidenceService', () => {
     expect(sql).toContain("d.storage_status='STORED'");
     expect(sql).toContain("auth.decision='ACCEPT'");
     expect(sql).toContain("ORDER BY c.checked_at DESC,c.id DESC LIMIT 1");
+    expect(sql).toContain("COUNT(*) OVER()::int AS total_count");
     expect(sql).toContain('research_source_document_content');
     expect(sql).not.toContain('raw_content');
     expect(sql).not.toContain('SELECT d.extracted_text');

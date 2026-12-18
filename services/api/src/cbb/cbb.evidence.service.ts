@@ -28,7 +28,7 @@ export class CbbEvidenceService {
     const limit = Number(limitInput);
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new BadRequestException('Research import page limit must be between 1 and 100');
     const result = await this.database.query<Row>(
-      `SELECT s.id::text AS source_id,s.title,s.source_type,s.doi,s.source_url,
+      `SELECT COUNT(*) OVER()::int AS total_count,s.id::text AS source_id,s.title,s.source_type,s.doi,s.source_url,
           s.publication_date::text AS publication_date,s.license_status,s.source_revision,s.rights_version,
           d.id::text AS document_id,d.original_filename,d.media_type,d.byte_size,d.content_sha256,
           d.extracted_text_sha256,d.parser_version,d.created_at::text AS document_created_at,
@@ -71,7 +71,7 @@ export class CbbEvidenceService {
         provider:String(row.provider),verificationStatus:String(row.verification_status),
         checkedAt:row.authenticity_checked_at,reviewedAt:row.authenticity_reviewed_at},
     }));
-    return {items,total:items.length,truncated,limit};
+    return {items,total:Number(result.rows[0]?.total_count ?? 0),truncated,limit};
   }
 
   async importResearchDocument(scope: Scope, dto: ImportCbbResearchEvidenceDto) {
