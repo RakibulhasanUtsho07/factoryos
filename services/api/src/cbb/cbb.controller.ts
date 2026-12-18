@@ -450,7 +450,7 @@ export class CbbController {
 
   @Get('evidence/research-sources')
   @UseGuards(PermissionGuard)
-  @RequirePermission('ai.business.review')
+  @RequirePermission('ai.business.review', 'research.review')
   @RequireFactoryScope()
   async listImportableResearchDocuments(@Req() request: FactoryOsRequest,@Query() query: ListCbbResearchImportDocumentsQueryDto) {
     const context=this.getAuthenticatedFactoryContext(request);
@@ -459,7 +459,7 @@ export class CbbController {
 
   @Post('evidence/research-import')
   @UseGuards(PermissionGuard)
-  @RequirePermission('ai.business.review')
+  @RequirePermission('ai.business.review', 'research.review')
   @RequireFactoryScope()
   async importResearchDocument(@Req() request: FactoryOsRequest,@Body() body: ImportCbbResearchEvidenceDto) {
     const context=this.getAuthenticatedFactoryContext(request);
