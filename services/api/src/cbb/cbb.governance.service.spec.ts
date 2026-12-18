@@ -529,6 +529,84 @@ describe('CbbGovernanceService', () => {
     expect(query.mock.calls[4]?.[1]).toEqual([tenantId, factoryId, 'PO', versionId, 'ERP', 'en-us']);
   });
 
+
+  it('lists all active CBB access target types after active-blueprint and object ACL filtering', async () => {
+    const relationId = 'e1000000-0000-4000-8000-000000000001';
+    const processId = 'e2000000-0000-4000-8000-000000000001';
+    const stepId = 'e3000000-0000-4000-8000-000000000001';
+    const ruleId = 'e4000000-0000-4000-8000-000000000001';
+    const termId = 'e5000000-0000-4000-8000-000000000001';
+    const exceptionId = 'e6000000-0000-4000-8000-000000000001';
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId, version_id: versionId }] };
+      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3 AND target_id=ANY($4::uuid[])')) return { rows: [] };
+      if (sql.includes('FROM business_entities e')) return { rows: [{ id: entityId, name: 'Supplier', entity_type: 'VENDOR', state: 'VERIFIED', target_type: 'ENTITY' }] };
+      if (sql.includes('FROM business_relations r')) return { rows: [{ id: relationId, relation_type: 'SUPPLIES', state: 'VERIFIED', target_type: 'RELATION' }] };
+      if (sql.includes('FROM business_processes p')) return { rows: [{ id: processId, name: 'Purchase approval', state: 'VERIFIED', target_type: 'PROCESS' }] };
+      if (sql.includes('FROM business_process_steps ps')) return { rows: [{ id: stepId, name: 'Review supplier', sequence_no: 2, state: 'INFERRED', target_type: 'PROCESS_STEP' }] };
+      if (sql.includes('FROM business_rules r')) return { rows: [{ id: ruleId, name: 'PO limit', rule_type: 'THRESHOLD', state: 'VERIFIED', target_type: 'RULE' }] };
+      if (sql.includes('FROM business_terms t')) return { rows: [{ id: termId, term: 'PO', canonical_term: 'Purchase Order', state: 'VERIFIED', target_type: 'TERM' }] };
+      if (sql.includes('FROM business_exceptions e')) return { rows: [{ id: exceptionId, name: 'Urgent purchase', state: 'INFERRED', target_type: 'EXCEPTION' }] };
+      throw new Error('Unexpected SQL in access target directory: ' + sql);
+    });
+
+    const result = await service.listAccessTargets({ tenantId, factoryId, userId });
+    expect(result.items.map((item) => item.targetType)).toEqual([
+      'BLUEPRINT', 'ENTITY', 'EXCEPTION', 'PROCESS', 'PROCESS_STEP', 'RELATION', 'RULE', 'TERM',
+    ]);
+    expect(result.items.find((item) => item.targetType === 'PROCESS_STEP')).toMatchObject({
+      id: stepId, label: 'Step 2 · Review supplier', detail: 'Sequence 2',
+    });
+    expect(result.items.find((item) => item.targetType === 'TERM')).toMatchObject({
+      id: termId, label: 'PO', detail: 'Purchase Order',
+    });
+    expect(result.truncated).toBe(false);
+    expect(query.mock.calls.some(([sql]) => String(sql).includes("c.status='OPEN'"))).toBe(true);
+  });
+
+  it('does not enumerate child targets when the active blueprint is hidden by blueprint ACL', async () => {
+    query.mockImplementation(async (sql: string, values?: unknown[]) => {
+      if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId, version_id: versionId }] };
+      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3 AND target_id=ANY($4::uuid[])')) {
+        return values?.[2] === 'BLUEPRINT' ? { rows: [{
+          role_id: roleId, target_type: 'BLUEPRINT', target_id: blueprintId, field_name: null, access_level: 'READ',
+        }] } : { rows: [] };
+      }
+      throw new Error('Child targets must not be queried when the blueprint is hidden');
+    });
+    const result = await service.listAccessTargets({ tenantId, factoryId, userId });
+    expect(result).toEqual({ items: [], total: 0, truncated: false });
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('FROM business_entities e'))).toBe(false);
+  });
+
+  it('redacts field-scoped target labels and hides objects with unmatched explicit ACL grants', async () => {
+    const termId = 'e5000000-0000-4000-8000-000000000001';
+    query.mockImplementation(async (sql: string, values?: unknown[]) => {
+      if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId, version_id: versionId }] };
+      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3 AND target_id=ANY($4::uuid[])')) {
+        if (values?.[2] === 'ENTITY') return { rows: [{
+          role_id: roleId, target_type: 'ENTITY', target_id: entityId, field_name: null, access_level: 'READ',
+        }] };
+        if (values?.[2] === 'TERM') return { rows: [{
+          role_id: roleId, target_type: 'TERM', target_id: termId, field_name: 'canonical_term', access_level: 'READ',
+        }] };
+        return { rows: [] };
+      }
+      if (sql.includes('FROM business_entities e')) return { rows: [{ id: entityId, name: 'Hidden supplier', entity_type: 'VENDOR', state: 'VERIFIED' }] };
+      if (sql.includes('FROM business_terms t')) return { rows: [{ id: termId, term: 'PO', canonical_term: 'Purchase Order', state: 'VERIFIED' }] };
+      if (sql.includes('FROM business_relations r') || sql.includes('FROM business_processes p')
+        || sql.includes('FROM business_rules r') || sql.includes('FROM business_exceptions e')) return { rows: [] };
+      throw new Error('Unexpected SQL in access target ACL projection test: ' + sql);
+    });
+    const result = await service.listAccessTargets({ tenantId, factoryId, userId });
+    expect(result.items.some((item) => item.id === entityId)).toBe(false);
+    expect(result.items.find((item) => item.id === termId)).toMatchObject({ label: 'PO' });
+    expect(result.items.find((item) => item.id === termId)).not.toHaveProperty('detail');
+  });
+
   it('returns allow-listed INTERNAL audit events and omits raw evidence hashes and source keys', async () => {
     query.mockImplementation(async (sql: string, values?: unknown[]) => {
       if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId }] };

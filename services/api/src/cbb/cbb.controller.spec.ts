@@ -118,11 +118,12 @@ const filterEvidenceResult = jest.fn(async (_tenantId: string, _factoryId: strin
 const listStaleness = jest.fn(async () => []);
 const listRollbackEvents = jest.fn(async () => []);
 const listAuditEvents = jest.fn(async (_scope: unknown, _options: unknown) => ({ items: [], total: 0 }));
+const listAccessTargets = jest.fn(async (_scope: unknown) => ({ items: [], total: 0, truncated: false }));
 const cbbGovernanceService = {
   filterBusinessMap, filterProcessResult,
   assertTargetWriteAccess, assertTargetReadAccess, assertProposalWriteAccess, assertConflictWriteAccess,
   assertConflictReadAccess, canReadActiveBlueprint, filterChangeProposalResult, filterConflictResult,
-  filterEvidenceResult, listStaleness, listRollbackEvents, listAuditEvents,
+  filterEvidenceResult, listStaleness, listRollbackEvents, listAuditEvents, listAccessTargets,
 };
 
 describe(
@@ -484,6 +485,13 @@ describe(
         );
       },
     );
+
+    it('lists CBB access targets in authenticated tenant/factory scope', async () => {
+      const result = { items: [{ id: 'e0000000-0000-4000-8000-000000000001', targetType: 'TERM', label: 'Purchase Order' }], total: 1, truncated: false };
+      listAccessTargets.mockResolvedValue(result);
+      await expect(controller.listCbbAccessTargets(request)).resolves.toBe(result);
+      expect(listAccessTargets).toHaveBeenCalledWith({ tenantId, factoryId, userId });
+    });
 
     it('lists audit events using authenticated tenant/factory context', async () => {
       const result = { items: [], total: 0 };

@@ -578,6 +578,14 @@ export class CbbController {
   // CBB ACCESS, STALENESS, TERMINOLOGY, IMPACT AND ROLLBACK
   // ============================================================
 
+  @Get('access/targets')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.read')
+  @RequireFactoryScope()
+  async listCbbAccessTargets(@Req() request: FactoryOsRequest) {
+    return this.cbbGovernanceService.listAccessTargets(this.getAuthenticatedFactoryContext(request));
+  }
+
   @Get('access')
   @UseGuards(PermissionGuard)
   @RequirePermission('ai.business.read')
