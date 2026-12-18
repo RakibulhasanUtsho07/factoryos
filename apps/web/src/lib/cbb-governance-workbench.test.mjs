@@ -835,3 +835,92 @@ test("impact trace validates root, UUID and maximum traversal depth", async () =
   await assert.rejects(client.getImpactTrace({ targetType: "ENTITY", targetId: TARGET_ID, depth: 6 }), /between 1 and 5/i);
   assert.equal(calls.length, 1);
 });
+
+
+test("rollback history reads the factory-scoped rollback register", async () => {
+  const { client, calls } = createClient();
+  await client.listRollbackHistory();
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/rollback-history",
+    options: {},
+  }]);
+});
+
+test("CBB rollback maps a new immutable version request and optional correlation ID", async () => {
+  const { client, calls } = createClient();
+  await client.rollbackToVersion({
+    sourceVersionId: VERSION_ID,
+    expectedCurrentVersionId: PROCESS_ID,
+    reason: "Restore the last accepted blueprint after the approved change was found unsafe.",
+    correlationId: TARGET_ID,
+  });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/versions/rollback",
+    options: {
+      method: "POST",
+      body: {
+        source_version_id: VERSION_ID,
+        expected_current_version_id: PROCESS_ID,
+        reason: "Restore the last accepted blueprint after the approved change was found unsafe.",
+        correlation_id: TARGET_ID,
+      },
+    },
+  }]);
+});
+
+test("CBB rollback rejects current-version target, missing rationale and invalid version IDs", async () => {
+  const { client, calls } = createClient();
+  const reason = "This rollback is required by the approved production incident review.";
+  await assert.rejects(client.rollbackToVersion({
+    sourceVersionId: VERSION_ID, expectedCurrentVersionId: VERSION_ID, reason,
+  }), /already the current version/i);
+  await assert.rejects(client.rollbackToVersion({
+    sourceVersionId: VERSION_ID, expectedCurrentVersionId: PROCESS_ID, reason: "short",
+  }), /10-2000/i);
+  await assert.rejects(client.rollbackToVersion({
+    sourceVersionId: "bad", expectedCurrentVersionId: PROCESS_ID, reason,
+  }), /Rollback source version ID/i);
+  await assert.rejects(client.rollbackToVersion({
+    sourceVersionId: VERSION_ID, expectedCurrentVersionId: PROCESS_ID, reason, correlationId: "bad",
+  }), /Rollback correlation ID/i);
+  assert.equal(calls.length, 0);
+});
+
+test("business feedback maps exact subject and structured payload", async () => {
+  const { client, calls } = createClient();
+  await client.createBusinessFeedback({
+    subjectType: "conflict",
+    subjectId: VERSION_ID,
+    feedbackType: "REVIEW_QUALITY",
+    payload: { quality: "insufficient evidence", recommendation: "attach signed SOP" },
+  });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/feedback",
+    options: {
+      method: "POST",
+      body: {
+        subject_type: "CONFLICT",
+        subject_id: VERSION_ID,
+        feedback_type: "REVIEW_QUALITY",
+        payload_json: { quality: "insufficient evidence", recommendation: "attach signed SOP" },
+      },
+    },
+  }]);
+});
+
+test("business feedback rejects unsupported subjects, missing UUID, feedback type and array payload", async () => {
+  const { client, calls } = createClient();
+  await assert.rejects(client.createBusinessFeedback({
+    subjectType: "CUSTOMER", subjectId: VERSION_ID, feedbackType: "NOTE",
+  }), /subject type/i);
+  await assert.rejects(client.createBusinessFeedback({
+    subjectType: "ENTITY", subjectId: "bad", feedbackType: "NOTE",
+  }), /subject ID/i);
+  await assert.rejects(client.createBusinessFeedback({
+    subjectType: "ENTITY", subjectId: VERSION_ID, feedbackType: " ",
+  }), /1-100 characters/i);
+  await assert.rejects(client.createBusinessFeedback({
+    subjectType: "ENTITY", subjectId: VERSION_ID, feedbackType: "NOTE", payload: [],
+  }), /JSON object/i);
+  assert.equal(calls.length, 0);
+});
