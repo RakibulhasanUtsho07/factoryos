@@ -191,6 +191,19 @@ export class CbbEvidenceAdmissibilityService {
 
   async assertNoOpenConflict(client: PoolClient, scope: CbbEvidenceAdmissibilityScope): Promise<void> {
     if (scope.targetType.toUpperCase() === 'BLUEPRINT' || !scope.targetId) return;
+    // Share the exact graph-subject advisory lock used by evidence-link creation.
+    // Otherwise a contradiction could be inserted after this check but before promotion.
+    const subjectKey = [
+      scope.tenantId,
+      scope.factoryId,
+      scope.blueprintId,
+      scope.targetType.toUpperCase(),
+      scope.targetId,
+    ].join(':');
+    await client.query(
+      'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+      [subjectKey],
+    );
     const result = await client.query<Row>(
       `SELECT id FROM business_conflicts
        WHERE tenant_id=$1 AND factory_id=$2 AND blueprint_id=$3

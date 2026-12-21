@@ -105,9 +105,12 @@ describe('CbbEvidenceAdmissibilityService', () => {
     await expect(service.assertCurrentAcceptedSupportingEvidence(client,{...scope,targetId:null})).rejects.toBeInstanceOf(ConflictException);
     expect(query).not.toHaveBeenCalled();
   });
-  it('blocks VERIFIED promotion while an OPEN conflict exists for the target', async () => {
-    query.mockResolvedValueOnce({rows:[{id:'conflict-id'}]});
+  it('serializes contradiction insertion and blocks VERIFIED promotion while an OPEN conflict exists', async () => {
+    query.mockResolvedValueOnce({rows:[]}).mockResolvedValueOnce({rows:[{id:'conflict-id'}]});
     await expect(service.assertNoOpenConflict(client,scope)).rejects.toBeInstanceOf(ConflictException);
-    expect(query.mock.calls[0]?.[1]).toEqual([tenantId,factoryId,blueprintId,'ENTITY',targetId]);
+    expect(query.mock.calls[0]?.[0]).toContain('pg_advisory_xact_lock');
+    expect(query.mock.calls[0]?.[1]).toEqual([tenantId+':'+factoryId+':'+blueprintId+':ENTITY:'+targetId]);
+    expect(query.mock.calls[1]?.[0]).toContain("status='OPEN'");
+    expect(query.mock.calls[1]?.[0]).toContain('FOR SHARE');
   });
 });
