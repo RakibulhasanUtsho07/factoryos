@@ -4,6 +4,7 @@ import { isUUID } from 'class-validator';
 import type { PoolClient, QueryResultRow } from 'pg';
 import { AuditService } from '../audit/audit.service';
 import { DatabaseService } from '../database/database.service';
+import { CbbGovernanceService } from './cbb.governance.service';
 import {
   CBB_EVIDENCE_LINK_TYPES, CBB_EVIDENCE_STATES, CBB_EVIDENCE_TARGET_TYPES, CBB_EVIDENCE_REVIEW_DECISIONS,
   type CbbEvidenceLinkType, type CbbEvidenceTargetType, type CbbEvidenceState,
@@ -20,7 +21,11 @@ const TARGET_TABLES: Record<Exclude<CbbEvidenceTargetType, 'BLUEPRINT'>, string>
 
 @Injectable()
 export class CbbEvidenceService {
-  constructor(private readonly database: DatabaseService, private readonly auditService: AuditService) {}
+  constructor(
+    private readonly database: DatabaseService,
+    private readonly auditService: AuditService,
+    private readonly cbbGovernanceService: CbbGovernanceService,
+  ) {}
 
 
   async listImportableResearchDocuments(scope: Scope, limitInput = 50, offsetInput = 0) {
@@ -30,37 +35,55 @@ export class CbbEvidenceService {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new BadRequestException('Research import page limit must be between 1 and 100');
     if (!Number.isInteger(offset) || offset < 0 || offset > 100000) throw new BadRequestException('Research import offset must be between 0 and 100000');
     const result = await this.database.query<Row>(
-      `SELECT COUNT(*) OVER()::int AS total_count,s.id::text AS source_id,s.title,s.source_type,s.doi,s.source_url,
-          s.publication_date::text AS publication_date,s.license_status,s.source_revision,s.rights_version,
-          d.id::text AS document_id,d.original_filename,d.media_type,d.byte_size,d.content_sha256,
-          d.extracted_text_sha256,d.parser_version,d.created_at::text AS document_created_at,
-          auth.id::text AS authenticity_check_id,auth.provider,auth.verification_status,
-          auth.review_id::text AS authenticity_review_id,auth.checked_at::text AS authenticity_checked_at,
-          auth.reviewed_at::text AS authenticity_reviewed_at
-       FROM research_sources s
-       INNER JOIN research_source_documents d
-         ON d.tenant_id=s.tenant_id AND d.source_id=s.id AND d.storage_status='STORED'
-        AND d.source_revision=s.source_revision AND d.rights_version=s.rights_version
-       INNER JOIN research_source_document_content dc
-         ON dc.tenant_id=d.tenant_id AND dc.document_id=d.id
-       JOIN LATERAL (
-         SELECT c.id,c.provider,c.verification_status,c.checked_at,
-             r.id AS review_id,r.decision,r.reviewed_by,r.reviewed_at
-         FROM research_source_authenticity_checks c
-         LEFT JOIN research_source_authenticity_reviews r
-           ON r.tenant_id=c.tenant_id AND r.source_id=c.source_id AND r.authenticity_check_id=c.id
-         WHERE c.tenant_id=s.tenant_id AND c.source_id=s.id
-           AND c.source_revision=s.source_revision AND c.rights_version=s.rights_version
-         ORDER BY c.checked_at DESC,c.id DESC LIMIT 1
-       ) auth ON auth.verification_status='VERIFIED' AND auth.decision='ACCEPT' AND auth.reviewed_by IS DISTINCT FROM auth.checked_by
-       WHERE s.tenant_id=$1 AND s.namespace='TENANT' AND s.access_status='APPROVED'
-         AND s.license_status IN ('OPEN_ACCESS','LICENSED','USER_PROVIDED_AUTHORIZED')
-         AND NULLIF(btrim(s.rights_basis),'') IS NOT NULL AND s.full_text_storage_allowed IS TRUE
-       ORDER BY d.created_at DESC,s.title,s.id,d.id LIMIT $2 OFFSET $3`,
+      `WITH eligible AS (
+         SELECT s.id::text AS source_id,s.title,s.source_type,s.doi,s.source_url,
+           s.publication_date::text AS publication_date,s.license_status,s.source_revision,s.rights_version,
+           d.id::text AS document_id,d.original_filename,d.media_type,d.byte_size,d.content_sha256,
+           d.extracted_text_sha256,d.parser_version,d.created_at::text AS document_created_at,
+           d.created_at AS document_created_at_sort,
+           auth.id::text AS authenticity_check_id,auth.provider,auth.verification_status,
+           auth.review_id::text AS authenticity_review_id,auth.checked_at::text AS authenticity_checked_at,
+           auth.reviewed_at::text AS authenticity_reviewed_at
+         FROM research_sources s
+         INNER JOIN research_source_documents d
+           ON d.tenant_id=s.tenant_id AND d.source_id=s.id AND d.storage_status='STORED'
+          AND d.source_revision=s.source_revision AND d.rights_version=s.rights_version
+         INNER JOIN research_source_document_content dc
+           ON dc.tenant_id=d.tenant_id AND dc.document_id=d.id
+         JOIN LATERAL (
+           SELECT c.id,c.provider,c.verification_status,c.checked_by,c.checked_at,
+               r.id AS review_id,r.decision,r.reviewed_by,r.reviewed_at
+           FROM research_source_authenticity_checks c
+           LEFT JOIN research_source_authenticity_reviews r
+             ON r.tenant_id=c.tenant_id AND r.source_id=c.source_id AND r.authenticity_check_id=c.id
+           WHERE c.tenant_id=s.tenant_id AND c.source_id=s.id
+             AND c.source_revision=s.source_revision AND c.rights_version=s.rights_version
+           ORDER BY c.checked_at DESC,c.id DESC LIMIT 1
+         ) auth ON auth.verification_status='VERIFIED' AND auth.decision='ACCEPT' AND auth.reviewed_by IS DISTINCT FROM auth.checked_by
+         WHERE s.tenant_id=$1 AND s.namespace='TENANT' AND s.access_status='APPROVED'
+           AND s.license_status IN ('OPEN_ACCESS','LICENSED','USER_PROVIDED_AUTHORIZED')
+           AND NULLIF(btrim(s.rights_basis),'') IS NOT NULL AND s.full_text_storage_allowed IS TRUE
+       ),
+       page AS (
+         SELECT * FROM eligible
+         ORDER BY document_created_at_sort DESC,title,source_id,document_id
+         LIMIT $2 OFFSET $3
+       ),
+       totals AS (
+         SELECT COUNT(*)::int AS total_count FROM eligible
+       )
+       SELECT page.source_id,page.title,page.source_type,page.doi,page.source_url,page.publication_date,
+         page.license_status,page.source_revision,page.rights_version,page.document_id,page.original_filename,
+         page.media_type,page.byte_size,page.content_sha256,page.extracted_text_sha256,page.parser_version,
+         page.document_created_at,page.authenticity_check_id,page.provider,page.verification_status,
+         page.authenticity_review_id,page.authenticity_checked_at,page.authenticity_reviewed_at,totals.total_count
+       FROM totals LEFT JOIN page ON TRUE
+       ORDER BY page.document_created_at_sort DESC,page.title,page.source_id,page.document_id`,
       [scope.tenantId,limit+1,offset],{tenantId:scope.tenantId,userId:scope.userId},
     );
-    const truncated=result.rows.length>limit;
-    const items=result.rows.slice(0,limit).map(row=>({
+    const pageRows=result.rows.filter(row=>row.document_id!==null&&row.document_id!==undefined);
+    const truncated=pageRows.length>limit;
+    const items=pageRows.slice(0,limit).map(row=>({
       sourceId:String(row.source_id),title:String(row.title??'Untitled research source'),
       sourceType:String(row.source_type??'UNKNOWN'),doi:row.doi??null,sourceUrl:row.source_url??null,
       publicationDate:row.publication_date??null,licenseStatus:String(row.license_status),
@@ -73,7 +96,8 @@ export class CbbEvidenceService {
         provider:String(row.provider),verificationStatus:String(row.verification_status),
         checkedAt:row.authenticity_checked_at,reviewedAt:row.authenticity_reviewed_at},
     }));
-    return {items,total:Number(result.rows[0]?.total_count ?? 0),truncated,limit,offset};
+    return {items,total:Number(result.rows[0]?.total_count??0),truncated,limit,offset};
+
   }
 
   async importResearchDocument(scope: Scope, dto: ImportCbbResearchEvidenceDto) {
@@ -138,6 +162,8 @@ export class CbbEvidenceService {
       );
       const blueprint=bpResult.rows[0];
       if(!blueprint?.id||!blueprint.current_version_id) throw new ConflictException('The factory has no active CBB blueprint version');
+      // Revalidate the target ACL inside this transaction so a concurrent revoke cannot race the import.
+      await this.cbbGovernanceService.assertTargetWriteAccessInTransaction(client,scope,targetType,dto.target_id);
 
       const sourceKey='research-document:'+String(document.id);
       const sourceVersion='sr:'+Number(document.source_revision)+';rv:'+Number(document.rights_version)+';doc:'+String(document.id);
@@ -443,6 +469,24 @@ export class CbbEvidenceService {
         );
         if (priorDecision.rows[0]) {
           throw new ConflictException('This immutable evidence revision already has a review decision');
+        }
+
+        // Recheck every linked target ACL under the same transaction and target lock as the immutable decision.
+        const linkedTargets = await client.query<Row>(
+          `SELECT target_type,target_id::text AS target_id FROM business_evidence_links
+           WHERE tenant_id=$1 AND factory_id=$2 AND evidence_id=$3
+           ORDER BY target_type,target_id FOR SHARE`,
+          [scope.tenantId,scope.factoryId,evidenceId],
+        );
+        for (const linkedTarget of linkedTargets.rows) {
+          const targetType = String(linkedTarget.target_type) as CbbEvidenceTargetType;
+          const targetId = String(linkedTarget.target_id);
+          if (!CBB_EVIDENCE_TARGET_TYPES.includes(targetType)) {
+            throw new ConflictException('Evidence link contains an unsupported CBB target type');
+          }
+          await this.cbbGovernanceService.assertTargetWriteAccessInTransaction(
+            client,scope,targetType,targetId,
+          );
         }
 
         let metadata: Record<string, unknown> = {};

@@ -317,6 +317,19 @@ export class CbbGovernanceService {
     this.validateScope(scope);
     this.uuid(aclId, 'aclId');
     return this.database.transaction({ tenantId: scope.tenantId, userId: scope.userId }, async (client: PoolClient) => {
+      // Resolve the lock key before taking a row lock. ACL mutations and transactional
+      // write-authorization checks take the same target lock before locking grant rows.
+      const identity = await client.query<DbRow>(
+        `SELECT target_type, target_id::text AS target_id FROM business_acl
+         WHERE id=$1 AND tenant_id=$2 AND factory_id=$3`,
+        [aclId, scope.tenantId, scope.factoryId],
+      );
+      const target = identity.rows[0];
+      if (!target) throw new NotFoundException('CBB access grant was not found in this factory');
+      await client.query(
+        'SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
+        [`cbb-acl-target:${scope.tenantId}:${scope.factoryId}:${String(target.target_type)}:${String(target.target_id)}`],
+      );
       const found = await client.query<DbRow>(
         `SELECT id::text AS id, role_id::text AS role_id, target_type, target_id::text AS target_id,
            field_name, access_level FROM business_acl
@@ -1753,6 +1766,20 @@ export class CbbGovernanceService {
       await this.assertTargetWriteAccessInClient(client, scope, targetType, effectiveTargetId, fields);
       return { targetType, targetId: effectiveTargetId, allowed: true };
     });
+  }
+
+  async assertTargetWriteAccessInTransaction(
+    client: PoolClient,
+    scope: Scope,
+    targetType: TargetType,
+    targetId: string,
+    fields: string[] = [],
+  ) {
+    this.validateScope(scope);
+    this.validateTargetType(targetType);
+    this.uuid(targetId, 'targetId');
+    await this.assertTargetWriteAccessInClient(client, scope, targetType, targetId, fields);
+    return { targetType, targetId, allowed: true };
   }
 
   async assertProposalWriteAccess(scope: Scope, proposalId: string) {

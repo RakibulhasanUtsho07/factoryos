@@ -464,7 +464,6 @@ export class CbbController {
   @RequireFactoryScope()
   async importResearchDocument(@Req() request: FactoryOsRequest,@Body() body: ImportCbbResearchEvidenceDto) {
     const context=this.getAuthenticatedFactoryContext(request);
-    await this.cbbGovernanceService.assertTargetWriteAccess(context,body.target_type,body.target_id);
     return this.cbbEvidenceService.importResearchDocument(context,body);
   }
 
@@ -478,10 +477,6 @@ export class CbbController {
     @Body() body: ReviewCbbEvidenceDto,
   ) {
     const context = this.getAuthenticatedFactoryContext(request);
-    const targets = await this.cbbEvidenceService.listEvidenceReviewTargets(context, evidenceId);
-    for (const target of targets) {
-      await this.cbbGovernanceService.assertTargetWriteAccess(context, target.target_type, target.target_id);
-    }
     return this.cbbEvidenceService.reviewEvidence(context, evidenceId, body);
   }
 
