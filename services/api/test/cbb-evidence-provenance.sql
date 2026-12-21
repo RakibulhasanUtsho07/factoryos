@@ -1,5 +1,5 @@
--- PostgreSQL contract checks for CBB Round 25 evidence provenance.
--- Run after migrations 001-131 and before the API integration suite.
+-- PostgreSQL contract checks for CBB evidence provenance and review decisions.
+-- Run after the repository migration manifest through migration 244.
 DO $$
 DECLARE
   required_column TEXT;
@@ -9,7 +9,8 @@ BEGIN
   IF to_regclass('public.business_evidence') IS NULL
      OR to_regclass('public.business_evidence_links') IS NULL
      OR to_regclass('public.business_conflicts') IS NULL
-     OR to_regclass('public.business_conflict_history') IS NULL THEN
+     OR to_regclass('public.business_conflict_history') IS NULL
+     OR to_regclass('public.business_evidence_review_decisions') IS NULL THEN
     RAISE EXCEPTION 'CBB_EVIDENCE_SCHEMA_TABLE_MISSING';
   END IF;
 
@@ -32,7 +33,18 @@ BEGIN
     'business_conflict_history.version',
     'business_conflict_history.action',
     'business_conflict_history.evidence_refs',
-    'business_conflict_history.actor_user_id'
+    'business_conflict_history.actor_user_id',
+    'business_evidence_review_decisions.tenant_id',
+    'business_evidence_review_decisions.factory_id',
+    'business_evidence_review_decisions.evidence_id',
+    'business_evidence_review_decisions.revision_no',
+    'business_evidence_review_decisions.decision',
+    'business_evidence_review_decisions.reason',
+    'business_evidence_review_decisions.source_type',
+    'business_evidence_review_decisions.source_origin',
+    'business_evidence_review_decisions.visibility',
+    'business_evidence_review_decisions.reviewer_user_id',
+    'business_evidence_review_decisions.reviewed_at'
   ] LOOP
     IF NOT EXISTS (
       SELECT 1
@@ -69,11 +81,57 @@ BEGIN
     RAISE EXCEPTION 'CBB_CONFLICT_HISTORY_TENANT_POLICY_MISSING';
   END IF;
 
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_class c
+    WHERE c.oid='public.business_evidence_review_decisions'::regclass
+      AND c.relrowsecurity AND c.relforcerowsecurity
+  ) THEN
+    RAISE EXCEPTION 'CBB_EVIDENCE_REVIEW_RLS_MUST_BE_ENABLED_AND_FORCED';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname='public'
+      AND tablename='business_evidence_review_decisions'
+      AND policyname='business_evidence_review_decisions_tenant_isolation'
+  ) THEN
+    RAISE EXCEPTION 'CBB_EVIDENCE_REVIEW_TENANT_POLICY_MISSING';
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='factoryos_app') THEN
+    IF NOT has_table_privilege('factoryos_app','public.business_evidence_review_decisions','SELECT')
+       OR NOT has_table_privilege('factoryos_app','public.business_evidence_review_decisions','INSERT')
+       OR has_table_privilege('factoryos_app','public.business_evidence_review_decisions','UPDATE')
+       OR has_table_privilege('factoryos_app','public.business_evidence_review_decisions','DELETE') THEN
+      RAISE EXCEPTION 'CBB_EVIDENCE_REVIEW_RUNTIME_PRIVILEGES_INVALID';
+    END IF;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid='public.business_evidence_review_decisions'::regclass
+      AND conname='uq_business_evidence_review_decision_per_revision'
+      AND contype='u'
+  ) THEN
+    RAISE EXCEPTION 'CBB_EVIDENCE_REVIEW_ONE_DECISION_CONSTRAINT_MISSING';
+  END IF;
+
+  IF position('CBB_EVIDENCE_REVIEW_IS_NOT_PROPOSED' IN pg_get_functiondef('public.factoryos_cbb_guard_evidence_review_decision_insert()'::regprocedure)) = 0
+     OR position('CBB_EVIDENCE_REVIEW_REVISION_IS_NOT_LATEST' IN pg_get_functiondef('public.factoryos_cbb_guard_evidence_review_decision_insert()'::regprocedure)) = 0
+     OR position('CBB_EVIDENCE_REVIEW_REQUIRES_INDEPENDENT_REVIEWER' IN pg_get_functiondef('public.factoryos_cbb_guard_evidence_review_decision_insert()'::regprocedure)) = 0
+     OR position('CBB_EVIDENCE_REVIEW_SOURCE_KEY_REQUIRED' IN pg_get_functiondef('public.factoryos_cbb_guard_evidence_review_decision_insert()'::regprocedure)) = 0
+     OR position('CBB_EVIDENCE_REVIEW_RESEARCH_RIGHTS_OR_DIGEST_REQUIRED' IN pg_get_functiondef('public.factoryos_cbb_guard_evidence_review_decision_insert()'::regprocedure)) = 0
+     OR position('CBB_EVIDENCE_REVIEW_RESEARCH_AUTHENTICITY_REVIEW_REQUIRED' IN pg_get_functiondef('public.factoryos_cbb_guard_evidence_review_decision_insert()'::regprocedure)) = 0
+     OR position('CBB_EVIDENCE_REVIEW_DECISIONS_ARE_APPEND_ONLY' IN pg_get_functiondef('public.factoryos_cbb_reject_evidence_review_decision_mutation()'::regprocedure)) = 0 THEN
+    RAISE EXCEPTION 'CBB_EVIDENCE_REVIEW_GUARD_FUNCTIONS_INCOMPLETE';
+  END IF;
+
   FOREACH required_name IN ARRAY ARRAY[
     'uq_business_evidence_source_revision',
     'idx_business_evidence_source_history',
     'idx_business_evidence_links_blueprint_version',
-    'idx_business_conflict_history_scope'
+    'idx_business_conflict_history_scope',
+    'idx_business_evidence_review_decisions_scope'
   ] LOOP
     IF to_regclass('public.' || required_name) IS NULL THEN
       RAISE EXCEPTION 'CBB_EVIDENCE_REQUIRED_INDEX_MISSING: %', required_name;
@@ -88,7 +146,9 @@ BEGIN
     'business_conflicts_guard_transition',
     'business_conflicts_record_history',
     'business_conflict_history_guard_insert',
-    'business_conflict_history_immutable'
+    'business_conflict_history_immutable',
+    'business_evidence_review_decisions_guard_insert',
+    'business_evidence_review_decisions_immutable'
   ] LOOP
     IF NOT EXISTS (
       SELECT 1 FROM pg_trigger t
@@ -96,7 +156,8 @@ BEGIN
         'public.business_evidence'::regclass,
         'public.business_evidence_links'::regclass,
         'public.business_conflicts'::regclass,
-        'public.business_conflict_history'::regclass
+        'public.business_conflict_history'::regclass,
+        'public.business_evidence_review_decisions'::regclass
       )
         AND t.tgname=required_name
         AND NOT t.tgisinternal
@@ -111,7 +172,9 @@ BEGIN
     'fk_business_evidence_links_evidence_scope',
     'fk_business_evidence_links_blueprint_scope',
     'fk_business_evidence_links_version_scope',
-    'fk_business_conflicts_resolution_evidence'
+    'fk_business_conflicts_resolution_evidence',
+    'fk_business_evidence_review_decision_evidence_scope',
+    'fk_business_evidence_review_decision_reviewer'
   ] LOOP
     IF NOT EXISTS (
       SELECT 1 FROM pg_constraint
@@ -128,6 +191,12 @@ BEGIN
     WHERE version='131_cbb_evidence_provenance'
   ) THEN
     RAISE EXCEPTION 'CBB_EVIDENCE_MIGRATION_REGISTRATION_MISSING';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM schema_migrations
+    WHERE version='244_cbb_evidence_review_decisions'
+  ) THEN
+    RAISE EXCEPTION 'CBB_EVIDENCE_REVIEW_MIGRATION_REGISTRATION_MISSING';
   END IF;
 
   IF position('CBB_EVIDENCE_PREDECESSOR_IS_NOT_LATEST' IN pg_get_functiondef('public.factoryos_cbb_guard_evidence_revision()'::regprocedure)) = 0

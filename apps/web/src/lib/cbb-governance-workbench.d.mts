@@ -61,6 +61,7 @@ export interface CbbGovernanceClient {
   listEvidence(query?: CbbEvidenceQuery): Promise<unknown>;
   listRestrictedEvidence(query?: CbbEvidenceQuery): Promise<unknown>;
   getEvidenceHistory(input: CbbEvidenceHistoryQuery): Promise<unknown>;
+  reviewEvidence(input: CbbEvidenceReviewInput): Promise<unknown>;
   createEvidence(input: CbbCreateEvidenceInput): Promise<unknown>;
   createEvidenceLink(input: CbbCreateEvidenceLinkInput): Promise<unknown>;
   listConflicts(query?: CbbConflictQuery): Promise<unknown>;
@@ -130,6 +131,13 @@ export const cbbChangeProposalStatuses: readonly CbbChangeProposalStatus[];
 
 
 export type CbbEvidenceVisibility = "INTERNAL" | "RESTRICTED";
+export type CbbEvidenceReviewDecision = "ACCEPT" | "REJECT" | "REQUEST_REVISION";
+export interface CbbEvidenceReviewInput {
+  evidenceId: string;
+  decision: CbbEvidenceReviewDecision;
+  expectedRevisionNo: number;
+  reason: string;
+}
 export type CbbEvidenceLinkType = "SUPPORTS" | "CONTRADICTS" | "SUPERSEDES" | "RELATED_TO";
 
 export interface CbbEvidenceHistoryQuery {

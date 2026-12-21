@@ -19,6 +19,7 @@ const CONFLICT_STATUSES = Object.freeze(["OPEN", "RESOLVED", "DISMISSED"]);
 const CHANGE_PROPOSAL_STATUSES = Object.freeze(["PENDING", "APPROVED", "REJECTED", "CANCELLED"]);
 const EVIDENCE_LINK_TYPES = Object.freeze(["SUPPORTS", "CONTRADICTS", "SUPERSEDES", "RELATED_TO"]);
 const EVIDENCE_VISIBILITIES = Object.freeze(["INTERNAL", "RESTRICTED"]);
+const EVIDENCE_REVIEW_DECISIONS = Object.freeze(["ACCEPT", "REJECT", "REQUEST_REVISION"]);
 const CONFLICT_ACTIONS = Object.freeze(["RESOLVE", "DISMISS"]);
 const STALENESS_ACTIONS = Object.freeze(["MARK_STALE", "RECONFIRM", "DISMISS"]);
 const TERMINOLOGY_ALIAS_ACTIONS = Object.freeze(["VERIFY", "MARK_STALE"]);
@@ -140,6 +141,26 @@ export function createCbbGovernanceClient({ request }) {
           source_id: sourceId, document_id: documentId, target_type: targetType,
           target_id: targetId, link_type: linkType, ...(reason ? { reason } : {}),
         },
+      });
+    },
+
+    async reviewEvidence({
+      evidenceId: evidenceIdInput,
+      decision: decisionInput,
+      expectedRevisionNo: expectedRevisionNoInput,
+      reason: reasonInput,
+    } = {}) {
+      const evidenceId = uuid(evidenceIdInput, "Evidence ID");
+      const decision = enumValue(decisionInput, EVIDENCE_REVIEW_DECISIONS, "Evidence review decision");
+      if (!decision) throw new Error("Evidence review decision is required.");
+      const expectedRevisionNo = boundedInteger(expectedRevisionNoInput, "Expected evidence revision", 1, 2147483647);
+      const reason = typeof reasonInput === "string" ? reasonInput.trim() : "";
+      if (reason.length < 10 || reason.length > 2000) {
+        throw new Error("Evidence review reason must contain 10-2000 characters.");
+      }
+      return sessionRequest(root + "/evidence/" + evidenceId + "/review", {
+        method: "POST",
+        body: { decision, expected_revision_no: expectedRevisionNo, reason },
       });
     },
 

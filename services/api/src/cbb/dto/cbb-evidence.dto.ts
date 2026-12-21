@@ -1,7 +1,7 @@
 import { Type } from 'class-transformer';
 import {
   IsDateString, IsIn, IsInt, IsNumber, IsObject, IsOptional,
-  IsString, IsUUID, Matches, Max, MaxLength, Min,
+  IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength,
 } from 'class-validator';
 
 export const CBB_EVIDENCE_STATES = [
@@ -35,6 +35,15 @@ export class CreateCbbEvidenceDto {
   @IsOptional() @IsIn(['INTERNAL', 'RESTRICTED']) visibility?: 'INTERNAL' | 'RESTRICTED';
   @IsOptional() @IsObject() metadata?: Record<string, unknown>;
   @IsOptional() @IsUUID() supersedes_evidence_id?: string;
+}
+
+export const CBB_EVIDENCE_REVIEW_DECISIONS = ['ACCEPT', 'REJECT', 'REQUEST_REVISION'] as const;
+export type CbbEvidenceReviewDecision = (typeof CBB_EVIDENCE_REVIEW_DECISIONS)[number];
+
+export class ReviewCbbEvidenceDto {
+  @IsIn([...CBB_EVIDENCE_REVIEW_DECISIONS]) decision!: CbbEvidenceReviewDecision;
+  @Type(() => Number) @IsInt() @Min(1) @Max(2147483647) expected_revision_no!: number;
+  @IsString() @MinLength(10) @MaxLength(2000) reason!: string;
 }
 
 export class LinkCbbEvidenceDto {

@@ -31,6 +31,7 @@ All routes below are under `/v1/business-model` and require the relevant IAM per
 | `GET /evidence/:evidenceId/history` | `ai.business.read` | Read internal source revision history. |
 | `GET /evidence/restricted/:evidenceId/history` | `ai.business.review` | Read restricted source revision history. |
 | `POST /evidence/:evidenceId/links` | `ai.business.review` | Attach source evidence to a current CBB target. |
+| `POST /evidence/:evidenceId/review` | `ai.business.review` | Record one reasoned, revision-fenced CBB decision on a proposed evidence revision. |
 | `GET /versions` and `GET /versions/:versionId/map` | `ai.business.read` | Inspect blueprint version history and a selected version's graph. |
 | `GET /conflicts` | `ai.business.read` | Filter and page through conflict reviews. |
 | `GET /conflicts/:conflictId/history` | `ai.business.read` | Read append-only conflict decision history. |
@@ -47,6 +48,9 @@ Evidence list results must apply the same tenant, factory, visibility, and targe
 - New source revisions are append-only. They link to the exact latest predecessor, advance revision numbers sequentially, and may not reuse the predecessor's content hash as a new revision.
 - Evidence rows and evidence links are immutable; corrections require a new source revision or a new link rather than rewriting provenance.
 - Evidence, graph targets, blueprints, conflict rows, and resolution evidence must belong to the authenticated tenant/factory scope. Evidence links bind to the graph version at creation and cannot silently follow a later promoted version.
+- Evidence link creation, Research import and CBB review revalidate target write ACL inside the same database transaction as the evidence/link/review mutation and audit write. The controller does not rely on a separate preflight authorization transaction.
+- ACL authorization checks, grants and revocations share the same target-scoped advisory lock. Mutation lock order is evidence row first, then target ACL lock, then graph-subject lock; Research-origin operations additionally lock the source row and source-key advisory before the evidence row. This makes a concurrent ACL revoke serialize with the committed link/import/review decision instead of racing a controller preflight.
+- A denied target ACL aborts the transaction: ordinary link creation writes no link/audit; Research import rolls back any provisional evidence insert before recording its audit or link; CBB review records no decision or audit mirror.
 - Conflict decisions use `expected_version` to prevent a stale reviewer from overwriting a newer decision. Resolution evidence must be attached to the conflict and scoped to the same factory.
 - Conflict history is append-only and forced-RLS protected. Open-conflict uniqueness and transition rules are enforced in PostgreSQL as well as the application.
 - Evidence content and metadata must be treated as untrusted input. Provenance records establish origin and integrity metadata; they do not by themselves prove that a source's claims are truthful.
@@ -56,7 +60,7 @@ Evidence list results must apply the same tenant, factory, visibility, and targe
 The implementation has focused service unit tests in `services/api/src/cbb/cbb.evidence.service.spec.ts` and a PostgreSQL schema contract in `services/api/test/cbb-evidence-provenance.sql`. The contract checks required columns, RLS, indexes, guard triggers, scoped foreign keys, and migration registration.
 
 Before production rollout:
-1. Apply migrations in the repository's supported migration order through `131_cbb_evidence_provenance`.
+1. Apply migrations in the repository's supported migration order through `244_cbb_evidence_review_decisions`.
 2. Run the CBB evidence service tests and PostgreSQL integration/contract suite against a real PostgreSQL instance.
 3. Confirm restricted-evidence read paths and all mutation + audit/history guarantees under tenant/factory-scoped credentials.
 4. Confirm CI is green for the exact branch head; a local or mock-only test pass is not a substitute for the PostgreSQL contract.
@@ -67,7 +71,7 @@ Round 26 adds role-aware visibility, staleness review, canonical terminology ali
 
 ## Boundaries
 
-This slice provides backend provenance, versioning, and conflict governance. It does not imply that an external crawler, source authenticity verification service, legal rights review, human review UI, or SRS-wide end-to-end acceptance is delivered unless those are separately implemented and tested.
+This slice provides backend provenance, versioning, conflict governance, governed Research import and the CBB-owned evidence review UI/API. It does not imply that an external crawler, source authenticity verification service, legal rights review, or SRS-wide end-to-end acceptance is delivered unless separately implemented and tested.
 
 
 ## Governed import from the Research source registry
@@ -87,3 +91,20 @@ API additions: GET /v1/business-model/evidence/research-sources (reviewer-only e
 
 
 The eligible-document directory is paged with a maximum page size of 100 and a bounded offset (0–100,000). Its window count returns the exact total independently of the current page, so clients can distinguish a genuinely empty registry from a later page. The UI provides previous/next controls and retains the same tenant/factory and eligibility filters on every page.
+
+
+## CBB-owned evidence review lifecycle
+
+A CBB evidence review is separate from the Research provider-authenticity review and is not a Business Blueprint graph-state transition. Each immutable evidence revision may receive exactly one CBB decision: `ACCEPT`, `REJECT`, or `REQUEST_REVISION`. All decisions require a meaningful reason and the expected current revision number. Only `PROPOSED` evidence and the latest revision for a source key are eligible; a stale revision or second decision is rejected. Legacy evidence without a stable `source_key` cannot be reviewed until it is reconciled into an immutable source-keyed revision; the API, migration trigger and workbench fail closed for unkeyed rows.
+
+Research-origin evidence must be reviewed by a CBB reviewer other than the importer. Before `ACCEPT`, the API rechecks that the tenant-owned Research source still has APPROVED reuse rights, a non-empty rights basis, an allowed licence and full-text storage permission; that the exact document is still STORED with its protected content row and matching source/rights versions and SHA-256 digests; and that the latest authenticity check for that exact snapshot is still VERIFIED and independently ACCEPTED. `REJECT` and `REQUEST_REVISION` remain available when rights or content have subsequently been revoked or purged so reviewers can record a safe disposition without retrieving the source bytes.
+
+The evidence row is never updated by a review. The canonical decision is inserted into `business_evidence_review_decisions` in the same transaction as a timeline mirror audit event. Migration 244 enforces tenant RLS, a same-tenant/factory evidence foreign key, one decision per immutable evidence revision, actor/creator separation, latest-revision checks and UPDATE/DELETE rejection. The ledger stores only the decision, revision number, reason, coarse source type/origin, visibility, reviewer and timestamp; it never stores source bytes, extracted text, URI or digests. The audit event mirrors the action for the CBB timeline and retains `RESTRICTED` data classification when the evidence is restricted. The reviewer-only CBB audit feed still applies its allow-listed action filter and target-ACL projection; restricted events are never downgraded to INTERNAL. The evidence state remains `PROPOSED`, and `graphStateChanged=false`; any later authoritative CBB graph claim must go through the existing change-proposal/approval/promotion workflow.
+
+API addition: `POST /v1/business-model/evidence/:evidenceId/review` requires `ai.business.review` and an authenticated factory context. The body is `{ decision, expected_revision_no, reason }`. The endpoint is idempotency-safe by rejecting a second decision for the same immutable evidence revision rather than rewriting its audit record.
+
+
+Migration 244 registers `business_evidence_review_decisions` in tenant privacy inventory as excluded from generic export and blocked from erasure pending a separately reviewed category-specific policy. The PostgreSQL CBB evidence contract verifies its required columns, forced RLS, tenant policy, unique decision constraint, scoped foreign keys and immutable/insert guards.
+
+
+Runtime database access is restricted to `SELECT` and `INSERT` on the review ledger; migration 244 revokes all direct privileges before granting those two permissions. If infrastructure provisions `factoryos_app` only after migration replay, run `scripts/security/grant-cbb-evidence-review-runtime-access.sql` after role creation. The script fails closed unless migration 244 and the runtime role both exist, then verifies that UPDATE/DELETE are not granted.

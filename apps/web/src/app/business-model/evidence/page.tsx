@@ -16,13 +16,14 @@ import type {
   CbbEvidenceLinkType,
   CbbEvidenceState,
   CbbEvidenceVisibility,
+  CbbEvidenceReviewDecision,
   CbbTargetType,
 } from "@/lib/cbb-governance-workbench.mjs";
 
 type Row = Record<string, unknown>;
 type Notice = { tone: "success" | "error"; message: string };
 type EvidenceResult = { key: string; items: Row[]; total: number; error: string };
-type HistoryResult = { evidenceId: string; revisions: Row[]; error: string };
+type HistoryResult = { evidenceId: string; revisions: Row[]; reviewDecisions: Row[]; error: string };
 
 const PAGE_SIZE = 50;
 const RESEARCH_IMPORT_PAGE_SIZE = 100;
@@ -111,6 +112,9 @@ export default function BusinessModelEvidenceWorkbenchPage() {
   const [targetId, setTargetId] = useState("");
   const [linkType, setLinkType] = useState<CbbEvidenceLinkType>("SUPPORTS");
   const [linkReason, setLinkReason] = useState("");
+  const [reviewingEvidenceId, setReviewingEvidenceId] = useState("");
+  const [reviewDecision, setReviewDecision] = useState<CbbEvidenceReviewDecision>("ACCEPT");
+  const [reviewReason, setReviewReason] = useState("");
 
   const client = useMemo(() => createCbbGovernanceClient({ request }), [request]);
   const queryKey = [activeFactoryId, permissionKey, visibility, stateFilter, sourceTypeFilter, page, refreshVersion].join("|");
@@ -315,10 +319,45 @@ export default function BusinessModelEvidenceWorkbenchPage() {
       setHistory({
         evidenceId,
         revisions: records(response.revisions),
+        reviewDecisions: records(response.reviewDecisions),
         error: "",
       });
     } catch (error) {
-      setHistory({ evidenceId, revisions: [], error: errorText(error) });
+      setHistory({ evidenceId, revisions: [], reviewDecisions: [], error: errorText(error) });
+    }
+  }
+
+  async function submitEvidenceReview(event: FormEvent<HTMLFormElement>, evidence: Row) {
+    event.preventDefault();
+    const evidenceId = display(evidence.id, "");
+    const revisionNo = Number(display(evidence.revision, display(evidence.revision_no, "1")));
+    const reason = reviewReason.trim();
+    if (!evidenceId || !Number.isInteger(revisionNo) || revisionNo < 1 || reason.length < 10 || reason.length > 2000) {
+      setNotice({ tone: "error", message: "A current evidence revision and a 10–2,000 character decision reason are required." });
+      return;
+    }
+    setNotice(null);
+    setBusy(true);
+    try {
+      const result = object(await client.reviewEvidence({
+        evidenceId,
+        decision: reviewDecision,
+        expectedRevisionNo: revisionNo,
+        reason,
+      }));
+      setNotice({
+        tone: "success",
+        message: "CBB evidence review recorded: " + display(result.decision, reviewDecision) +
+          ". The source evidence remains PROPOSED and immutable; no Business Blueprint graph state was changed.",
+      });
+      setReviewingEvidenceId("");
+      setReviewReason("");
+      setRefreshVersion((value) => value + 1);
+      setHistory(null);
+    } catch (error) {
+      setNotice({ tone: "error", message: errorText(error) });
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -353,9 +392,9 @@ export default function BusinessModelEvidenceWorkbenchPage() {
       <header className="mb-7 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-xs font-bold uppercase tracking-[0.18em] text-brand-700">FactoryOS · AI / Business Model</p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-950 sm:text-3xl">Evidence Intake & Linkage</h1>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-950 sm:text-3xl">Evidence Intake, Review & Linkage</h1>
           <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">
-            Record source provenance, maintain hash-fenced revisions, link evidence to the active blueprint and inspect revision history.
+            Record source provenance, maintain hash-fenced revisions, review proposed claims independently, link evidence to the active blueprint and inspect the decision history.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -581,6 +620,25 @@ export default function BusinessModelEvidenceWorkbenchPage() {
               {visibleResult?.items.map((evidence, index) => {
                 const id = display(evidence.id, "");
                 const links = records(evidence.links);
+                const priorReview = display(evidence.reviewDecision, "");
+                const provenance = object(evidence.metadata);
+                const documentProvenance = object(provenance.document);
+                const authenticityProvenance = object(provenance.authenticity);
+                const provenanceFields: Array<[string, unknown]> = [
+                  ["Source reference", evidence.sourceRef],
+                  ["Source key", evidence.sourceKey],
+                  ["Source record", evidence.sourceRecordId],
+                  ["Source URI", evidence.sourceUri],
+                  ["Content SHA-256", evidence.contentHash],
+                  ["Provenance origin", provenance.origin],
+                  ["Research source ID", provenance.researchSourceId],
+                  ["Research document ID", provenance.researchDocumentId],
+                  ["Source revision", provenance.researchSourceRevision],
+                  ["Rights version", provenance.researchRightsVersion],
+                  ["Extracted-text SHA-256", documentProvenance.extractedTextSha256],
+                  ["Provider authenticity check", authenticityProvenance.checkId],
+                  ["Provider authenticity review", authenticityProvenance.reviewId],
+                ];
                 return (
                   <article key={id || String(index)} className="rounded-xl border border-slate-200 p-4">
                     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -602,11 +660,53 @@ export default function BusinessModelEvidenceWorkbenchPage() {
                       {links.map((link, linkIndex) => <span key={display(link.id, String(linkIndex))} className="rounded-full border border-blue-200 bg-blue-50 px-2.5 py-1 text-[10px] font-semibold text-blue-800">{display(link.link_type, display(link.linkType)).replaceAll("_", " ")} · {display(link.target_type, display(link.targetType)).replaceAll("_", " ")}</span>)}
                       {links.length === 0 ? <span className="text-xs text-slate-500">No visible target links</span> : null}
                     </div>
+                    {canReview ? (
+                      <details className="mt-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                        <summary className="cursor-pointer text-xs font-semibold text-slate-800">Inspect provenance & verification snapshot</summary>
+                        <dl className="mt-3 grid gap-x-5 gap-y-3 sm:grid-cols-2">
+                          {provenanceFields.map(([label, value]) => (
+                            <div key={label} className="min-w-0">
+                              <dt className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{label}</dt>
+                              <dd className="mt-1 break-all font-mono text-[11px] leading-5 text-slate-800">{display(value)}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                        <p className="mt-3 text-[10px] leading-4 text-slate-500">Reviewer-only provenance metadata. No source bytes or extracted text are loaded or displayed here.</p>
+                      </details>
+                    ) : null}
                     <div className="mt-4 flex flex-wrap gap-2 border-t border-slate-100 pt-3">
                       <button type="button" className={SECONDARY} onClick={() => { setSelectedEvidenceId(id); setNotice({tone:"success",message:"Evidence selected for target linkage. Enter a target UUID and relationship type below."}); }} disabled={!canReview || busy}>Link to target</button>
                       <button type="button" className={SECONDARY} onClick={() => void loadHistory(id)} disabled={busy}>Revision history</button>
                       <button type="button" className={SECONDARY} onClick={() => prepareRevision(evidence)} disabled={!canReview || busy}>Create revision</button>
+                      {priorReview ? <span className="self-center text-xs font-semibold text-slate-600">Reviewed: {priorReview.replaceAll("_", " ")}</span> : null}
+                      {!priorReview && display(evidence.state, "") === "PROPOSED" ? (
+                        display(evidence.sourceKey, "").trim() ? (
+                          <button type="button" className={SECONDARY} onClick={() => { setReviewingEvidenceId(id); setReviewDecision("ACCEPT"); setReviewReason(""); }} disabled={!canReview || busy}>Review evidence</button>
+                        ) : (
+                          <span className="self-center text-xs text-amber-700">Legacy evidence needs an immutable source key before review.</span>
+                        )
+                      ) : null}
                     </div>
+                    {reviewingEvidenceId === id ? (
+                      <form className="mt-4 grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4" onSubmit={(event) => void submitEvidenceReview(event, evidence)}>
+                        <p className="text-xs font-semibold text-slate-800">Decision for immutable revision {safeRevision(evidence)}</p>
+                        <label className="text-xs font-semibold text-slate-700">Decision
+                          <select className={FIELD + " mt-1"} value={reviewDecision} onChange={(event) => setReviewDecision(event.target.value as CbbEvidenceReviewDecision)} disabled={busy}>
+                            <option value="ACCEPT">Accept evidence</option>
+                            <option value="REJECT">Reject evidence</option>
+                            <option value="REQUEST_REVISION">Request a new source revision</option>
+                          </select>
+                        </label>
+                        <label className="text-xs font-semibold text-slate-700">Reason (10–2,000 characters)
+                          <textarea className={FIELD + " mt-1 min-h-24"} value={reviewReason} onChange={(event) => setReviewReason(event.target.value)} minLength={10} maxLength={2000} required disabled={busy} placeholder="Explain the evidence assessment and decision." />
+                        </label>
+                        <p className="text-xs leading-5 text-slate-500">Research-origin ACCEPT decisions recheck live rights, stored document digest and the latest independent authenticity review. A CBB review decision never changes the immutable evidence row or promotes a Business Blueprint claim.</p>
+                        <div className="flex flex-wrap gap-2">
+                          <button type="submit" className={PRIMARY} disabled={busy || reviewReason.trim().length < 10}>{busy ? "Recording decision…" : "Record review decision"}</button>
+                          <button type="button" className={SECONDARY} onClick={() => { setReviewingEvidenceId(""); setReviewReason(""); }} disabled={busy}>Cancel</button>
+                        </div>
+                      </form>
+                    ) : null}
                   </article>
                 );
               })}
@@ -679,6 +779,25 @@ export default function BusinessModelEvidenceWorkbenchPage() {
                     </div>
                   </div>
                 ))}
+                {history.reviewDecisions.length ? (
+                  <div className="mt-4 border-t border-slate-100 pt-4">
+                    <h3 className="text-xs font-bold text-slate-800">CBB review decisions</h3>
+                    <div className="mt-2 space-y-2">
+                      {history.reviewDecisions.map((decision, index) => (
+                        <div key={display(decision.evidenceId, String(index)) + ":" + String(index)} className="rounded-lg border border-slate-200 p-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <p className="text-xs font-semibold text-slate-800">{display(decision.decision)} · revision {display(decision.revisionNo)}</p>
+                              <p className="mt-1 text-[10px] text-slate-500">Reviewer: {display(decision.reviewedBy)}</p>
+                            </div>
+                            <p className="text-xs text-slate-500">{dateTime(decision.reviewedAt)}</p>
+                          </div>
+                          <p className="mt-1 text-xs leading-5 text-slate-600">{display(decision.reason, "No reason recorded")}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
               </div>
             </section>
           ) : null}
@@ -686,7 +805,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
       ) : null}
 
       <footer className="mt-6 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-5 text-slate-600">
-        Source records are revisioned by a stable source key and SHA-256 digest. A changed source revision must identify the prior evidence record; identical content may be replayed idempotently. Restricted evidence and all write operations remain behind the backend&apos;s review permission and target-level ACL checks. Raw hashes and source references are not displayed in the evidence register or history.
+        Source records are revisioned by a stable source key and SHA-256 digest. A changed source revision must identify the prior evidence record; identical content may be replayed idempotently. Restricted evidence and provenance inspection remain behind the backend&apos;s review permission and target-level ACL checks. Raw source bytes and extracted text are never loaded into this workbench.
       </footer>
     </main>
   );

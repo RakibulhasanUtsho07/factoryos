@@ -68,6 +68,37 @@ test("internal evidence query uses backend filters and bounded pagination", asyn
   assert.deepEqual(cbbEvidenceStates, ["VERIFIED", "INFERRED", "PROPOSED", "CONFLICTING", "STALE"]);
 });
 
+test("evidence review posts a version-fenced decision with a meaningful reason", async () => {
+  const { client, calls } = createClient();
+  await client.reviewEvidence({
+    evidenceId: TARGET_ID.toUpperCase(),
+    decision: "accept",
+    expectedRevisionNo: 3,
+    reason: "Reviewed the current evidence provenance and claim.",
+  });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/evidence/" + TARGET_ID + "/review",
+    options: {
+      method: "POST",
+      body: {
+        decision: "ACCEPT",
+        expected_revision_no: 3,
+        reason: "Reviewed the current evidence provenance and claim.",
+      },
+    },
+  }]);
+});
+
+test("evidence review rejects invalid decisions, identifiers, revisions and reasons before requesting", async () => {
+  const { client, calls } = createClient();
+  await assert.rejects(client.reviewEvidence({ evidenceId: "bad", decision: "ACCEPT", expectedRevisionNo: 1, reason: "Reviewed current evidence." }), /Evidence ID/i);
+  await assert.rejects(client.reviewEvidence({ evidenceId: TARGET_ID, decision: "VERIFY", expectedRevisionNo: 1, reason: "Reviewed current evidence." }), /review decision/i);
+  await assert.rejects(client.reviewEvidence({ evidenceId: TARGET_ID, decision: "ACCEPT", expectedRevisionNo: 0, reason: "Reviewed current evidence." }), /Expected evidence revision/i);
+  await assert.rejects(client.reviewEvidence({ evidenceId: TARGET_ID, decision: "ACCEPT", expectedRevisionNo: 1, reason: "short" }), /10-2000 characters/i);
+  await assert.rejects(client.reviewEvidence({ evidenceId: TARGET_ID, decision: "ACCEPT", expectedRevisionNo: 1, reason: "x".repeat(2001) }), /10-2000 characters/i);
+  assert.equal(calls.length, 0);
+});
+
 test("evidence target type and target ID must be supplied as a pair", async () => {
   const { client, calls } = createClient();
 

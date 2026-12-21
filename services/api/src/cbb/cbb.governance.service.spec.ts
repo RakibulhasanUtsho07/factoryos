@@ -634,7 +634,7 @@ describe('CbbGovernanceService', () => {
     expect(result.items.find((item) => item.id === termId)).not.toHaveProperty('detail');
   });
 
-  it('returns allow-listed INTERNAL audit events and omits raw evidence hashes and source keys', async () => {
+  it('returns allow-listed INTERNAL and reviewer-scoped RESTRICTED review events without raw payloads', async () => {
     query.mockImplementation(async (sql: string, values?: unknown[]) => {
       if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId }] };
       if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
@@ -645,6 +645,8 @@ describe('CbbGovernanceService', () => {
         expect(values?.[2]).toEqual(['BUSINESS_MODEL_ROLLBACK']);
         expect(sql).toContain("payload->>'factoryId'");
         expect(sql).toContain("data_class='INTERNAL'");
+        expect(sql).toContain("data_class='RESTRICTED'");
+        expect(sql).toContain("action IN ('REVIEW_ACCEPT','REVIEW_REJECT','REVIEW_REQUEST_REVISION')");
         return { rows: [{
           id: '82000000-0000-4000-8000-000000000001', actor_user_id: userId,
           event_type: 'BUSINESS_MODEL_ROLLBACK', action: 'ROLLBACK_TO_VERSION',
