@@ -76,6 +76,12 @@ describe('CbbEvidenceAdmissibilityService', () => {
     queue({rows:[candidate]},{rows:[]},{rows:[candidate]});
     await expect(service.assertCurrentAcceptedSupportingEvidence(client,scope)).rejects.toBeInstanceOf(ConflictException);
   });
+  it('rejects Research evidence when its immutable source version or source identity does not match the import snapshot', async () => {
+    const candidate = researchCandidate();
+    candidate.source_version = 'sr:2;rv:2;doc:' + documentId;
+    queue({rows:[candidate]},{rows:[{id:sourceId}]},{rows:[]},{rows:[candidate]});
+    await expect(service.assertCurrentAcceptedSupportingEvidence(client,scope)).rejects.toBeInstanceOf(ConflictException);
+  });
   it('rejects Research evidence after rights revocation or document purge', async () => {
     const candidate = cbbCandidate({metadata:researchMetadata(),visibility:'RESTRICTED'});
     queue({rows:[candidate]},{rows:[{id:sourceId}]},{rows:[]},{rows:[candidate]},{rows:[]});

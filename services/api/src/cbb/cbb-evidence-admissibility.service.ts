@@ -66,7 +66,7 @@ export class CbbEvidenceAdmissibilityService {
 
     const researchSourceIds = [...new Set(identities.flatMap((row) => {
       const metadata = this.readMetadata(row.metadata);
-      if (!this.isResearchOrigin(row)) return [];
+      if (!this.isResearchOrigin(row) || !metadata) return [];
       const sourceId = String(metadata.researchSourceId ?? '');
       return isUUID(sourceId) ? [sourceId] : [];
     }))].sort();
