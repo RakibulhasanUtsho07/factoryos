@@ -1,5 +1,5 @@
 -- PostgreSQL contract checks for CBB evidence provenance and review decisions.
--- Run after the repository migration manifest through migration 244.
+-- Run after the repository migration manifest through migration 245.
 DO $$
 DECLARE
   required_column TEXT;
@@ -207,6 +207,66 @@ BEGIN
     RAISE EXCEPTION 'CBB_EVIDENCE_GUARD_FUNCTIONS_INCOMPLETE';
   END IF;
 
-  RAISE NOTICE 'CBB evidence provenance and conflict governance contract passed';
+
+  IF to_regclass('public.business_cbb_staleness_review_history') IS NULL THEN
+    RAISE EXCEPTION 'CBB_STALENESS_REVIEW_HISTORY_TABLE_MISSING';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_class c
+    WHERE c.oid='public.business_cbb_staleness_review_history'::regclass
+      AND c.relrowsecurity AND c.relforcerowsecurity
+  ) THEN
+    RAISE EXCEPTION 'CBB_STALENESS_HISTORY_RLS_MUST_BE_ENABLED_AND_FORCED';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname='public' AND tablename='business_cbb_staleness_review_history'
+      AND policyname='business_cbb_staleness_review_history_tenant_isolation'
+  ) THEN
+    RAISE EXCEPTION 'CBB_STALENESS_HISTORY_TENANT_POLICY_MISSING';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE tgrelid='public.business_cbb_staleness_reviews'::regclass
+      AND tgname='business_cbb_staleness_review_history_record'
+      AND NOT tgisinternal AND tgenabled<>'D'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE tgrelid='public.business_cbb_staleness_review_history'::regclass
+      AND tgname='business_cbb_staleness_review_history_immutable'
+      AND NOT tgisinternal AND tgenabled<>'D'
+  ) THEN
+    RAISE EXCEPTION 'CBB_STALENESS_HISTORY_TRIGGERS_MISSING';
+  END IF;
+  IF position('RECONFIRMED' IN pg_get_functiondef(
+       'public.factoryos_cbb_record_staleness_review_history()'::regprocedure))=0
+     OR position('CBB_GOVERNANCE_HISTORY_IS_APPEND_ONLY' IN pg_get_functiondef(
+       'public.factoryos_cbb_reject_governance_history_mutation()'::regprocedure))=0 THEN
+    RAISE EXCEPTION 'CBB_STALENESS_HISTORY_FUNCTIONS_INCOMPLETE';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid='public.operational_notifications'::regclass
+      AND conname='chk_operational_notification_category'
+      AND pg_get_constraintdef(oid) LIKE '%CBB_STALENESS%'
+  ) THEN
+    RAISE EXCEPTION 'CBB_STALENESS_NOTIFICATION_CATEGORY_MISSING';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='factoryos_app') THEN
+    IF NOT has_table_privilege('factoryos_app','public.business_cbb_staleness_review_history','SELECT')
+       OR has_table_privilege('factoryos_app','public.business_cbb_staleness_review_history','INSERT')
+       OR has_table_privilege('factoryos_app','public.business_cbb_staleness_review_history','UPDATE')
+       OR has_table_privilege('factoryos_app','public.business_cbb_staleness_review_history','DELETE') THEN
+      RAISE EXCEPTION 'CBB_STALENESS_HISTORY_RUNTIME_PRIVILEGES_INVALID';
+    END IF;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM schema_migrations
+    WHERE version='245_cbb_evidence_freshness_owner_reconfirmation'
+  ) THEN
+    RAISE EXCEPTION 'CBB_STALENESS_FRESHNESS_MIGRATION_REGISTRATION_MISSING';
+  END IF;
+
+  RAISE NOTICE 'CBB evidence provenance, review and freshness governance contract passed';
 END
 $$;
