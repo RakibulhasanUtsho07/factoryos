@@ -916,16 +916,16 @@ test("CBB rollback request maps its pinned historical version and optional corre
 test("CBB rollback request rejects current-version target, missing rationale and invalid version IDs", async () => {
   const { client, calls } = createClient();
   const reason = "This rollback is required by the approved production incident review.";
-  await assert.rejects(client.rollbackToVersion({
+  await assert.rejects(client.createRollbackRequest({
     sourceVersionId: VERSION_ID, expectedCurrentVersionId: VERSION_ID, reason,
   }), /already the current version/i);
-  await assert.rejects(client.rollbackToVersion({
+  await assert.rejects(client.createRollbackRequest({
     sourceVersionId: VERSION_ID, expectedCurrentVersionId: PROCESS_ID, reason: "short",
   }), /10-2000/i);
-  await assert.rejects(client.rollbackToVersion({
+  await assert.rejects(client.createRollbackRequest({
     sourceVersionId: "bad", expectedCurrentVersionId: PROCESS_ID, reason,
   }), /Rollback source version ID/i);
-  await assert.rejects(client.rollbackToVersion({
+  await assert.rejects(client.createRollbackRequest({
     sourceVersionId: VERSION_ID, expectedCurrentVersionId: PROCESS_ID, reason, correlationId: "bad",
   }), /Rollback correlation ID/i);
   assert.equal(calls.length, 0);
