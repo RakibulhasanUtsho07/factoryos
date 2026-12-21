@@ -103,6 +103,36 @@ describe('CbbGovernanceService', () => {
     expect(recordWithClient).not.toHaveBeenCalled();
   });
 
+  it('lists approval requests to a process owner without requiring blueprint-wide READ ACL', async () => {
+    queue(
+      { rows: [{
+        id: rollbackRequestId, blueprint_id: blueprintId, from_version_id: versionId,
+        restore_version_id: priorVersionId, reason: 'Restore the reviewed historical process model',
+        correlation_id: null, status: 'PENDING', version: 2,
+        requested_at: '2026-12-21T10:00:00Z', requirement_count: 1, approved_count: 0,
+      }] },
+      { rows: [{
+        id: rollbackRequirementId, request_id: rollbackRequestId, process_id: entityId,
+        process_version_id: versionId, process_name: 'Purchase workflow', role_id: roleId,
+        role_code: 'PURCHASE_OWNER', decision: null, decision_reason: null, decided_at: null,
+        can_approve: true,
+      }] },
+    );
+
+    const result = await service.listRollbackRequests(tenantId, factoryId, userId) as Array<{
+      id: string; status: string; requirements: Array<{ id: string; canApprove: boolean }>;
+    }>;
+
+    expect(result).toHaveLength(1);
+    expect(result[0]).toEqual(expect.objectContaining({
+      id: rollbackRequestId, status: 'PENDING',
+      requirements: [expect.objectContaining({ id: rollbackRequirementId, canApprove: true })],
+    }));
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query.mock.calls[0]?.[0]).toContain('r.requested_by=$3 OR EXISTS');
+    expect(query.mock.calls[1]?.[0]).toContain('own_acl.access_level=\'OWNER\'');
+  });
+
   it('fails closed when any affected process lacks an active OWNER role assignment', async () => {
     const processId = 'e1000000-0000-4000-8000-000000000001';
     queue(
