@@ -527,7 +527,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
                     </button>
                     {researchImportHasUnreachableRemainder ? (
                       <span className="text-[11px] text-amber-700">
-                        Maximum directory offset reached. Narrow the Research eligibility set to browse later records.
+                        Maximum directory offset reached (100,000). Narrow the Research eligibility set to browse a smaller result window.
                       </span>
                     ) : null}
                     <button type="button" className={SECONDARY} disabled={busy || researchImportLoading || researchImportPage >= researchImportMaxPage || (researchImportPage + 1) * RESEARCH_IMPORT_PAGE_SIZE >= researchImportTotal} onClick={() => { setResearchImportLoading(true); setResearchImportPage((value) => value + 1); }}>

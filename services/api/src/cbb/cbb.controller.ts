@@ -463,7 +463,6 @@ export class CbbController {
   @RequireFactoryScope()
   async importResearchDocument(@Req() request: FactoryOsRequest,@Body() body: ImportCbbResearchEvidenceDto) {
     const context=this.getAuthenticatedFactoryContext(request);
-    await this.cbbGovernanceService.assertTargetWriteAccess(context,body.target_type,body.target_id);
     return this.cbbEvidenceService.importResearchDocument(context,body);
   }
 

@@ -498,7 +498,7 @@ describe(
       expect(listImportableResearchDocuments).toHaveBeenCalledWith({ tenantId, factoryId, userId }, 25, undefined);
     });
 
-    it('checks target write ACL before importing a Research document in authenticated scope', async () => {
+    it('delegates Research import so target ACL is rechecked inside the service transaction', async () => {
       const body = {
         source_id: '11111111-1111-4111-8111-111111111111',
         document_id: '22222222-2222-4222-8222-222222222222',
@@ -507,7 +507,7 @@ describe(
       const result = { evidence: { state: 'PROPOSED', visibility: 'RESTRICTED' }, link: {} };
       importResearchDocument.mockResolvedValue(result);
       await expect(controller.importResearchDocument(request, body as never)).resolves.toBe(result);
-      expect(assertTargetWriteAccess).toHaveBeenCalledWith({ tenantId, factoryId, userId }, 'ENTITY', processId);
+      expect(assertTargetWriteAccess).not.toHaveBeenCalled();
       expect(importResearchDocument).toHaveBeenCalledWith({ tenantId, factoryId, userId }, body);
     });
 
