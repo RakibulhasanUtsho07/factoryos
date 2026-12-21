@@ -156,6 +156,11 @@ CREATE TRIGGER business_cbb_rollback_request_guard
 BEFORE UPDATE ON business_cbb_rollback_requests
 FOR EACH ROW EXECUTE FUNCTION factoryos_cbb_guard_rollback_request_update();
 
+DROP TRIGGER IF EXISTS business_cbb_rollback_requests_no_delete ON business_cbb_rollback_requests;
+CREATE TRIGGER business_cbb_rollback_requests_no_delete
+BEFORE DELETE ON business_cbb_rollback_requests
+FOR EACH ROW EXECUTE FUNCTION factoryos_cbb_reject_governance_history_mutation();
+
 DROP TRIGGER IF EXISTS business_cbb_rollback_owner_requirements_immutable ON business_cbb_rollback_owner_requirements;
 CREATE TRIGGER business_cbb_rollback_owner_requirements_immutable
 BEFORE UPDATE OR DELETE ON business_cbb_rollback_owner_requirements
