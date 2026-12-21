@@ -119,6 +119,7 @@ BEGIN
   IF position('CBB_EVIDENCE_REVIEW_IS_NOT_PROPOSED' IN pg_get_functiondef('public.factoryos_cbb_guard_evidence_review_decision_insert()'::regprocedure)) = 0
      OR position('CBB_EVIDENCE_REVIEW_REVISION_IS_NOT_LATEST' IN pg_get_functiondef('public.factoryos_cbb_guard_evidence_review_decision_insert()'::regprocedure)) = 0
      OR position('CBB_EVIDENCE_REVIEW_REQUIRES_INDEPENDENT_REVIEWER' IN pg_get_functiondef('public.factoryos_cbb_guard_evidence_review_decision_insert()'::regprocedure)) = 0
+     OR position('CBB_EVIDENCE_REVIEW_SOURCE_KEY_REQUIRED' IN pg_get_functiondef('public.factoryos_cbb_guard_evidence_review_decision_insert()'::regprocedure)) = 0
      OR position('CBB_EVIDENCE_REVIEW_RESEARCH_RIGHTS_OR_DIGEST_REQUIRED' IN pg_get_functiondef('public.factoryos_cbb_guard_evidence_review_decision_insert()'::regprocedure)) = 0
      OR position('CBB_EVIDENCE_REVIEW_RESEARCH_AUTHENTICITY_REVIEW_REQUIRED' IN pg_get_functiondef('public.factoryos_cbb_guard_evidence_review_decision_insert()'::regprocedure)) = 0
      OR position('CBB_EVIDENCE_REVIEW_DECISIONS_ARE_APPEND_ONLY' IN pg_get_functiondef('public.factoryos_cbb_reject_evidence_review_decision_mutation()'::regprocedure)) = 0 THEN
