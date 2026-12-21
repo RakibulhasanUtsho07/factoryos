@@ -437,6 +437,7 @@ describe(
         getBusinessModelMock.mockResolvedValue({
           tenantId,
           factoryId,
+          blueprint: { id: 'blueprint-id' },
           currentVersion: {
             id: 'cbb-version-1',
             version: '1',
