@@ -397,12 +397,29 @@ describe('CbbEvidenceService', () => {
     expect(sql).toContain("auth.reviewed_by IS DISTINCT FROM auth.checked_by");
     expect(sql).toMatch(/SELECT c\.id,c\.provider,c\.verification_status,c\.checked_by,c\.checked_at/);
     expect(sql).toContain("ORDER BY c.checked_at DESC,c.id DESC LIMIT 1");
-    expect(sql).toContain("COUNT(*) OVER()::int AS total_count");
+    expect(sql).toContain("WITH eligible AS");
+    expect(sql).toContain("SELECT COUNT(*)::int AS total_count FROM eligible");
+    expect(sql).toContain("FROM totals LEFT JOIN page ON TRUE");
     expect(sql).toContain("LIMIT $2 OFFSET $3");
     expect(query.mock.calls[0]?.[1]).toEqual([tenantId, 11, 20]);
     expect(sql).toContain('research_source_document_content');
     expect(sql).not.toContain('raw_content');
     expect(sql).not.toContain('SELECT d.extracted_text');
+  });
+
+  it('returns the exact eligible total when a requested page is beyond the final record', async () => {
+    query.mockResolvedValueOnce({ rows: [{ total_count: 240, document_id: null }] } as never);
+
+    const result = await service.listImportableResearchDocuments(
+      { tenantId, factoryId, userId }, 100, 100000,
+    );
+
+    expect(result).toEqual({
+      items: [], total: 240, truncated: false, limit: 100, offset: 100000,
+    });
+    const sql = String(query.mock.calls[0]?.[0]);
+    expect(sql).toContain('FROM totals LEFT JOIN page ON TRUE');
+    expect(query.mock.calls[0]?.[1]).toEqual([tenantId, 101, 100000]);
   });
 
   it('aborts the Research import transaction when the target write ACL is denied', async () => {
