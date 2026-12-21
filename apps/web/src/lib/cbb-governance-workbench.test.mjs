@@ -486,43 +486,66 @@ test("conflict decisions reject missing evidence for RESOLVE, short reasons and 
   assert.equal(calls.length, 0);
 });
 
-test("staleness scan and version-fenced review decisions use exact backend DTOs", async () => {
+test("staleness scans and owner reconfirmation use exact backend routes and payload names", async () => {
   const { client, calls } = createClient();
-  await client.scanStaleness({ thresholdDays: 180 });
+  await client.listStalenessPolicies();
+  await client.updateStalenessPolicy({ targetType: "PROCESS", staleAfterDays: 180 });
+  await client.listStalenessOwnerInbox();
+  await client.scanStaleness();
   await client.decideStaleness({
     reviewId: PROCESS_ID,
     action: "MARK_STALE",
     expectedVersion: 4,
-    reason: "No supporting source evidence has been refreshed for this review period.",
+    reason: "No current accepted supporting source evidence exists for this review period.",
+  });
+  await client.decideStalenessOwnerTask({
+    requestId: PROCESS_ID,
+    action: "RECONFIRM",
+    expectedRequestVersion: 1,
+    reason: "I reviewed the current operating process and reconfirm this remains accurate.",
   });
   assert.deepEqual(calls, [
+    { path: "/v1/business-model/staleness/policies", options: {} },
     {
-      path: "/v1/business-model/staleness/scan",
-      options: { method: "POST", body: { threshold_days: 180 } },
+      path: "/v1/business-model/staleness/policies/PROCESS",
+      options: { method: "PUT", body: { stale_after_days: 180 } },
     },
+    { path: "/v1/business-model/staleness/owner-inbox", options: {} },
+    { path: "/v1/business-model/staleness/scan", options: { method: "POST", body: {} } },
     {
       path: "/v1/business-model/staleness/" + PROCESS_ID + "/decision",
-      options: {
-        method: "POST",
-        body: {
-          action: "MARK_STALE",
-          expected_version: 4,
-          reason: "No supporting source evidence has been refreshed for this review period.",
-        },
-      },
+      options: { method: "POST", body: {
+        action: "MARK_STALE",
+        expected_version: 4,
+        reason: "No current accepted supporting source evidence exists for this review period.",
+      }},
+    },
+    {
+      path: "/v1/business-model/staleness/owner-inbox/" + PROCESS_ID + "/decision",
+      options: { method: "POST", body: {
+        action: "RECONFIRM",
+        expected_request_version: 1,
+        reason: "I reviewed the current operating process and reconfirm this remains accurate.",
+      }},
     },
   ]);
 });
 
-test("staleness scan and review decisions reject invalid bounds, actions and reasons", async () => {
+test("staleness policy and owner decisions reject invalid types, bounds, versions and reasons", async () => {
   const { client, calls } = createClient();
-  await assert.rejects(client.scanStaleness({ thresholdDays: 0 }), /between 1 and 3650/i);
-  await assert.rejects(client.scanStaleness({ thresholdDays: 3651 }), /between 1 and 3650/i);
+  await assert.rejects(client.updateStalenessPolicy({ targetType: "BLUEPRINT", staleAfterDays: 30 }), /Staleness target type/i);
+  await assert.rejects(client.updateStalenessPolicy({ targetType: "PROCESS", staleAfterDays: 0 }), /between 1 and 3650/i);
   await assert.rejects(client.decideStaleness({
-    reviewId: PROCESS_ID, action: "APPROVE", expectedVersion: 1, reason: "A sufficiently long reason.",
+    reviewId: PROCESS_ID, action: "RECONFIRM", expectedVersion: 1, reason: "A sufficiently long reason.",
   }), /Staleness action/i);
-  await assert.rejects(client.decideStaleness({
-    reviewId: PROCESS_ID, action: "RECONFIRM", expectedVersion: 1, reason: "short",
+  await assert.rejects(client.decideStalenessOwnerTask({
+    requestId: PROCESS_ID, action: "APPROVE", expectedRequestVersion: 1, reason: "A sufficiently long reason.",
+  }), /Owner decision/i);
+  await assert.rejects(client.decideStalenessOwnerTask({
+    requestId: PROCESS_ID, action: "RECONFIRM", expectedRequestVersion: 0, reason: "A sufficiently long reason.",
+  }), /Expected owner request version/i);
+  await assert.rejects(client.decideStalenessOwnerTask({
+    requestId: PROCESS_ID, action: "MARK_STALE", expectedRequestVersion: 1, reason: "short",
   }), /10-2000/i);
   assert.equal(calls.length, 0);
 });
@@ -706,47 +729,67 @@ test("conflict decisions reject missing resolution evidence, stale versions and 
   assert.equal(calls.length, 0);
 });
 
-test("staleness scan and versioned review decision use exact backend routes and payload names", async () => {
+test("staleness scans and owner reconfirmation use exact backend routes and payload names", async () => {
   const { client, calls } = createClient();
-  await client.scanStaleness({ thresholdDays: 180 });
+  await client.listStalenessPolicies();
+  await client.updateStalenessPolicy({ targetType: "PROCESS", staleAfterDays: 180 });
+  await client.listStalenessOwnerInbox();
+  await client.scanStaleness();
   await client.decideStaleness({
     reviewId: PROCESS_ID,
     action: "MARK_STALE",
     expectedVersion: 4,
-    reason: "No supporting source evidence has been refreshed for this review period.",
+    reason: "No current accepted supporting source evidence exists for this review period.",
+  });
+  await client.decideStalenessOwnerTask({
+    requestId: PROCESS_ID,
+    action: "RECONFIRM",
+    expectedRequestVersion: 1,
+    reason: "I reviewed the current operating process and reconfirm this remains accurate.",
   });
   assert.deepEqual(calls, [
+    { path: "/v1/business-model/staleness/policies", options: {} },
     {
-      path: "/v1/business-model/staleness/scan",
-      options: { method: "POST", body: { threshold_days: 180 } },
+      path: "/v1/business-model/staleness/policies/PROCESS",
+      options: { method: "PUT", body: { stale_after_days: 180 } },
     },
+    { path: "/v1/business-model/staleness/owner-inbox", options: {} },
+    { path: "/v1/business-model/staleness/scan", options: { method: "POST", body: {} } },
     {
       path: "/v1/business-model/staleness/" + PROCESS_ID + "/decision",
-      options: {
-        method: "POST",
-        body: {
-          action: "MARK_STALE",
-          expected_version: 4,
-          reason: "No supporting source evidence has been refreshed for this review period.",
-        },
-      },
+      options: { method: "POST", body: {
+        action: "MARK_STALE",
+        expected_version: 4,
+        reason: "No current accepted supporting source evidence exists for this review period.",
+      }},
+    },
+    {
+      path: "/v1/business-model/staleness/owner-inbox/" + PROCESS_ID + "/decision",
+      options: { method: "POST", body: {
+        action: "RECONFIRM",
+        expected_request_version: 1,
+        reason: "I reviewed the current operating process and reconfirm this remains accurate.",
+      }},
     },
   ]);
 });
 
-test("staleness scans and decisions reject bounds, actions and reasons the backend rejects", async () => {
+test("staleness policy and owner decisions reject invalid types, bounds, versions and reasons", async () => {
   const { client, calls } = createClient();
-  await assert.rejects(client.scanStaleness({ thresholdDays: 0 }), /between 1 and 3650/i);
-  await assert.rejects(client.scanStaleness({ thresholdDays: 3651 }), /between 1 and 3650/i);
+  await assert.rejects(client.updateStalenessPolicy({ targetType: "BLUEPRINT", staleAfterDays: 30 }), /Staleness target type/i);
+  await assert.rejects(client.updateStalenessPolicy({ targetType: "PROCESS", staleAfterDays: 0 }), /between 1 and 3650/i);
   await assert.rejects(client.decideStaleness({
-    reviewId: PROCESS_ID, action: "APPROVE", expectedVersion: 1, reason: "A sufficiently long reason.",
+    reviewId: PROCESS_ID, action: "RECONFIRM", expectedVersion: 1, reason: "A sufficiently long reason.",
   }), /Staleness action/i);
-  await assert.rejects(client.decideStaleness({
-    reviewId: PROCESS_ID, action: "RECONFIRM", expectedVersion: 1, reason: "short",
+  await assert.rejects(client.decideStalenessOwnerTask({
+    requestId: PROCESS_ID, action: "APPROVE", expectedRequestVersion: 1, reason: "A sufficiently long reason.",
+  }), /Owner decision/i);
+  await assert.rejects(client.decideStalenessOwnerTask({
+    requestId: PROCESS_ID, action: "RECONFIRM", expectedRequestVersion: 0, reason: "A sufficiently long reason.",
+  }), /Expected owner request version/i);
+  await assert.rejects(client.decideStalenessOwnerTask({
+    requestId: PROCESS_ID, action: "MARK_STALE", expectedRequestVersion: 1, reason: "short",
   }), /10-2000/i);
-  await assert.rejects(client.decideStaleness({
-    reviewId: PROCESS_ID, action: "RECONFIRM", expectedVersion: 0, reason: "A sufficiently long reason.",
-  }), /Expected staleness version/i);
   assert.equal(calls.length, 0);
 });
 

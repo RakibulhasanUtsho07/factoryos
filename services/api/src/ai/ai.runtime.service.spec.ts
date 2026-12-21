@@ -437,6 +437,7 @@ describe(
         getBusinessModelMock.mockResolvedValue({
           tenantId,
           factoryId,
+          blueprint: { id: 'blueprint-id' },
           currentVersion: {
             id: 'cbb-version-1',
             version: '1',
@@ -490,6 +491,9 @@ describe(
                 state: 'VERIFIED',
                 content_hash: 'hash',
                 visibility: 'INTERNAL',
+                retrieval_relevance_factor: 0.25,
+                stale_supporting_target_count: 1,
+                freshness_status: 'REDUCED',
               },
             ],
           })
@@ -543,6 +547,18 @@ describe(
         expect(
           result.contextPackage.packageHash,
         ).toHaveLength(64);
+        const contextInsert = databaseQueryMock.mock.calls.find(([sql]) =>
+          String(sql).includes('INSERT INTO ai_context_packages'),
+        );
+        expect(contextInsert?.[1]).toEqual(expect.arrayContaining([
+          expect.stringContaining('retrievalRelevanceFactor'),
+        ]));
+        const evidenceSelection = databaseQueryMock.mock.calls.find(([sql]) =>
+          String(sql).includes('FROM business_evidence e'),
+        );
+        expect(evidenceSelection?.[0]).toContain('retrieval_relevance_factor');
+        expect(evidenceSelection?.[0]).toContain('ORDER BY');
+        expect(evidenceSelection?.[0]).toContain('l.link_type=\'SUPPORTS\'');
       },
     );
 

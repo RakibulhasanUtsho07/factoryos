@@ -17,13 +17,19 @@ export class GrantCbbAccessDto {
   @IsIn([...CBB_ACCESS_LEVELS]) access_level!: (typeof CBB_ACCESS_LEVELS)[number];
 }
 
-export class ScanCbbStalenessDto {
-  @Type(() => Number) @IsInt() @Min(1) @Max(3650) threshold_days!: number;
+export class UpdateCbbStalenessPolicyDto {
+  @Type(() => Number) @IsInt() @Min(1) @Max(3650) stale_after_days!: number;
 }
 
 export class DecideCbbStalenessDto {
-  @IsIn(['MARK_STALE', 'RECONFIRM', 'DISMISS']) action!: 'MARK_STALE' | 'RECONFIRM' | 'DISMISS';
+  @IsIn(['MARK_STALE', 'DISMISS']) action!: 'MARK_STALE' | 'DISMISS';
   @Type(() => Number) @IsInt() @Min(1) expected_version!: number;
+  @IsString() @MaxLength(2000) reason!: string;
+}
+
+export class DecideCbbOwnerReconfirmationDto {
+  @IsIn(['RECONFIRM', 'MARK_STALE']) action!: 'RECONFIRM' | 'MARK_STALE';
+  @Type(() => Number) @IsInt() @Min(1) expected_request_version!: number;
   @IsString() @MaxLength(2000) reason!: string;
 }
 
