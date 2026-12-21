@@ -1127,7 +1127,7 @@ export class CbbGovernanceService {
       const ownersResult = await client.query<DbRow>(
         `SELECT p.id::text AS process_id,p.blueprint_version_id::text AS process_version_id,
            p.name AS process_name,a.role_id::text AS role_id,r.code AS role_code,
-           COUNT(DISTINCT tm.user_id)::int AS active_owner_members
+           COUNT(DISTINCT u.id)::int AS active_owner_members
          FROM business_processes p
          LEFT JOIN business_acl a
            ON a.tenant_id=p.tenant_id AND a.factory_id=p.factory_id
@@ -1138,6 +1138,7 @@ export class CbbGovernanceService {
            ON ur.role_id=a.role_id AND (ur.factory_id IS NULL OR ur.factory_id=p.factory_id)
          LEFT JOIN tenant_memberships tm
            ON tm.id=ur.membership_id AND tm.tenant_id=p.tenant_id AND tm.status='ACTIVE'
+         LEFT JOIN users u ON u.id=tm.user_id AND u.status='ACTIVE'
          WHERE p.tenant_id=$1 AND p.factory_id=$2
            AND p.blueprint_version_id=ANY($3::uuid[])
          GROUP BY p.id,p.blueprint_version_id,p.name,a.role_id,r.code
@@ -1231,6 +1232,7 @@ export class CbbGovernanceService {
              AND (ur.factory_id IS NULL OR ur.factory_id=r.factory_id)
            JOIN tenant_memberships tm ON tm.id=ur.membership_id
              AND tm.tenant_id=r.tenant_id AND tm.user_id=$3 AND tm.status='ACTIVE'
+           JOIN users u ON u.id=tm.user_id AND u.status='ACTIVE'
            WHERE q.request_id=r.id AND q.tenant_id=r.tenant_id AND q.factory_id=r.factory_id
          ))
        ORDER BY r.requested_at DESC,r.id DESC LIMIT 100`,
@@ -1248,6 +1250,7 @@ export class CbbGovernanceService {
            SELECT 1 FROM user_roles ur
            JOIN tenant_memberships tm ON tm.id=ur.membership_id
              AND tm.tenant_id=q.tenant_id AND tm.user_id=$3 AND tm.status='ACTIVE'
+           JOIN users u ON u.id=tm.user_id AND u.status='ACTIVE'
            WHERE ur.role_id=q.role_id AND (ur.factory_id IS NULL OR ur.factory_id=q.factory_id)
          ) AS can_approve
        FROM business_cbb_rollback_owner_requirements q
@@ -1286,6 +1289,15 @@ export class CbbGovernanceService {
     const reason = this.requiredText(dto.reason, 'reason', 2000);
     if (reason.length < 10) throw new BadRequestException('Approval reason must contain at least 10 characters');
     return this.database.transaction({ tenantId: scope.tenantId, userId: scope.userId }, async (client: PoolClient) => {
+      const blueprintResult = await client.query<DbRow>(
+        `SELECT id::text AS id,current_version_id::text AS current_version_id
+         FROM business_blueprints WHERE tenant_id=$1 AND factory_id=$2 AND status='ACTIVE' FOR SHARE`,
+        [scope.tenantId, scope.factoryId],
+      );
+      const activeBlueprint = blueprintResult.rows[0];
+      if (!activeBlueprint?.id || !activeBlueprint.current_version_id) {
+        throw new NotFoundException('Active CBB blueprint/version was not found');
+      }
       const requestResult = await client.query<DbRow>(
         `SELECT id::text AS id,blueprint_id::text AS blueprint_id,
            from_version_id::text AS from_version_id,restore_version_id::text AS restore_version_id,
@@ -1302,12 +1314,8 @@ export class CbbGovernanceService {
       if (String(request.status) !== 'PENDING') {
         throw new ConflictException('Only pending rollback requests can receive owner decisions');
       }
-      const blueprintResult = await client.query<DbRow>(
-        `SELECT current_version_id::text AS current_version_id FROM business_blueprints
-         WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 AND status='ACTIVE' FOR SHARE`,
-        [request.blueprint_id, scope.tenantId, scope.factoryId],
-      );
-      if (String(blueprintResult.rows[0]?.current_version_id ?? '') !== String(request.from_version_id)) {
+      if (String(activeBlueprint.id) !== String(request.blueprint_id)
+        || String(activeBlueprint.current_version_id) !== String(request.from_version_id)) {
         const stale = await client.query<DbRow>(
           `UPDATE business_cbb_rollback_requests SET status='STALE',version=version+1
            WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 AND status='PENDING'
@@ -1318,7 +1326,7 @@ export class CbbGovernanceService {
           tenantId: scope.tenantId, factoryId: scope.factoryId, actorUserId: scope.userId,
           eventType: 'BUSINESS_MODEL_ROLLBACK', action: 'OWNER_APPROVAL_REQUEST_STALE',
           resourceType: 'CBB_ROLLBACK_REQUEST', resourceId: requestId,
-          payload: { fromVersionId: request.from_version_id, currentVersionId: blueprintResult.rows[0]?.current_version_id ?? null },
+          payload: { fromVersionId: request.from_version_id, currentVersionId: activeBlueprint.current_version_id },
         });
         return stale.rows[0] ?? { id: requestId, status: 'STALE', version: Number(request.version) + 1 };
       }
@@ -1339,6 +1347,7 @@ export class CbbGovernanceService {
         `SELECT 1 FROM tenant_memberships tm
          JOIN user_roles ur ON ur.membership_id=tm.id
          JOIN roles r ON r.id=ur.role_id AND r.tenant_id=tm.tenant_id
+         JOIN users u ON u.id=tm.user_id AND u.status='ACTIVE'
          JOIN business_acl a ON a.role_id=ur.role_id AND a.tenant_id=tm.tenant_id
            AND a.factory_id=$3 AND a.target_type='PROCESS' AND a.target_id=$4
            AND a.field_name IS NULL AND a.access_level='OWNER'
@@ -1505,7 +1514,7 @@ export class CbbGovernanceService {
       await this.assertTargetWriteAccessInClient(client, scope, 'BLUEPRINT', String(blueprint.id));
       const approvalRequestResult = await client.query<DbRow>(
         `SELECT id::text AS id,status,version,from_version_id::text AS from_version_id,
-           restore_version_id::text AS restore_version_id,reason
+           restore_version_id::text AS restore_version_id,reason,correlation_id::text AS correlation_id
          FROM business_cbb_rollback_requests
          WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 AND blueprint_id=$4 FOR UPDATE`,
         [dto.approval_request_id, scope.tenantId, scope.factoryId, blueprint.id],
@@ -1513,7 +1522,9 @@ export class CbbGovernanceService {
       const approvalRequest = approvalRequestResult.rows[0];
       if (!approvalRequest || String(approvalRequest.status) !== 'APPROVED'
         || String(approvalRequest.from_version_id) !== currentVersionId
-        || String(approvalRequest.restore_version_id) !== dto.source_version_id) {
+        || String(approvalRequest.restore_version_id) !== dto.source_version_id
+        || String(approvalRequest.reason) !== reason
+        || String(approvalRequest.correlation_id ?? '') !== String(dto.correlation_id ?? '')) {
         throw new ConflictException({
           code: 'CBB_ROLLBACK_OWNER_APPROVAL_REQUIRED',
           message: 'A fully owner-approved request matching the current and restoration versions is required',
