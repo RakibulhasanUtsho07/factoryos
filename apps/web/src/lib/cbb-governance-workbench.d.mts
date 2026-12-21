@@ -55,6 +55,9 @@ export interface CbbGovernanceClient {
   listProcesses(): Promise<unknown>;
   getProcess(query: CbbProcessQuery): Promise<unknown>;
   listVersions(): Promise<unknown>;
+  listAccessTargets(): Promise<unknown>;
+  listImportableResearchDocuments(query?: { limit?: number; offset?: number }): Promise<unknown>;
+  importResearchDocument(input: CbbImportResearchEvidenceInput): Promise<unknown>;
   listEvidence(query?: CbbEvidenceQuery): Promise<unknown>;
   listRestrictedEvidence(query?: CbbEvidenceQuery): Promise<unknown>;
   getEvidenceHistory(input: CbbEvidenceHistoryQuery): Promise<unknown>;
@@ -250,3 +253,12 @@ export interface CbbCreateBusinessFeedbackInput {
 }
 
 export const cbbFeedbackSubjectTypes: readonly CbbFeedbackSubjectType[];
+
+export interface CbbImportResearchEvidenceInput {
+  sourceId: string;
+  documentId: string;
+  targetType: CbbTargetType;
+  targetId: string;
+  linkType: CbbEvidenceLinkType;
+  reason?: string;
+}

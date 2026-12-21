@@ -34,6 +34,8 @@ All routes below are under `/v1/business-model` and require the relevant IAM per
 | `GET /versions` and `GET /versions/:versionId/map` | `ai.business.read` | Inspect blueprint version history and a selected version's graph. |
 | `GET /conflicts` | `ai.business.read` | Filter and page through conflict reviews. |
 | `GET /conflicts/:conflictId/history` | `ai.business.read` | Read append-only conflict decision history. |
+| `GET /evidence/research-sources` | `ai.business.review` AND `research.review` | List only currently eligible Research source documents, with bounded pagination. |
+| `POST /evidence/research-import` | `ai.business.review` AND `research.review` | Revalidate current Research rights/authenticity and the target write ACL, then atomically create restricted evidence, its target link, and audit events. |
 | `POST /conflicts/:conflictId/decision` | `ai.business.review` | Resolve or dismiss an open conflict using its expected version. |
 
 Evidence list results must apply the same tenant, factory, visibility, and target predicates to both the count and item queries. Returned evidence links must be limited to the requested graph target when a target filter is supplied.
@@ -66,3 +68,22 @@ Round 26 adds role-aware visibility, staleness review, canonical terminology ali
 ## Boundaries
 
 This slice provides backend provenance, versioning, and conflict governance. It does not imply that an external crawler, source authenticity verification service, legal rights review, human review UI, or SRS-wide end-to-end acceptance is delivered unless those are separately implemented and tested.
+
+
+## Governed import from the Research source registry
+
+The CBB evidence workbench can import a Research source document's **provenance metadata only**. The directory and import endpoints require both factory-scoped `ai.business.review` and `research.review`; loading the ACL-filtered target directory additionally requires `ai.business.read`. It does not copy document bytes or extracted text. The import is available only to a reviewer in the authenticated tenant/factory context and requires all of the following to be current at the time of the transaction:
+
+- The Research source is tenant-owned, APPROVED, has a non-empty rights basis, uses an allowed reuse licence, and has full-text storage permission enabled.
+- The selected document is STORED, has a matching current source revision and rights version, and still has its protected content row.
+- The latest authenticity check for that exact source/rights snapshot is VERIFIED and has an ACCEPT decision from a reviewer other than the checker.
+- The selected CBB target is writable and belongs to the active blueprint version.
+
+The source row is locked while the document, rights and authenticity gates are revalidated and the CBB evidence plus target link and audit events are committed in one transaction. The selected target's write ACL is revalidated inside that same transaction under a target-scoped advisory lock. ACL grant and revoke operations take the same lock before mutating grant rows, so a concurrent revoke cannot pass between authorization and evidence-link creation. A newer authenticity check that is pending, rejected or non-verified blocks import even when an older check was accepted. Repeated imports of the same immutable document snapshot are idempotent; a conflicting source version or digest is rejected.
+
+Imported evidence is always **PROPOSED** and **RESTRICTED**. The Research authenticity acceptance establishes a provider identity match; it does not establish the truth of a claim about a CBB process or entity. The import stores the document digest, extracted-text digest, parser version and review provenance but never the document content. A CBB reviewer must assess and link the evidence through the normal governance lifecycle. Rights revocation later purges the Research document content according to the Research source lifecycle; the restricted CBB provenance record remains a digest-only historical receipt, not an entitlement to retrieve or reuse the document.
+
+API additions: GET /v1/business-model/evidence/research-sources (reviewer-only eligible document directory) and POST /v1/business-model/evidence/research-import (reviewer-only atomic import and target linkage).
+
+
+The eligible-document directory is paged with a maximum page size of 100 and a bounded offset (0–100,000). Its window count returns the exact total independently of the current page, so clients can distinguish a genuinely empty registry from a later page. The UI provides previous/next controls and retains the same tenant/factory and eligibility filters on every page.

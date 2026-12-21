@@ -107,6 +107,42 @@ export function createCbbGovernanceClient({ request }) {
       return sessionRequest(root + "/versions");
     },
 
+    async listAccessTargets() {
+      return sessionRequest(root + "/access/targets");
+    },
+
+    async listImportableResearchDocuments({ limit: limitInput = 50, offset: offsetInput = 0 } = {}) {
+      const limit = boundedInteger(limitInput, "Research import page limit", 1, 100);
+      const offset = boundedInteger(offsetInput, "Research import offset", 0, 100000);
+      return sessionRequest(root + "/evidence/research-sources" + queryString([["limit", limit], ["offset", offset]]));
+    },
+
+    async importResearchDocument({
+      sourceId: sourceIdInput,
+      documentId: documentIdInput,
+      targetType: targetTypeInput,
+      targetId: targetIdInput,
+      linkType: linkTypeInput,
+      reason: reasonInput,
+    } = {}) {
+      const sourceId = uuid(sourceIdInput, "Research source ID");
+      const documentId = uuid(documentIdInput, "Research document ID");
+      const targetType = enumValue(targetTypeInput, TARGET_TYPES, "Evidence target type");
+      if (!targetType) throw new Error("Evidence target type is required.");
+      const targetId = uuid(targetIdInput, "Evidence target ID");
+      const linkType = enumValue(linkTypeInput, EVIDENCE_LINK_TYPES, "Evidence link type");
+      if (!linkType) throw new Error("Evidence link type is required.");
+      const reason = reasonInput === undefined || reasonInput === null ? undefined : String(reasonInput).trim();
+      if (reason && reason.length > 1000) throw new Error("Research import reason cannot exceed 1000 characters.");
+      return sessionRequest(root + "/evidence/research-import", {
+        method: "POST",
+        body: {
+          source_id: sourceId, document_id: documentId, target_type: targetType,
+          target_id: targetId, link_type: linkType, ...(reason ? { reason } : {}),
+        },
+      });
+    },
+
     async listEvidence({
       state: stateInput,
       sourceType: sourceTypeInput,
