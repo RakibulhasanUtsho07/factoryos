@@ -124,7 +124,7 @@ const filterConflictResult = jest.fn(async (_tenantId: string, _factoryId: strin
 const filterEvidenceResult = jest.fn(async (_tenantId: string, _factoryId: string, _userId: string, result: unknown) => result);
 const listStaleness = jest.fn(async () => []);
 const listRollbackEvents = jest.fn(async () => []);
-const rollbackToVersion = jest.fn(async (_scope: unknown, _dto: unknown) => ({ version: { id: proposalId, number: 4 } }));
+const rollbackToVersion = jest.fn(async (_scope: unknown, _dto: unknown) => ({}));
 const listRollbackRequests = jest.fn(async () => []);
 const createRollbackRequest = jest.fn(async () => ({ status: 'PENDING' }));
 const decideRollbackRequest = jest.fn(async () => ({ status: 'APPROVED' }));
