@@ -132,6 +132,77 @@ export class NotificationInboxService {
     },{tenantId:c.tenantId,userId:null,requestId:event.id,traceId:c.correlationId});
   }
 
+  async enqueueCbbStaleness(event:OutboxEvent){
+    const c=this.eventScope(event);
+    const p=event.payload;
+    const reviewId=this.requiredUuid(p.staleness_review_id,'staleness_review_id');
+    const blueprintId=this.requiredUuid(p.blueprint_id,'blueprint_id');
+    const blueprintVersionId=this.requiredUuid(p.blueprint_version_id,'blueprint_version_id');
+    const targetId=this.requiredUuid(p.target_id,'target_id');
+    const targetType=this.requiredText(p.target_type,'target_type',30).toUpperCase();
+    if(!['ENTITY','RELATION','PROCESS','PROCESS_STEP','RULE','TERM','EXCEPTION'].includes(targetType))
+      throw new Error('Unsupported CBB staleness notification target type');
+    const reviewVersion=this.positiveInt(p.review_version,'review_version');
+    const thresholdDays=this.positiveInt(p.threshold_days,'threshold_days');
+    const body=`CBB ${targetType.toLowerCase().replace(/_/g,' ')} ${targetId} has aging accepted support. Add newer supporting evidence, obtain an independent ACCEPT decision, then reconfirm ownership.`;
+    return this.database.transaction(async client=>{
+      const currentReview=await client.query<Row>(
+        `SELECT id::text AS id FROM business_cbb_staleness_reviews
+         WHERE id=$1::uuid AND tenant_id=$2::uuid AND factory_id=$3::uuid
+           AND blueprint_id=$4::uuid AND blueprint_version_id=$5::uuid
+           AND target_type=$6 AND target_id=$7::uuid AND review_version=$8
+           AND review_status='OPEN' AND owner_notification_event_id=$9::uuid
+         FOR UPDATE`,
+        [reviewId,c.tenantId,c.factoryId,blueprintId,blueprintVersionId,targetType,targetId,reviewVersion,event.id]);
+      if(!currentReview.rows.length)
+        return {recipients:0,created:0,replayed:true,staleRequest:true};
+      const recipients=await client.query<Row>(
+        `WITH target_owner_grants AS (
+           SELECT role_id FROM business_acl
+            WHERE tenant_id=$1::uuid AND factory_id=$2::uuid AND target_type=$3
+              AND target_id=$4::uuid AND field_name IS NULL AND access_level='OWNER'
+         ), owner_grants AS (
+           SELECT role_id FROM target_owner_grants
+           UNION ALL
+           SELECT role_id FROM business_acl
+            WHERE tenant_id=$1::uuid AND factory_id=$2::uuid AND target_type='BLUEPRINT'
+              AND target_id=$5::uuid AND field_name IS NULL AND access_level='OWNER'
+              AND NOT EXISTS (SELECT 1 FROM target_owner_grants)
+         )
+         SELECT DISTINCT tm.user_id::text AS user_id
+         FROM owner_grants g
+         JOIN tenant_memberships tm ON tm.tenant_id=$1::uuid AND tm.status='ACTIVE'
+         JOIN users u ON u.id=tm.user_id AND u.status='ACTIVE'
+         JOIN user_roles ur ON ur.membership_id=tm.id AND ur.role_id=g.role_id
+           AND (ur.factory_id IS NULL OR ur.factory_id=$2::uuid)
+         ORDER BY tm.user_id::text`,
+        [c.tenantId,c.factoryId,targetType,targetId,blueprintId]);
+      if(!recipients.rows.length)throw new Error('No active OWNER ACL recipient is configured for this CBB target; owner notification remains retryable');
+      let created=0;
+      for(const recipient of recipients.rows){
+        const result=await client.query(
+          `INSERT INTO operational_notifications(
+             tenant_id,factory_id,recipient_user_id,source_event_id,source_event_type,aggregate_type,aggregate_id,
+             category,severity,title,body,action_required,row_version,payload,correlation_id)
+           VALUES($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7::uuid,'CBB_STALENESS','HIGH',
+             'CBB evidence requires owner reconfirmation',$8,TRUE,1,$9::jsonb,$10::uuid)
+           ON CONFLICT(tenant_id,factory_id,recipient_user_id,source_event_id) DO NOTHING`,
+          [c.tenantId,c.factoryId,String(recipient.user_id),event.id,event.eventType,event.aggregateType,
+            targetId,body,JSON.stringify({staleness_review_id:reviewId,review_version:reviewVersion,
+              blueprint_id:blueprintId,blueprint_version_id:blueprintVersionId,target_type:targetType,
+              target_id:targetId,threshold_days:thresholdDays,source_event_id:event.id}),c.correlationId]);
+        created+=result.rowCount??0;
+      }
+      await client.query(
+        `UPDATE business_cbb_staleness_reviews
+         SET owner_notification_status='ENQUEUED'
+         WHERE id=$1::uuid AND tenant_id=$2::uuid AND factory_id=$3::uuid
+           AND owner_notification_event_id=$4::uuid AND review_version=$5`,
+        [reviewId,c.tenantId,c.factoryId,event.id,reviewVersion]);
+      return {recipients:recipients.rows.length,created,replayed:created===0};
+    },{tenantId:c.tenantId,userId:null,requestId:event.id,traceId:c.correlationId});
+  }
+
   async listInbox(c:NotificationContext,limitRaw?:number,status?:string){
     this.scope(c);
     const limit=limitRaw??50;

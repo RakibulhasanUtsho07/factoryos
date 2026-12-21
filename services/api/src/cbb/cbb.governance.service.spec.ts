@@ -13,6 +13,8 @@ const transaction = jest.fn(async (_context: unknown, callback: (client: PoolCli
 const database = { query, transaction };
 const recordWithClient = jest.fn<(client: PoolClient, input: unknown) => Promise<string>>();
 const auditService = { recordWithClient };
+const assertCurrentAcceptedSupportingEvidence = jest.fn<(...args: unknown[]) => Promise<void>>();
+const evidenceAdmissibilityService = { assertCurrentAcceptedSupportingEvidence };
 
 describe('CbbGovernanceService', () => {
   const tenantId = 'faaab63d-c447-46ce-950d-deebdd7f5f30';
@@ -34,7 +36,9 @@ describe('CbbGovernanceService', () => {
     transaction.mockImplementation(async (_context: unknown, callback: (client: PoolClient) => Promise<unknown>) => callback(client));
     recordWithClient.mockReset();
     recordWithClient.mockResolvedValue('audit-event-id');
-    service = new CbbGovernanceService(database as never, auditService as never);
+    assertCurrentAcceptedSupportingEvidence.mockReset();
+    assertCurrentAcceptedSupportingEvidence.mockResolvedValue();
+    service = new CbbGovernanceService(database as never, auditService as never, evidenceAdmissibilityService as never);
   });
 
   const queue = (...results: TestResult[]) => {
@@ -105,7 +109,9 @@ describe('CbbGovernanceService', () => {
     queue(
       { rows: [{ id: blueprintId, current_version_id: versionId }] },
       { rows: [{ target_type: 'ENTITY', target_id: entityId, created_at: '2026-01-01T00:00:00Z', last_evidence_at: '2026-01-01T00:00:00Z' }] },
-      { rows: [] }, // staleness-review insert
+      { rows: [{ review_id: aclId, review_version: 1, owner_notification_event_id: null, owner_notification_status: 'PENDING' }] }, // create the open review
+      { rows: [{ event_id: '90000000-0000-4000-8000-000000000099' }] }, // outbox owner request
+      { rows: [] }, // bind request event to the staleness review
       { rows: [{ id: blueprintId }] }, // visibility gate: active blueprint
       { rows: [] }, // visibility gate: caller roles
       { rows: [] }, // visibility gate: blueprint grants
@@ -117,11 +123,63 @@ describe('CbbGovernanceService', () => {
     expect(result.candidateCount).toBe(1);
     expect(result.refreshedCount).toBe(1);
     expect(query.mock.calls[1]?.[0]).toContain('evidence_freshness');
+    expect(query.mock.calls[1]?.[0]).toContain("l.link_type='SUPPORTS'");
+    expect(query.mock.calls[1]?.[0]).toContain('business_evidence_review_decisions');
+    expect(query.mock.calls[1]?.[0]).toContain("rd.decision='ACCEPT'");
+    expect(query.mock.calls[1]?.[0]).toContain('newer.revision_no>e.revision_no');
     expect(query.mock.calls[2]?.[0]).toContain('INSERT INTO business_cbb_staleness_reviews');
+    expect(query.mock.calls[3]?.[0]).toContain('INSERT INTO outbox_events');
+    expect(query.mock.calls[3]?.[0]).toContain("'CBB.STALENESS_RECONFIRM_REQUESTED'");
+    expect(String(query.mock.calls[3]?.[1]?.[3])).toContain(`"staleness_review_id":"${aclId}"`);
+    expect(query.mock.calls[4]?.[0]).toContain("owner_notification_status='PENDING'");
     expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
       action: 'SCAN_STALE_EVIDENCE',
       payload: expect.objectContaining({ thresholdDays: 30, candidateCount: 1 }),
     }));
+  });
+
+  it('backfills the owner outbox for an existing open review that has no notification event', async () => {
+    queue(
+      { rows: [{ id: blueprintId, current_version_id: versionId }] },
+      { rows: [{ target_type: 'ENTITY', target_id: entityId, created_at: '2026-01-01T00:00:00Z', last_evidence_at: '2026-01-01T00:00:00Z' }] },
+      { rows: [] }, // existing OPEN review prevents the insert/upsert RETURNING row
+      { rows: [{ review_id: aclId, review_version: 2, owner_notification_event_id: null, owner_notification_status: 'PENDING' }] },
+      { rows: [{ event_id: '90000000-0000-4000-8000-000000000098' }] }, // backfill owner request
+      { rows: [{ id: aclId }] }, // bind outbox event
+      { rows: [{ id: blueprintId }] }, // visibility gate: active blueprint
+      { rows: [] }, // visibility gate: caller roles
+      { rows: [] }, // visibility gate: blueprint grants
+      { rows: [] }, // candidate ACL: caller roles
+      { rows: [] }, // candidate ACL: target grants
+    );
+    const result = await service.scanStaleness({ tenantId, factoryId, userId }, 30);
+
+    expect(result.notificationRequests).toBe(1);
+    expect(query.mock.calls[3]?.[0]).toContain('WHEN owner_notification_event_id IS NULL');
+    expect(query.mock.calls[3]?.[0]).toContain('RETURNING id::text AS review_id');
+    expect(query.mock.calls[4]?.[0]).toContain('INSERT INTO outbox_events');
+    expect(query.mock.calls[5]?.[0]).toContain('SET owner_notification_event_id=$1::uuid');
+  });
+
+  it('does not create a duplicate owner outbox event when an open review is already linked', async () => {
+    queue(
+      { rows: [{ id: blueprintId, current_version_id: versionId }] },
+      { rows: [{ target_type: 'ENTITY', target_id: entityId, created_at: '2026-01-01T00:00:00Z', last_evidence_at: '2026-01-01T00:00:00Z' }] },
+      { rows: [] }, // existing OPEN review prevents the insert/upsert RETURNING row
+      { rows: [{ review_id: aclId, review_version: 2,
+        owner_notification_event_id: '90000000-0000-4000-8000-000000000097', owner_notification_status: 'ENQUEUED' }] },
+      { rows: [{ id: blueprintId }] }, // visibility gate: active blueprint
+      { rows: [] }, // visibility gate: caller roles
+      { rows: [] }, // visibility gate: blueprint grants
+      { rows: [] }, // candidate ACL: caller roles
+      { rows: [] }, // candidate ACL: target grants
+    );
+    const result = await service.scanStaleness({ tenantId, factoryId, userId }, 30);
+
+    expect(result.notificationRequests).toBe(0);
+    expect(query.mock.calls[3]?.[0]).toContain('owner_notification_event_id IS NULL');
+    expect(query.mock.calls[4]?.[0]).not.toContain('INSERT INTO outbox_events');
+    expect(query).toHaveBeenCalledTimes(9);
   });
 
   it('converts a confirmed stale finding into a versioned SET_STATE proposal, not an in-place graph mutation', async () => {
@@ -151,6 +209,47 @@ describe('CbbGovernanceService', () => {
       action: 'MARK_STALE',
       payload: expect.objectContaining({ proposalId: result.proposalId }),
     }));
+  });
+
+  it('rejects reconfirmation by a non-owner before accepting any evidence', async () => {
+    queue(
+      { rows: [{ id: aclId, blueprint_id: blueprintId, blueprint_version_id: versionId,
+        target_type: 'ENTITY', target_id: entityId, review_status: 'OPEN', review_version: 1,
+        last_evidence_at: '2026-01-01T00:00:00Z', stale_threshold_days: 30 }] },
+      { rows: [] }, // target ACL lock
+      { rows: [] }, // blueprint ACL lock
+      { rows: [{ allowed: false }] }, // no OWNER assignment
+    );
+    await expect(service.decideStaleness(
+      { tenantId, factoryId, userId }, aclId,
+      { action: 'RECONFIRM', expected_version: 1, reason: 'Owner confirms current operational evidence' },
+    )).rejects.toThrow('Only the assigned CBB target owner may reconfirm stale evidence');
+    expect(assertCurrentAcceptedSupportingEvidence).not.toHaveBeenCalled();
+    expect(recordWithClient).not.toHaveBeenCalled();
+  });
+
+  it('requires a newer latest accepted SUPPORTS revision before an owner can reconfirm', async () => {
+    queue(
+      { rows: [{ id: aclId, blueprint_id: blueprintId, blueprint_version_id: versionId,
+        target_type: 'ENTITY', target_id: entityId, review_status: 'OPEN', review_version: 1,
+        last_evidence_at: '2026-01-01T00:00:00Z', stale_threshold_days: 30 }] },
+      { rows: [] }, // target ACL lock
+      { rows: [] }, // blueprint ACL lock
+      { rows: [{ allowed: true }] }, // assigned owner
+      { rows: [{ current_version_id: versionId }] },
+      { rows: [{ state: 'VERIFIED', created_at: '2025-12-01T00:00:00Z' }] },
+      { rows: [] }, // no newer accepted support evidence
+    );
+    await expect(service.decideStaleness(
+      { tenantId, factoryId, userId }, aclId,
+      { action: 'RECONFIRM', expected_version: 1, reason: 'Owner confirms current operational evidence' },
+    )).rejects.toMatchObject({ response: expect.objectContaining({
+      code: 'CBB_STALENESS_RECONFIRM_REQUIRES_NEW_ACCEPTED_SUPPORT',
+    }) });
+    expect(assertCurrentAcceptedSupportingEvidence).toHaveBeenCalledWith(client, expect.objectContaining({
+      tenantId, factoryId, blueprintId, blueprintVersionId: versionId, targetType: 'ENTITY', targetId: entityId,
+    }));
+    expect(recordWithClient).not.toHaveBeenCalled();
   });
 
   it('does not allow ambiguous aliases to bypass the tenant/factory canonical dictionary', async () => {

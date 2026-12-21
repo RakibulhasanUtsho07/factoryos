@@ -3,7 +3,7 @@ import { Module } from '@nestjs/common';
 import { AuditModule } from '../audit/audit.module';
 import { DatabaseModule } from '../database/database.module';
 import { NotificationsModule } from '../notifications/notifications.module';
-import { EhsLifecycleNotificationConsumer, UtilityThresholdNotificationConsumer } from '../notifications/notification-outbox.consumers';
+import { CbbStalenessNotificationConsumer, EhsLifecycleNotificationConsumer, UtilityThresholdNotificationConsumer } from '../notifications/notification-outbox.consumers';
 import { IamModule } from '../iam/iam.module';
 import { ObservabilityModule } from '../observability/observability.module';
 
@@ -35,6 +35,7 @@ import { OutboxPublisher } from './outbox.publisher';
     OrderCreatedConsumer,
     UtilityThresholdNotificationConsumer,
     EhsLifecycleNotificationConsumer,
+    CbbStalenessNotificationConsumer,
     OutboxConsumerRegistry,
     KafkaEventBusAdapter,
     OutboxPublisher,

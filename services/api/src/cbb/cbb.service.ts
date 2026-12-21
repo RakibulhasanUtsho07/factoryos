@@ -546,6 +546,13 @@ export class CbbService {
             'INFERRED'
           )
           AND NOT EXISTS (
+            SELECT 1 FROM business_cbb_staleness_reviews stale_review
+            WHERE stale_review.tenant_id=e.tenant_id AND stale_review.factory_id=e.factory_id
+              AND stale_review.blueprint_version_id=e.blueprint_version_id
+              AND stale_review.target_type='ENTITY' AND stale_review.target_id=e.id
+              AND stale_review.review_status IN ('OPEN','MARKED_STALE')
+          )
+          AND NOT EXISTS (
             SELECT 1 FROM business_conflicts c
             WHERE c.tenant_id=e.tenant_id AND c.factory_id=e.factory_id
               AND c.blueprint_id=$4 AND c.subject_type='ENTITY'
@@ -632,6 +639,27 @@ export class CbbService {
           AND to_entity.state IN (
             'VERIFIED',
             'INFERRED'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM business_cbb_staleness_reviews stale_relation
+            WHERE stale_relation.tenant_id=r.tenant_id AND stale_relation.factory_id=r.factory_id
+              AND stale_relation.blueprint_version_id=r.blueprint_version_id
+              AND stale_relation.target_type='RELATION' AND stale_relation.target_id=r.id
+              AND stale_relation.review_status IN ('OPEN','MARKED_STALE')
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM business_cbb_staleness_reviews stale_from_entity
+            WHERE stale_from_entity.tenant_id=from_entity.tenant_id AND stale_from_entity.factory_id=from_entity.factory_id
+              AND stale_from_entity.blueprint_version_id=from_entity.blueprint_version_id
+              AND stale_from_entity.target_type='ENTITY' AND stale_from_entity.target_id=from_entity.id
+              AND stale_from_entity.review_status IN ('OPEN','MARKED_STALE')
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM business_cbb_staleness_reviews stale_to_entity
+            WHERE stale_to_entity.tenant_id=to_entity.tenant_id AND stale_to_entity.factory_id=to_entity.factory_id
+              AND stale_to_entity.blueprint_version_id=to_entity.blueprint_version_id
+              AND stale_to_entity.target_type='ENTITY' AND stale_to_entity.target_id=to_entity.id
+              AND stale_to_entity.review_status IN ('OPEN','MARKED_STALE')
           )
           AND NOT EXISTS (
             SELECT 1 FROM business_conflicts c
@@ -939,6 +967,13 @@ export class CbbService {
 
         
          AND NOT EXISTS (
+            SELECT 1 FROM business_cbb_staleness_reviews stale_step
+            WHERE stale_step.tenant_id=ps.tenant_id AND stale_step.factory_id=ps.factory_id
+              AND stale_step.blueprint_version_id=ps.blueprint_version_id
+              AND stale_step.target_type='PROCESS_STEP' AND stale_step.target_id=ps.id
+              AND stale_step.review_status IN ('OPEN','MARKED_STALE')
+          )
+          AND NOT EXISTS (
            SELECT 1 FROM business_conflicts step_conflict
            WHERE step_conflict.tenant_id = ps.tenant_id
              AND step_conflict.factory_id = ps.factory_id
@@ -959,6 +994,13 @@ WHERE
           )
 
         
+          AND NOT EXISTS (
+            SELECT 1 FROM business_cbb_staleness_reviews stale_process
+            WHERE stale_process.tenant_id=p.tenant_id AND stale_process.factory_id=p.factory_id
+              AND stale_process.blueprint_version_id=p.blueprint_version_id
+              AND stale_process.target_type='PROCESS' AND stale_process.target_id=p.id
+              AND stale_process.review_status IN ('OPEN','MARKED_STALE')
+          )
           AND NOT EXISTS (
             SELECT 1 FROM business_conflicts process_conflict
             WHERE process_conflict.tenant_id = p.tenant_id
@@ -1149,6 +1191,13 @@ GROUP BY
 
         
           AND NOT EXISTS (
+            SELECT 1 FROM business_cbb_staleness_reviews stale_process
+            WHERE stale_process.tenant_id=p.tenant_id AND stale_process.factory_id=p.factory_id
+              AND stale_process.blueprint_version_id=p.blueprint_version_id
+              AND stale_process.target_type='PROCESS' AND stale_process.target_id=p.id
+              AND stale_process.review_status IN ('OPEN','MARKED_STALE')
+          )
+          AND NOT EXISTS (
             SELECT 1 FROM business_conflicts process_conflict
             WHERE process_conflict.tenant_id = p.tenant_id
               AND process_conflict.factory_id = p.factory_id
@@ -1223,6 +1272,13 @@ LIMIT 1
           )
 
         
+          AND NOT EXISTS (
+            SELECT 1 FROM business_cbb_staleness_reviews stale_step
+            WHERE stale_step.tenant_id=ps.tenant_id AND stale_step.factory_id=ps.factory_id
+              AND stale_step.blueprint_version_id=ps.blueprint_version_id
+              AND stale_step.target_type='PROCESS_STEP' AND stale_step.target_id=ps.id
+              AND stale_step.review_status IN ('OPEN','MARKED_STALE')
+          )
           AND NOT EXISTS (
             SELECT 1 FROM business_conflicts step_conflict
             WHERE step_conflict.tenant_id = ps.tenant_id

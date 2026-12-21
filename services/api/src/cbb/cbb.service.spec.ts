@@ -289,6 +289,8 @@ describe(
             factoryId,
           );
 
+        expect(database.query.mock.calls[1]?.[0]).toContain('business_cbb_staleness_reviews');
+        expect(database.query.mock.calls[1]?.[0]).toContain("review_status IN ('OPEN','MARKED_STALE')");
         expect(
           result?.nodes,
         ).toHaveLength(
@@ -470,6 +472,8 @@ describe(
             factoryId,
           );
 
+        expect(database.query.mock.calls[1]?.[0]).toContain('business_cbb_staleness_reviews');
+        expect(database.query.mock.calls[1]?.[0]).toContain("target_type='PROCESS'");
         expect(
           result?.count,
         ).toBe(
@@ -615,6 +619,8 @@ describe(
           processId,
         );
 
+        expect(database.query.mock.calls[2]?.[0]).toContain('business_cbb_staleness_reviews');
+        expect(database.query.mock.calls[2]?.[0]).toContain("target_type='PROCESS_STEP'");
         expect(
           result?.steps,
         ).toHaveLength(

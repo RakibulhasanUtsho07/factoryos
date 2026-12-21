@@ -676,6 +676,12 @@ jobs:
            psql "postgresql://postgres@127.0.0.1:5432/factoryos_test" -v ON_ERROR_STOP=1 -f services/api/test/integration-reconciliation.sql
            echo "Replaying CBB evidence review decision migration 244 and verifying append-only/RLS contract"
            psql "postgresql://postgres@127.0.0.1:5432/factoryos_test" -v ON_ERROR_STOP=1 -f migrations/244_cbb_evidence_review_decisions.sql
+           echo "Replaying CBB owner-approved rollback migration 245"
+           psql "postgresql://postgres@127.0.0.1:5432/factoryos_test" -v ON_ERROR_STOP=1 -f migrations/245_cbb_owner_approved_rollback.sql
+           echo "Replaying configurable CBB staleness migration 246"
+           psql "postgresql://postgres@127.0.0.1:5432/factoryos_test" -v ON_ERROR_STOP=1 -f migrations/246_cbb_configurable_staleness_owner_reconfirm.sql
+           echo "Replaying CBB evidence freshness migration 247 and verifying immutable history/RLS contract"
+           psql "postgresql://postgres@127.0.0.1:5432/factoryos_test" -v ON_ERROR_STOP=1 -f migrations/247_cbb_evidence_freshness_owner_reconfirmation.sql
            psql "postgresql://postgres@127.0.0.1:5432/factoryos_test" -v ON_ERROR_STOP=1 -f services/api/test/cbb-evidence-provenance.sql
            psql "postgresql://postgres@127.0.0.1:5432/factoryos_test" -v ON_ERROR_STOP=1 -f services/api/test/cbb-governance.sql
            psql "postgresql://postgres@127.0.0.1:5432/factoryos_test" -v ON_ERROR_STOP=1 -f services/api/test/research-ingestion-provenance.sql
