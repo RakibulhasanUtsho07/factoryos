@@ -173,11 +173,6 @@ BEGIN
        SELECT 1 FROM business_blueprint_versions v
        WHERE v.id=NEW.to_version_id AND v.blueprint_id=NEW.blueprint_id
          AND v.tenant_id=NEW.tenant_id AND v.factory_id=NEW.factory_id
-     ))
-     OR (NEW.status='APPROVED' AND NOT EXISTS (
-       SELECT 1 FROM business_blueprint_versions v
-       WHERE v.id=NEW.to_version_id AND v.blueprint_id=NEW.blueprint_id
-         AND v.tenant_id=NEW.tenant_id AND v.factory_id=NEW.factory_id
      )) THEN
     RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_INVALID_OR_IMMUTABLE_TRANSITION' USING ERRCODE='55000';
   END IF;
