@@ -159,6 +159,26 @@ describe('CbbEvidenceService', () => {
     expect(transaction).not.toHaveBeenCalled();
   });
 
+  it('does not insert or audit an evidence link when the transaction-scoped target ACL denies access', async () => {
+    queue({ rows: [{ id: evidenceId }] });
+    assertTargetWriteAccessInTransaction.mockRejectedValueOnce(
+      new ForbiddenException('CBB target is read-only for this role'),
+    );
+
+    await expect(service.createEvidenceLink(
+      { tenantId, factoryId, userId },
+      evidenceId,
+      { target_type: 'ENTITY', target_id: entityId, link_type: 'SUPPORTS' } as LinkCbbEvidenceDto,
+    )).rejects.toThrow('CBB target is read-only for this role');
+
+    expect(assertTargetWriteAccessInTransaction).toHaveBeenCalledWith(
+      client, { tenantId, factoryId, userId }, 'ENTITY', entityId,
+    );
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_evidence_links'))).toBe(false);
+    expect(auditRecordWithClient).not.toHaveBeenCalled();
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
   it('creates a review conflict when contradictory evidence is linked to a graph target', async () => {
     const link: TestRow = {
       id: otherEvidenceId, evidence_id: otherEvidenceId, blueprint_id: blueprintId,
