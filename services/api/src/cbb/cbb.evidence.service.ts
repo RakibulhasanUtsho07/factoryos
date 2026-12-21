@@ -396,6 +396,9 @@ export class CbbEvidenceService {
         );
         if (!identityResult.rows[0]) throw new NotFoundException('Evidence was not found in this factory');
         const sourceKey = identityResult.rows[0].source_key ?? null;
+        if (typeof sourceKey !== 'string' || !sourceKey.trim()) {
+          throw new ConflictException('Legacy evidence without an immutable source key must be reconciled before review');
+        }
         let identityMetadata: Record<string, unknown> = {};
         const rawIdentityMetadata = identityResult.rows[0].metadata;
         if (typeof rawIdentityMetadata === 'string') {
