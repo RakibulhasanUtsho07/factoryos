@@ -555,7 +555,7 @@ describe(
     it('creates a rollback approval request in authenticated factory scope', async () => {
       const body = { source_version_id: proposalId, expected_current_version_id: processId,
         reason: 'Restore the approved historical process model.' };
-      const result = { id: conflictId, status: 'PENDING', requirementCount: 2 };
+      const result = { id: proposalId, status: 'PENDING', requirementCount: 2 };
       createRollbackRequest.mockResolvedValue(result);
       await expect(controller.createCbbRollbackRequest(request, body as never)).resolves.toBe(result);
       expect(createRollbackRequest).toHaveBeenCalledWith({ tenantId, factoryId, userId }, body);
@@ -564,14 +564,14 @@ describe(
     it('delegates a process-owner decision with authenticated factory scope', async () => {
       const body = { requirement_id: processId, decision: 'APPROVE', expected_version: 2,
         reason: 'Reviewed and accepted the affected process restoration.' };
-      const result = { id: conflictId, status: 'APPROVED', version: 3 };
+      const result = { id: proposalId, status: 'APPROVED', version: 3 };
       decideRollbackRequest.mockResolvedValue(result);
-      await expect(controller.decideCbbRollbackRequest(request, conflictId, body as never)).resolves.toBe(result);
-      expect(decideRollbackRequest).toHaveBeenCalledWith({ tenantId, factoryId, userId }, conflictId, body);
+      await expect(controller.decideCbbRollbackRequest(request, proposalId, body as never)).resolves.toBe(result);
+      expect(decideRollbackRequest).toHaveBeenCalledWith({ tenantId, factoryId, userId }, proposalId, body);
     });
 
     it('executes rollback only through the approval-request-bound DTO', async () => {
-      const body = { approval_request_id: conflictId, source_version_id: proposalId,
+      const body = { approval_request_id: proposalId, source_version_id: proposalId,
         expected_current_version_id: processId, reason: 'Restore the approved historical process model.' };
       const result = { version: { id: proposalId, number: 4 } };
       rollbackToVersion.mockResolvedValue(result);
