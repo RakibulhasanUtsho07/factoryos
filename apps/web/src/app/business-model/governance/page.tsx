@@ -922,6 +922,53 @@ export default function BusinessModelGovernanceActionsPage() {
                   </form>
                 )}
               </Panel>
+              <Panel title="Process-owner approval queue" description="Every process in both snapshots must be covered by its assigned OWNER role. Only active members of that role can approve or reject; execution remains blocked until every requirement is approved.">
+                {visibleData?.rollbackRequests.length === 0 ? <p className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-500">No rollback approval requests are visible to this user.</p> : null}
+                <div className="space-y-3">
+                  {visibleData?.rollbackRequests.map((requestRow, requestIndex) => {
+                    const requirements = records(requestRow.requirements);
+                    const requestStatus = display(requestRow.status, "UNKNOWN");
+                    const requestKey = display(requestRow.id, String(requestIndex));
+                    const required = Number(requestRow.requirement_count ?? requirements.length);
+                    const approved = Number(requestRow.approved_count ?? requirements.filter((item) => item.decision === "APPROVE").length);
+                    return (
+                      <article key={requestKey} className="rounded-xl border border-slate-200 p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-xs font-semibold">Request {requestKey.slice(0, 8)}… · {approved}/{required} approvals</p>
+                          <span className="text-[10px] font-semibold text-slate-600">{requestStatus}</span>
+                        </div>
+                        <p className="mt-1 text-[10px] text-slate-500">Requested {dateTime(requestRow.requested_at)} · current version {display(requestRow.from_version_id, "").slice(0, 8)}…</p>
+                        <p className="mt-2 text-xs leading-5 text-slate-700">{display(requestRow.reason)}</p>
+                        {requirements.length > 0 ? <div className="mt-3 space-y-2">
+                          {requirements.map((requirement, requirementIndex) => {
+                            const decision = display(requirement.decision, "PENDING");
+                            return (
+                              <div key={display(requirement.id, String(requirementIndex))} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div>
+                                    <p className="text-xs font-semibold">{display(requirement.processName)} · {display(requirement.roleCode, "OWNER")}</p>
+                                    <p className="text-[10px] text-slate-500">Process {display(requirement.processId, "").slice(0, 8)}… · snapshot {display(requirement.processVersionId, "").slice(0, 8)}…</p>
+                                  </div>
+                                  <span className="text-[10px] font-semibold">{decision}</span>
+                                </div>
+                                {requestStatus === "PENDING" && decision === "PENDING" && requirement.canApprove === true ? <div className="mt-2 flex flex-wrap gap-2">
+                                  <button type="button" className={PRIMARY} disabled={Boolean(busy) || rollbackApprovalReason.trim().length < 10} onClick={() => void decideRollbackOwnerRequest(requestRow, requirement, "APPROVE")}>Approve as process owner</button>
+                                  <button type="button" className={DANGER} disabled={Boolean(busy) || rollbackApprovalReason.trim().length < 10} onClick={() => void decideRollbackOwnerRequest(requestRow, requirement, "REJECT")}>Reject</button>
+                                </div> : null}
+                                {requirement.decisionReason ? <p className="mt-2 text-[10px] text-slate-500">Decision reason: {display(requirement.decisionReason)}</p> : null}
+                              </div>
+                            );
+                          })}
+                        </div> : <p className="mt-2 text-xs text-slate-500">No processes are present in either snapshot; no owner approvals were required.</p>}
+                        {requestStatus === "APPROVED" && canReview ? <button type="button" className={DANGER + " mt-3"} disabled={Boolean(busy)} onClick={() => void executeApprovedRollback(requestRow)}>{busy === "rollback-execute" ? "Executing approved rollback…" : "Execute owner-approved rollback"}</button> : null}
+                      </article>
+                    );
+                  })}
+                </div>
+                <FieldLabel label="Owner decision reason (10–2000 characters)">
+                  <textarea className={FIELD + " mt-1 min-h-20"} value={rollbackApprovalReason} onChange={(event) => setRollbackApprovalReason(event.target.value)} maxLength={2000} />
+                </FieldLabel>
+              </Panel>
               <Panel title="Rollback audit history" description="Read-only history of previous rollback events. Actor identifiers are intentionally not displayed.">
                 {visibleData?.rollbackHistory.length === 0 ? <p className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-500">No rollback events recorded for this factory.</p> : null}
                 <div className="space-y-2">
