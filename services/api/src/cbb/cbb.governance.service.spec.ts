@@ -277,6 +277,49 @@ describe('CbbGovernanceService', () => {
     expect(query.mock.calls[3]?.[1]).toEqual([tenantId, factoryId, versionId, 'Purchase Order', 'ERP', 'en']);
   });
 
+  it('records the final valid process-owner approval and advances the request to APPROVED', async () => {
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM business_blueprints WHERE tenant_id=$1 AND factory_id=$2 AND status=\'ACTIVE\' FOR SHARE')) {
+        return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      }
+      if (sql.includes('FROM business_cbb_rollback_requests') && sql.includes('FOR UPDATE')) {
+        return { rows: [{ id: rollbackRequestId, blueprint_id: blueprintId, from_version_id: versionId,
+          restore_version_id: priorVersionId, status: 'PENDING', version: 1 }] };
+      }
+      if (sql.includes('FROM business_cbb_rollback_owner_requirements')) {
+        return { rows: [{ id: rollbackRequirementId, process_id: entityId, role_id: roleId, process_name: 'Purchase workflow' }] };
+      }
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('FROM tenant_memberships tm') && sql.includes('JOIN business_acl a')) return { rows: [{ allowed: 1 }] };
+      if (sql.includes('FROM business_cbb_rollback_approvals') && sql.includes('SELECT id')) return { rows: [] };
+      if (sql.includes('INSERT INTO business_cbb_rollback_approvals')) {
+        return { rows: [{ id: 'b3000000-0000-4000-8000-000000000001', decision: 'APPROVE', decided_at: '2026-12-21T10:00:00Z' }] };
+      }
+      if (sql.includes('SELECT') && sql.includes('required_count')) {
+        return { rows: [{ required_count: 1, approved_count: 1, rejected_count: 0 }] };
+      }
+      if (sql.includes('UPDATE business_cbb_rollback_requests SET status=$1')) {
+        return { rows: [{ id: rollbackRequestId, status: 'APPROVED', version: 2 }] };
+      }
+      throw new Error('Unexpected SQL in process-owner approval test: ' + sql);
+    });
+
+    const result = await service.decideRollbackRequest(
+      { tenantId, factoryId, userId }, rollbackRequestId,
+      { requirement_id: rollbackRequirementId, decision: 'APPROVE', expected_version: 1,
+        reason: 'Reviewed the process restoration impact and approve.' },
+    );
+
+    expect(result).toEqual(expect.objectContaining({
+      id: rollbackRequestId, status: 'APPROVED', version: 2,
+      approvedRequirementCount: 1, requirementCount: 1,
+    }));
+    expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
+      action: 'APPROVE_ROLLBACK_AS_PROCESS_OWNER',
+      resourceId: rollbackRequestId,
+    }));
+  });
+
   it('creates a new immutable snapshot and records rollback receipt plus audit in one transaction', async () => {
     const rollbackEventId = 'f0000000-0000-4000-8000-000000000002';
     const newVersionId = 'c0000000-0000-4000-8000-000000000003';
@@ -288,7 +331,8 @@ describe('CbbGovernanceService', () => {
       { rows: [] }, // no blueprint ACL
       { rows: [{ id: rollbackRequestId, status: 'APPROVED', version: 1,
         from_version_id: versionId, restore_version_id: priorVersionId,
-        reason: 'Restore the reviewed and approved historical business model', correlation_id: null }] },
+        reason: 'Restore the reviewed and approved historical business model',
+        correlation_id: 'f0000000-0000-4000-8000-000000000003' }] },
       { rows: [] }, // affected process IDs in the two immutable snapshots
       { rows: [] }, // current owner ACL set
       { rows: [] }, // snapshotted owner requirements
