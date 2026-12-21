@@ -130,6 +130,9 @@ interface EvidenceRow extends QueryResultRow {
   state: string;
   content_hash: string | null;
   visibility: string;
+  retrieval_relevance_factor?: number | string;
+  stale_supporting_target_count?: number | string;
+  freshness_status?: string;
 }
 
 interface ConflictRow extends QueryResultRow {
@@ -628,9 +631,43 @@ export class AiRuntimeService {
           e.confidence,
           e.state,
           e.content_hash,
-          e.visibility
+          e.visibility,
+          CASE
+            WHEN COALESCE(relevance.stale_count,0)>0 AND COALESCE(relevance.fresh_count,0)=0
+              THEN 0.25::float8
+            ELSE 1.0::float8
+          END AS retrieval_relevance_factor,
+          COALESCE(relevance.stale_count,0)::int AS stale_supporting_target_count,
+          CASE
+            WHEN COALESCE(relevance.stale_count,0)>0 AND COALESCE(relevance.fresh_count,0)=0
+              THEN 'REDUCED'
+            ELSE 'NORMAL'
+          END AS freshness_status
 
         FROM business_evidence e
+        LEFT JOIN LATERAL (
+          SELECT
+            COUNT(*) FILTER (WHERE sr.review_status IN ('OPEN','MARKED_STALE'))::int AS stale_count,
+            COUNT(*) FILTER (WHERE sr.id IS NULL OR sr.review_status NOT IN ('OPEN','MARKED_STALE'))::int AS fresh_count
+          FROM business_evidence_links l
+          JOIN business_evidence_review_decisions rd
+            ON rd.evidence_id=e.id AND rd.tenant_id=e.tenant_id AND rd.factory_id=e.factory_id
+           AND rd.revision_no=e.revision_no AND rd.source_type=e.source_type
+           AND rd.visibility=e.visibility AND rd.decision='ACCEPT'
+          LEFT JOIN business_cbb_staleness_reviews sr
+            ON sr.tenant_id=l.tenant_id AND sr.factory_id=l.factory_id
+           AND sr.blueprint_id=l.blueprint_id AND sr.blueprint_version_id=l.blueprint_version_id
+           AND sr.target_type=l.target_type AND sr.target_id=l.target_id
+          WHERE l.evidence_id=e.id AND l.tenant_id=e.tenant_id AND l.factory_id=e.factory_id
+            AND l.blueprint_id=$4 AND l.blueprint_version_id=$5
+            AND l.link_type='SUPPORTS' AND e.state='PROPOSED'
+            AND e.source_key IS NOT NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM business_evidence newer
+              WHERE newer.tenant_id=e.tenant_id AND newer.factory_id=e.factory_id
+                AND newer.source_key=e.source_key AND newer.revision_no>e.revision_no
+            )
+        ) relevance ON TRUE
 
         WHERE
           e.tenant_id = $1
@@ -638,7 +675,8 @@ export class AiRuntimeService {
           AND e.state = ANY($3::text[])
 
         ORDER BY
-          e.source_timestamp DESC,
+          retrieval_relevance_factor DESC,
+          e.source_timestamp DESC NULLS LAST,
           e.created_at DESC
 
         LIMIT 100
@@ -647,6 +685,8 @@ export class AiRuntimeService {
           tenantId,
           factoryId,
           allowedStates,
+          cbbModel.blueprint.id,
+          cbbModel.currentVersion.id,
         ],
         {
           tenantId,
@@ -699,6 +739,9 @@ export class AiRuntimeService {
             row.content_hash,
           visibility:
             row.visibility,
+          retrievalRelevanceFactor: Number(row.retrieval_relevance_factor ?? 1),
+          staleSupportingTargetCount: Number(row.stale_supporting_target_count ?? 0),
+          freshnessStatus: row.freshness_status ?? 'NORMAL',
         }),
       ),
     ];
