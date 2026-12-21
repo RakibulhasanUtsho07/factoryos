@@ -11,6 +11,9 @@ BEGIN
     'business_terminology_alias_history',
     'business_cbb_impact_links',
     'business_cbb_rollback_events',
+    'business_cbb_rollback_requests',
+    'business_cbb_rollback_owner_requirements',
+    'business_cbb_rollback_approvals',
     'business_acl_history'
   ] LOOP
     IF to_regclass('public.' || required_table) IS NULL THEN
@@ -43,6 +46,10 @@ BEGIN
     'idx_cbb_impact_source',
     'idx_cbb_impact_ref',
     'idx_cbb_rollback_scope',
+    'idx_cbb_rollback_requests_scope_status',
+    'idx_cbb_rollback_requests_requester',
+    'idx_cbb_rollback_owner_requirements_request',
+    'idx_cbb_rollback_approvals_request',
     'idx_business_acl_history_scope'
   ] LOOP
     IF to_regclass('public.' || required_index) IS NULL THEN
@@ -56,6 +63,9 @@ BEGIN
     'business_terminology_alias_history_record',
     'business_terminology_alias_history_immutable',
     'business_cbb_rollback_events_immutable',
+    'business_cbb_rollback_request_guard',
+    'business_cbb_rollback_owner_requirements_immutable',
+    'business_cbb_rollback_approvals_immutable',
     'business_cbb_impact_links_immutable'
   ] LOOP
     IF NOT EXISTS (
@@ -70,6 +80,8 @@ BEGIN
     SELECT 1 FROM schema_migrations WHERE version='132_cbb_governance'
   ) OR NOT EXISTS (
     SELECT 1 FROM schema_migrations WHERE version='133_cbb_terminology_context'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM schema_migrations WHERE version='245_cbb_owner_approved_rollback'
   ) THEN
     RAISE EXCEPTION 'CBB_GOVERNANCE_MIGRATION_REGISTRATION_MISSING';
   END IF;
@@ -84,5 +96,33 @@ BEGIN
     RAISE EXCEPTION 'CBB_GOVERNANCE_APPEND_ONLY_GUARD_MISSING';
   END IF;
 
-  RAISE NOTICE 'CBB governance access, staleness, terminology, impact and rollback contract passed';
+  IF position('CBB_ROLLBACK_REQUEST_INVALID_TRANSITION'
+      IN pg_get_functiondef('public.factoryos_cbb_guard_rollback_request_update()'::regprocedure)) = 0
+     OR position('CBB_ROLLBACK_REQUEST_VERSION_MUST_ADVANCE'
+      IN pg_get_functiondef('public.factoryos_cbb_guard_rollback_request_update()'::regprocedure)) = 0 THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_STATE_GUARD_MISSING';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid='public.business_cbb_rollback_owner_requirements'::regclass
+      AND conname='fk_cbb_rollback_owner_requirement_process'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid='public.business_cbb_rollback_owner_requirements'::regclass
+      AND conname='fk_cbb_rollback_owner_requirement_role'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid='public.business_cbb_rollback_approvals'::regclass
+      AND conname='fk_cbb_rollback_approval_requirement'
+  ) THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_OWNER_SCOPE_FOREIGN_KEYS_MISSING';
+  END IF;
+
+  IF position('CBB_GOVERNANCE_HISTORY_IS_APPEND_ONLY'
+      IN pg_get_functiondef('public.factoryos_cbb_reject_governance_history_mutation()'::regprocedure)) = 0 THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_APPROVAL_APPEND_ONLY_GUARD_MISSING';
+  END IF;
+
+  RAISE NOTICE 'CBB governance access, staleness, terminology, impact and owner-approved rollback contract passed';
 END $$;
