@@ -803,7 +803,8 @@ describe('CbbEvidenceService', () => {
       { rows: [] },
       { rows: [evidenceRow({ source_type: 'RESEARCH_DOCUMENT', metadata: { origin: 'RESEARCH_SOURCE_DOCUMENT' } })] },
       { rows: [{ id: evidenceId, revision_no: 1 }] },
-      { rows: [] },
+      { rows: [] }, // no prior decision
+      { rows: [] }, // no linked targets before creator/independent-reviewer check
     );
     await expect(service.reviewEvidence(
       { tenantId, factoryId, userId },
