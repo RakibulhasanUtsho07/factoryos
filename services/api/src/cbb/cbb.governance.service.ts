@@ -1216,9 +1216,7 @@ export class CbbGovernanceService {
       `SELECT r.id::text AS id,r.blueprint_id::text AS blueprint_id,
          r.from_version_id::text AS from_version_id,r.restore_version_id::text AS restore_version_id,
          r.reason,r.correlation_id::text AS correlation_id,r.status,r.version,
-         r.requested_by::text AS requested_by,r.requested_at::text AS requested_at,
-         r.executed_by::text AS executed_by,r.executed_at::text AS executed_at,
-         r.to_version_id::text AS to_version_id,
+         r.requested_at::text AS requested_at,
          (SELECT COUNT(*)::int FROM business_cbb_rollback_owner_requirements q
            WHERE q.request_id=r.id AND q.tenant_id=r.tenant_id AND q.factory_id=r.factory_id) AS requirement_count,
          (SELECT COUNT(*)::int FROM business_cbb_rollback_approvals a
@@ -1248,8 +1246,7 @@ export class CbbGovernanceService {
       `SELECT q.id::text AS id,q.request_id::text AS request_id,
          q.process_id::text AS process_id,q.process_version_id::text AS process_version_id,
          q.process_name,q.role_id::text AS role_id,q.role_code,
-         a.decision,a.reason AS decision_reason,a.approver_user_id::text AS approver_user_id,
-         a.decided_at::text AS decided_at,
+         a.decision,a.reason AS decision_reason,a.decided_at::text AS decided_at,
          EXISTS (
            SELECT 1 FROM user_roles ur
            JOIN tenant_memberships tm ON tm.id=ur.membership_id
@@ -1266,6 +1263,24 @@ export class CbbGovernanceService {
          ON a.requirement_id=q.id AND a.request_id=q.request_id
         AND a.tenant_id=q.tenant_id AND a.factory_id=q.factory_id
        WHERE q.tenant_id=$1 AND q.factory_id=$2 AND q.request_id=ANY($4::uuid[])
+         AND (
+           EXISTS (
+             SELECT 1 FROM business_cbb_rollback_requests own_request
+             WHERE own_request.id=q.request_id AND own_request.tenant_id=q.tenant_id
+               AND own_request.factory_id=q.factory_id AND own_request.requested_by=$3
+           )
+           OR EXISTS (
+             SELECT 1 FROM user_roles own_ur
+             JOIN tenant_memberships own_tm ON own_tm.id=own_ur.membership_id
+               AND own_tm.tenant_id=q.tenant_id AND own_tm.user_id=$3 AND own_tm.status='ACTIVE'
+             JOIN users own_u ON own_u.id=own_tm.user_id AND own_u.status='ACTIVE'
+             JOIN business_acl own_acl ON own_acl.tenant_id=q.tenant_id
+               AND own_acl.factory_id=q.factory_id AND own_acl.role_id=q.role_id
+               AND own_acl.target_type='PROCESS' AND own_acl.target_id=q.process_id
+               AND own_acl.field_name IS NULL AND own_acl.access_level='OWNER'
+             WHERE own_ur.role_id=q.role_id AND (own_ur.factory_id IS NULL OR own_ur.factory_id=q.factory_id)
+           )
+         )
        ORDER BY q.request_id,q.process_version_id,q.process_name,q.role_code`,
       [tenantId, factoryId, userId, requestIds], { tenantId },
     );
@@ -1281,7 +1296,7 @@ export class CbbGovernanceService {
         processVersionId: String(item.process_version_id), processName: String(item.process_name),
         roleId: String(item.role_id), roleCode: String(item.role_code ?? ''),
         decision: item.decision ?? null, decisionReason: item.decision_reason ?? null,
-        approverUserId: item.approver_user_id ?? null, decidedAt: item.decided_at ?? null,
+        decidedAt: item.decided_at ?? null,
         canApprove: item.can_approve === true,
       })),
     }));
