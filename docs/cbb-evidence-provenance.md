@@ -108,3 +108,20 @@ Migration 244 registers `business_evidence_review_decisions` in tenant privacy i
 
 
 Runtime database access is restricted to `SELECT` and `INSERT` on the review ledger; migration 244 revokes all direct privileges before granting those two permissions. If infrastructure provisions `factoryos_app` only after migration replay, run `scripts/security/grant-cbb-evidence-review-runtime-access.sql` after role creation. The script fails closed unless migration 244 and the runtime role both exist, then verifies that UPDATE/DELETE are not granted.
+
+
+## Evidence-admissible VERIFIED change approval and promotion
+
+A CBB change proposal that would set a graph target to `VERIFIED` must pass the evidence-admissibility gate both when it is approved and again when it is promoted. The gate is evaluated inside the same transaction as each state transition. Other proposed states and Blueprint-level lifecycle changes do not use this graph-target evidence gate.
+
+At least one evidence record must satisfy all of the following conditions:
+
+- An immutable `SUPPORTS` link is attached to the exact tenant, factory, blueprint, source blueprint version, target type and target ID named by the proposal.
+- The same immutable evidence revision has one CBB review-ledger decision of `ACCEPT`; the evidence row remains `PROPOSED` because review disposition is separate from graph state.
+- The source key is present and the accepted evidence remains the latest revision for that source key. Once a newer revision exists, an ACCEPT on an older revision is no longer admissible.
+- A Research-origin record remains `RESTRICTED`, and its tenant-owned source still has current APPROVED reuse rights, an allowed licence, a rights basis, full-text storage permission, the same source/rights revisions, a STORED document/content row and matching content/extracted-text SHA-256 digests.
+- The latest authenticity check still matches the imported check ID, is VERIFIED, and has an independent ACCEPT review.
+
+An OPEN conflict on the exact graph target blocks VERIFIED promotion even when supporting evidence is accepted. A resolved or dismissed conflict does not block it. Research bytes and extracted text are never selected by this gate; only provenance, rights, document metadata and digests are read.
+
+Lock order is Research source row(s), sorted source-key advisory locks, evidence row(s), Research document/content and latest authenticity-check rows, then the active blueprint row and target conflict row. The promotion path re-runs rights, source-revision, digest, latest-evidence and authenticity checks because those facts may change after proposal approval. A new object cannot be introduced directly as VERIFIED: create it as PROPOSED, attach accepted support evidence in the resulting version, then submit a separate VERIFIED state proposal.
