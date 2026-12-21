@@ -237,11 +237,11 @@ $$;
 CREATE OR REPLACE FUNCTION factoryos_cbb_reject_rollback_request_event_mutation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
-AS $$
+AS $cbb_rollback_event_mutation$
 BEGIN
   RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_EVENTS_ARE_APPEND_ONLY' USING ERRCODE='55000';
 END;
-$$;
+$cbb_rollback_event_mutation$;
 
 -- A request and its matching immutable event must become visible together.
 -- Deferred validation lets the application write the request transition,
