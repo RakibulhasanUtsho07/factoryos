@@ -1574,7 +1574,7 @@ export class CbbGovernanceService {
               currentVersionId, reason: 'The active blueprint changed before rollback execution',
             },
           });
-          return { rollbackStale: true, currentVersionId, requestVersion: Number(stale.rows[0].version) };
+          return { rollbackStale: true, staleCode: 'CBB_ROLLBACK_REQUEST_STALE', currentVersionId, requestVersion: Number(stale.rows[0].version) };
         }
         throw new ConflictException({ code: 'CBB_ROLLBACK_CURRENT_VERSION_MISMATCH', currentVersionId });
       }
@@ -1605,9 +1605,41 @@ export class CbbGovernanceService {
           message: 'A fully owner-approved request matching the current and restoration versions is required',
         });
       }
-      const ownerApprovalSummary = await this.assertRollbackOwnerApprovalsInClient(
-        client, scope, String(approvalRequest.id), currentVersionId, dto.source_version_id,
-      );
+      let ownerApprovalSummary: { requirements: number };
+      try {
+        ownerApprovalSummary = await this.assertRollbackOwnerApprovalsInClient(
+          client, scope, String(approvalRequest.id), currentVersionId, dto.source_version_id,
+        );
+      } catch (error) {
+        const response = error instanceof ConflictException ? error.getResponse() : null;
+        if (response && typeof response === 'object'
+          && (response as Record<string, unknown>).code === 'CBB_ROLLBACK_OWNER_ASSIGNMENTS_CHANGED') {
+          const stale = await client.query<DbRow>(
+            `UPDATE business_cbb_rollback_requests SET status='STALE',version=version+1
+             WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 AND status='APPROVED'
+             RETURNING id::text AS id,status,version`,
+            [dto.approval_request_id, scope.tenantId, scope.factoryId],
+          );
+          if (stale.rows[0]) {
+            await this.auditService.recordWithClient(client, {
+              tenantId: scope.tenantId, factoryId: scope.factoryId, actorUserId: scope.userId,
+              eventType: 'BUSINESS_MODEL_ROLLBACK', action: 'OWNER_ASSIGNMENTS_CHANGED_ROLLBACK_STALE',
+              resourceType: 'CBB_ROLLBACK_REQUEST', resourceId: dto.approval_request_id,
+              correlationId: dto.correlation_id ?? null,
+              payload: {
+                fromVersionId: currentVersionId, restoreVersionId: dto.source_version_id,
+                requestVersion: Number(stale.rows[0].version),
+                reason: 'The process OWNER role assignments changed after approval and before execution',
+              },
+            });
+            return {
+              rollbackStale: true, staleCode: 'CBB_ROLLBACK_OWNER_ASSIGNMENTS_CHANGED',
+              currentVersionId, requestVersion: Number(stale.rows[0].version),
+            };
+          }
+        }
+        throw error;
+      }
       const next = await client.query<DbRow>(
         `SELECT COALESCE(MAX(version),0)+1 AS next_version FROM business_blueprint_versions
          WHERE blueprint_id=$1 AND tenant_id=$2 AND factory_id=$3`,
@@ -1885,7 +1917,7 @@ export class CbbGovernanceService {
     });
     if (rollbackOutcome && typeof rollbackOutcome === 'object' && 'rollbackStale' in rollbackOutcome) {
       throw new ConflictException({
-        code: 'CBB_ROLLBACK_REQUEST_STALE',
+        code: rollbackOutcome.staleCode ?? 'CBB_ROLLBACK_REQUEST_STALE',
         currentVersionId: rollbackOutcome.currentVersionId,
         requestVersion: rollbackOutcome.requestVersion,
       });
