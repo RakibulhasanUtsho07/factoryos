@@ -723,6 +723,7 @@ describe('CbbGovernanceService', () => {
       if (sql.includes('SELECT target_type, target_id::text AS target_id FROM business_acl')) {
         return { rows: [{ target_type: 'ENTITY', target_id: entityId }] };
       }
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
       if (sql.includes('SELECT id::text AS id, role_id::text AS role_id, target_type, target_id::text AS target_id')) {
         return { rows: [{
           id: aclId, role_id: roleId, target_type: 'ENTITY', target_id: entityId,
