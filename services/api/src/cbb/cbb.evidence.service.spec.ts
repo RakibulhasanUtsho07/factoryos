@@ -794,6 +794,20 @@ describe('CbbEvidenceService', () => {
     expect(auditRecordWithClient).not.toHaveBeenCalled();
   });
 
+  it('rejects legacy evidence without a stable source key before review', async () => {
+    queue({ rows: [{ source_key: null, metadata: {} }] });
+
+    await expect(service.reviewEvidence(
+      { tenantId, factoryId, userId },
+      evidenceId,
+      { decision: 'REJECT', expected_revision_no: 1, reason: 'Legacy evidence must be reconciled before a review decision.' } as never,
+    )).rejects.toThrow('Legacy evidence without an immutable source key');
+
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(auditRecordWithClient).not.toHaveBeenCalled();
+    expect(assertTargetWriteAccessInTransaction).not.toHaveBeenCalled();
+  });
+
   it('requires the source creator to be different from the CBB evidence reviewer', async () => {
     queue(
       { rows: [{ source_key: 'erp:po-100', metadata: {
