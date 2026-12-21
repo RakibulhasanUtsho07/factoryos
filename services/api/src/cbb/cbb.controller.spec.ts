@@ -124,6 +124,7 @@ const filterConflictResult = jest.fn(async (_tenantId: string, _factoryId: strin
 const filterEvidenceResult = jest.fn(async (_tenantId: string, _factoryId: string, _userId: string, result: unknown) => result);
 const listStaleness = jest.fn(async () => []);
 const listRollbackEvents = jest.fn(async () => []);
+const rollbackToVersion = jest.fn(async (_scope: unknown, _dto: unknown) => ({ version: { id: proposalId, number: 4 } }));
 const listRollbackRequests = jest.fn(async () => []);
 const createRollbackRequest = jest.fn(async () => ({ status: 'PENDING' }));
 const decideRollbackRequest = jest.fn(async () => ({ status: 'APPROVED' }));
@@ -133,7 +134,7 @@ const cbbGovernanceService = {
   filterBusinessMap, filterProcessResult,
   assertTargetWriteAccess, assertTargetReadAccess, assertProposalWriteAccess, assertConflictWriteAccess,
   assertConflictReadAccess, canReadActiveBlueprint, filterChangeProposalResult, filterConflictResult,
-  filterEvidenceResult, listStaleness, listRollbackEvents, listRollbackRequests,
+  filterEvidenceResult, listStaleness, listRollbackEvents, rollbackToVersion, listRollbackRequests,
   createRollbackRequest, decideRollbackRequest, listAuditEvents, listAccessTargets,
 };
 
@@ -542,6 +543,40 @@ describe(
       listAccessTargets.mockResolvedValue(result);
       await expect(controller.listCbbAccessTargets(request)).resolves.toBe(result);
       expect(listAccessTargets).toHaveBeenCalledWith({ tenantId, factoryId, userId });
+    });
+
+    it('lists rollback approval requests only in authenticated factory context', async () => {
+      const result = [{ id: proposalId, status: 'PENDING', requirements: [] }];
+      listRollbackRequests.mockResolvedValue(result);
+      await expect(controller.listCbbRollbackRequests(request)).resolves.toBe(result);
+      expect(listRollbackRequests).toHaveBeenCalledWith(tenantId, factoryId, userId);
+    });
+
+    it('creates a rollback approval request in authenticated factory scope', async () => {
+      const body = { source_version_id: proposalId, expected_current_version_id: processId,
+        reason: 'Restore the approved historical process model.' };
+      const result = { id: conflictId, status: 'PENDING', requirementCount: 2 };
+      createRollbackRequest.mockResolvedValue(result);
+      await expect(controller.createCbbRollbackRequest(request, body as never)).resolves.toBe(result);
+      expect(createRollbackRequest).toHaveBeenCalledWith({ tenantId, factoryId, userId }, body);
+    });
+
+    it('delegates a process-owner decision with authenticated factory scope', async () => {
+      const body = { requirement_id: processId, decision: 'APPROVE', expected_version: 2,
+        reason: 'Reviewed and accepted the affected process restoration.' };
+      const result = { id: conflictId, status: 'APPROVED', version: 3 };
+      decideRollbackRequest.mockResolvedValue(result);
+      await expect(controller.decideCbbRollbackRequest(request, conflictId, body as never)).resolves.toBe(result);
+      expect(decideRollbackRequest).toHaveBeenCalledWith({ tenantId, factoryId, userId }, conflictId, body);
+    });
+
+    it('executes rollback only through the approval-request-bound DTO', async () => {
+      const body = { approval_request_id: conflictId, source_version_id: proposalId,
+        expected_current_version_id: processId, reason: 'Restore the approved historical process model.' };
+      const result = { version: { id: proposalId, number: 4 } };
+      rollbackToVersion.mockResolvedValue(result);
+      await expect(controller.rollbackCbbVersion(request, body as never)).resolves.toBe(result);
+      expect(rollbackToVersion).toHaveBeenCalledWith({ tenantId, factoryId, userId }, body);
     });
 
     it('lists audit events using authenticated tenant/factory context', async () => {
