@@ -55,6 +55,8 @@ import { CbbGovernanceService } from './cbb.governance.service';
 import { CbbPromotionService } from './cbb.promotion.service';
 import {
   CreateCbbImpactLinkDto,
+  CreateCbbRollbackRequestDto,
+  DecideCbbRollbackRequestDto,
   CreateCbbTerminologyAliasDto,
   DecideCbbStalenessDto,
   DecideCbbTerminologyAliasDto,
@@ -738,6 +740,37 @@ export class CbbController {
     return this.cbbGovernanceService.getImpactTrace(
       tenantId, factoryId, userId, targetType as 'BLUEPRINT' | 'ENTITY' | 'RELATION' | 'PROCESS' | 'PROCESS_STEP' | 'RULE' | 'TERM' | 'EXCEPTION',
       targetId, query.depth ?? 3,
+    );
+  }
+
+  @Get('versions/rollback-requests')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.read')
+  @RequireFactoryScope()
+  async listCbbRollbackRequests(@Req() request: FactoryOsRequest) {
+    const { tenantId, factoryId, userId } = this.getAuthenticatedFactoryContext(request);
+    return this.cbbGovernanceService.listRollbackRequests(tenantId, factoryId, userId);
+  }
+
+  @Post('versions/rollback-requests')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.review')
+  @RequireFactoryScope()
+  async createCbbRollbackRequest(@Req() request: FactoryOsRequest, @Body() body: CreateCbbRollbackRequestDto) {
+    return this.cbbGovernanceService.createRollbackRequest(this.getAuthenticatedFactoryContext(request), body);
+  }
+
+  @Post('versions/rollback-requests/:requestId/decision')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.review')
+  @RequireFactoryScope()
+  async decideCbbRollbackRequest(
+    @Req() request: FactoryOsRequest,
+    @Param('requestId', new ParseUUIDPipe()) requestId: string,
+    @Body() body: DecideCbbRollbackRequestDto,
+  ) {
+    return this.cbbGovernanceService.decideRollbackRequest(
+      this.getAuthenticatedFactoryContext(request), requestId, body,
     );
   }
 
