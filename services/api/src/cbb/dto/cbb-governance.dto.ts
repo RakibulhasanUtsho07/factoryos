@@ -71,6 +71,12 @@ export class RollbackCbbVersionDto {
   @IsOptional() @IsUUID() correlation_id?: string;
 }
 
+export class DecideCbbRollbackRequestDto {
+  @IsIn(['APPROVE', 'REJECT']) action!: 'APPROVE' | 'REJECT';
+  @Type(() => Number) @IsInt() @Min(1) expected_request_version!: number;
+  @IsString() @MaxLength(2000) reason!: string;
+}
+
 
 export const CBB_AUDIT_CATEGORIES = ['ALL','CHANGES','EVIDENCE','CONFLICTS','ACCESS','STALENESS','TERMINOLOGY','IMPACT','ROLLBACK','FEEDBACK'] as const;
 export type CbbAuditCategory = (typeof CBB_AUDIT_CATEGORIES)[number];
