@@ -1147,16 +1147,28 @@ export class CbbGovernanceService {
     this.validateScope(scope);
     if (!(await this.canReadActiveBlueprint(scope.tenantId, scope.factoryId, scope.userId))) return [];
     const result = await this.database.query<DbRow>(
-      `SELECT id::text AS id,blueprint_id::text AS blueprint_id,
-         from_version_id::text AS from_version_id,restored_from_version_id::text AS restored_from_version_id,
-         expected_current_version_id::text AS expected_current_version_id,
-         requested_by::text AS requested_by,request_reason,status,request_version,
-         decided_by::text AS decided_by,decided_at::text AS decided_at,decision_reason,
-         to_version_id::text AS to_version_id,correlation_id::text AS correlation_id,
-         created_at::text AS created_at
-       FROM business_cbb_rollback_requests WHERE tenant_id=$1 AND factory_id=$2
-       ORDER BY CASE status WHEN 'PENDING' THEN 0 ELSE 1 END,created_at DESC,id DESC LIMIT 200`,
-      [scope.tenantId, scope.factoryId], { tenantId: scope.tenantId },
+      `SELECT req.id::text AS id,req.blueprint_id::text AS blueprint_id,
+         req.from_version_id::text AS from_version_id,req.restored_from_version_id::text AS restored_from_version_id,
+         req.expected_current_version_id::text AS expected_current_version_id,
+         req.requested_by::text AS requested_by,req.request_reason,req.status,req.request_version,
+         req.decided_by::text AS decided_by,req.decided_at::text AS decided_at,req.decision_reason,
+         req.to_version_id::text AS to_version_id,req.correlation_id::text AS correlation_id,
+         req.created_at::text AS created_at,
+         (req.requested_by<>$3 AND EXISTS (
+           SELECT 1 FROM tenant_memberships tm
+           JOIN user_roles ur ON ur.membership_id=tm.id
+           JOIN roles r ON r.id=ur.role_id AND r.tenant_id=tm.tenant_id
+           JOIN business_acl acl ON acl.role_id=ur.role_id
+           WHERE tm.tenant_id=req.tenant_id AND tm.user_id=$3 AND tm.status='ACTIVE'
+             AND (ur.factory_id IS NULL OR ur.factory_id=req.factory_id)
+             AND acl.tenant_id=req.tenant_id AND acl.factory_id=req.factory_id
+             AND acl.target_type='BLUEPRINT' AND acl.target_id=req.blueprint_id
+             AND acl.field_name IS NULL AND acl.access_level='OWNER'
+         )) AS can_decide
+       FROM business_cbb_rollback_requests req
+       WHERE req.tenant_id=$1 AND req.factory_id=$2
+       ORDER BY CASE req.status WHEN 'PENDING' THEN 0 ELSE 1 END,req.created_at DESC,req.id DESC LIMIT 200`,
+      [scope.tenantId, scope.factoryId, scope.userId], { tenantId: scope.tenantId },
     );
     return result.rows;
   }
