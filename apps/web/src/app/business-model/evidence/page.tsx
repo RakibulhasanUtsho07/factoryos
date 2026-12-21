@@ -61,6 +61,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
   const connected = sessionStatus === "connected" && snapshot !== null && Boolean(activeFactoryId);
   const canRead = connected && hasPermission("ai.business.read");
   const canReview = connected && hasPermission("ai.business.review");
+  const canImportResearch = canReview && hasPermission("research.review");
   const permissionKey = snapshot?.permissions.map((permission) => permission.code).sort().join(",") ?? "";
 
   const [visibility, setVisibility] = useState<CbbEvidenceVisibility>("INTERNAL");
@@ -146,7 +147,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
   }, [canRead, canReview, client, page, queryKey, sourceTypeFilter, stateFilter, visibility]);
 
   useEffect(() => {
-    if (!canReview) return () => undefined;
+    if (!canImportResearch) return () => undefined;
     let live = true;
     void Promise.allSettled([
       client.listImportableResearchDocuments({ limit: 100, offset: researchImportPage * 100 }),
@@ -187,7 +188,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
       if (live) setResearchImportLoading(false);
     });
     return () => { live = false; };
-  }, [canReview, client, refreshVersion, researchImportPage]);
+  }, [canImportResearch, client, refreshVersion, researchImportPage]);
 
 
   async function submitEvidence(event: FormEvent<HTMLFormElement>) {
@@ -451,7 +452,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
           </section>
 
 
-          {canReview ? (
+          {canImportResearch ? (
             <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
               <div className="border-b border-slate-100 px-5 py-4">
                 <h2 className="text-sm font-bold text-slate-950">Import an eligible Research document</h2>
