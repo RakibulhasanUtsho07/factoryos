@@ -109,7 +109,7 @@ describe('CbbGovernanceService', () => {
     queue(
       { rows: [{ id: blueprintId, current_version_id: versionId }] },
       { rows: [{ target_type: 'ENTITY', target_id: entityId, created_at: '2026-01-01T00:00:00Z', last_evidence_at: '2026-01-01T00:00:00Z' }] },
-      { rows: [{ review_id: aclId, review_version: 1 }] }, // create the open review
+      { rows: [{ review_id: aclId, review_version: 1, owner_notification_event_id: null, owner_notification_status: 'PENDING' }] }, // create the open review
       { rows: [{ event_id: '90000000-0000-4000-8000-000000000099' }] }, // outbox owner request
       { rows: [] }, // bind request event to the staleness review
       { rows: [{ id: blueprintId }] }, // visibility gate: active blueprint
