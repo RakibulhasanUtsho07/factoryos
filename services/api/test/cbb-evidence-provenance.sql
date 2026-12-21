@@ -1,5 +1,5 @@
 -- PostgreSQL contract checks for CBB evidence provenance and review decisions.
--- Run after the repository migration manifest through migration 245.
+-- Run after the repository migration manifest through migration 247.
 DO $$
 DECLARE
   required_column TEXT;
@@ -262,7 +262,7 @@ BEGIN
   END IF;
   IF NOT EXISTS (
     SELECT 1 FROM schema_migrations
-    WHERE version='245_cbb_evidence_freshness_owner_reconfirmation'
+    WHERE version='247_cbb_evidence_freshness_owner_reconfirmation'
   ) THEN
     RAISE EXCEPTION 'CBB_STALENESS_FRESHNESS_MIGRATION_REGISTRATION_MISSING';
   END IF;
