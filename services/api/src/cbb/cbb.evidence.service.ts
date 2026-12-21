@@ -98,20 +98,6 @@ export class CbbEvidenceService {
     }));
     return {items,total:Number(result.rows[0]?.total_count??0),truncated,limit,offset};
 
-    const items=result.rows.slice(0,limit).map(row=>({
-      sourceId:String(row.source_id),title:String(row.title??'Untitled research source'),
-      sourceType:String(row.source_type??'UNKNOWN'),doi:row.doi??null,sourceUrl:row.source_url??null,
-      publicationDate:row.publication_date??null,licenseStatus:String(row.license_status),
-      sourceRevision:Number(row.source_revision),rightsVersion:Number(row.rights_version),
-      documentId:String(row.document_id),originalFilename:String(row.original_filename),
-      mediaType:String(row.media_type),byteSize:Number(row.byte_size),
-      contentHash:String(row.content_sha256),extractedTextHash:String(row.extracted_text_sha256),
-      parserVersion:String(row.parser_version),documentCreatedAt:row.document_created_at,
-      authenticity:{checkId:String(row.authenticity_check_id),reviewId:String(row.authenticity_review_id),
-        provider:String(row.provider),verificationStatus:String(row.verification_status),
-        checkedAt:row.authenticity_checked_at,reviewedAt:row.authenticity_reviewed_at},
-    }));
-    return {items,total:Number(result.rows[0]?.total_count ?? 0),truncated,limit,offset};
   }
 
   async importResearchDocument(scope: Scope, dto: ImportCbbResearchEvidenceDto) {
