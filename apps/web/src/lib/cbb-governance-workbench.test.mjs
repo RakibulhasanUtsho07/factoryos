@@ -505,12 +505,12 @@ test("staleness scans and owner reconfirmation use exact backend routes and payl
     reason: "I reviewed the current operating process and reconfirm this remains accurate.",
   });
   assert.deepEqual(calls, [
-    { path: "/v1/business-model/staleness/policies", options: undefined },
+    { path: "/v1/business-model/staleness/policies", options: {} },
     {
       path: "/v1/business-model/staleness/policies/PROCESS",
       options: { method: "PUT", body: { stale_after_days: 180 } },
     },
-    { path: "/v1/business-model/staleness/owner-inbox", options: undefined },
+    { path: "/v1/business-model/staleness/owner-inbox", options: {} },
     { path: "/v1/business-model/staleness/scan", options: { method: "POST", body: {} } },
     {
       path: "/v1/business-model/staleness/" + PROCESS_ID + "/decision",
@@ -748,12 +748,12 @@ test("staleness scans and owner reconfirmation use exact backend routes and payl
     reason: "I reviewed the current operating process and reconfirm this remains accurate.",
   });
   assert.deepEqual(calls, [
-    { path: "/v1/business-model/staleness/policies", options: undefined },
+    { path: "/v1/business-model/staleness/policies", options: {} },
     {
       path: "/v1/business-model/staleness/policies/PROCESS",
       options: { method: "PUT", body: { stale_after_days: 180 } },
     },
-    { path: "/v1/business-model/staleness/owner-inbox", options: undefined },
+    { path: "/v1/business-model/staleness/owner-inbox", options: {} },
     { path: "/v1/business-model/staleness/scan", options: { method: "POST", body: {} } },
     {
       path: "/v1/business-model/staleness/" + PROCESS_ID + "/decision",
