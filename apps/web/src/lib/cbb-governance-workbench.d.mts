@@ -182,7 +182,7 @@ export const cbbEvidenceVisibilities: readonly CbbEvidenceVisibility[];
 
 
 export type CbbConflictAction = "RESOLVE" | "DISMISS";
-export type CbbStalenessAction = "MARK_STALE" | "RECONFIRM" | "DISMISS";
+export type CbbStalenessAction = "MARK_STALE" | "DISMISS";
 export type CbbTerminologyAliasAction = "VERIFY" | "MARK_STALE";
 export type CbbImpactSourceType = Exclude<CbbTargetType, "BLUEPRINT">;
 export type CbbImpactTargetType =
