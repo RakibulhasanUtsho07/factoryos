@@ -65,6 +65,7 @@ BEGIN
     'business_cbb_rollback_requests_guard_update',
     'business_cbb_rollback_request_events_guard_insert',
     'business_cbb_rollback_request_events_immutable',
+    'business_cbb_rollback_requests_event_required',
     'business_cbb_impact_links_immutable'
   ] LOOP
     IF NOT EXISTS (
@@ -102,6 +103,10 @@ BEGIN
   IF position('CBB_ROLLBACK_REQUEST_EVENTS_ARE_APPEND_ONLY'
       IN pg_get_functiondef('public.factoryos_cbb_reject_rollback_request_event_mutation()'::regprocedure)) = 0 THEN
     RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_EVENT_IMMUTABILITY_GUARD_MISSING';
+  END IF;
+  IF position('CBB_ROLLBACK_REQUEST_EVENT_REQUIRED_AT_COMMIT'
+      IN pg_get_functiondef('public.factoryos_cbb_require_rollback_request_event()'::regprocedure)) = 0 THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_EVENT_COMMIT_GUARD_MISSING';
   END IF;
   IF position('CBB_ROLLBACK_DECISION_REQUIRES_ACTIVE_BLUEPRINT_OWNER'
       IN pg_get_functiondef('public.factoryos_cbb_guard_rollback_request_write()'::regprocedure)) = 0 THEN
