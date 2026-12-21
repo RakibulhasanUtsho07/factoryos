@@ -317,6 +317,19 @@ export class CbbGovernanceService {
     this.validateScope(scope);
     this.uuid(aclId, 'aclId');
     return this.database.transaction({ tenantId: scope.tenantId, userId: scope.userId }, async (client: PoolClient) => {
+      // Read the lock key without taking a row lock first. All ACL writers/readers
+      // serialize on the target advisory lock before locking business_acl rows.
+      const identity = await client.query<DbRow>(
+        `SELECT target_type, target_id::text AS target_id FROM business_acl
+         WHERE id=$1 AND tenant_id=$2 AND factory_id=$3`,
+        [aclId, scope.tenantId, scope.factoryId],
+      );
+      const target = identity.rows[0];
+      if (!target) throw new NotFoundException('CBB access grant was not found in this factory');
+      await client.query(
+        'SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
+        [`cbb-acl-target:${scope.tenantId}:${scope.factoryId}:${String(target.target_type)}:${String(target.target_id)}`],
+      );
       const found = await client.query<DbRow>(
         `SELECT id::text AS id, role_id::text AS role_id, target_type, target_id::text AS target_id,
            field_name, access_level FROM business_acl
