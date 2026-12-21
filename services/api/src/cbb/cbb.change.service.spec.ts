@@ -561,6 +561,68 @@ describe(
       },
     );
 
+    it(
+      'blocks VERIFIED proposal approval when the evidence admissibility gate rejects the current support set',
+      async () => {
+        queryMock.mockResolvedValueOnce({
+          rows: [{
+            id:proposalId,blueprint_id:blueprintId,source_version_id:versionId,
+            target_type:'ENTITY',target_id:entityId,proposed_state:'VERIFIED',
+            proposed_payload:{},status:'PENDING',
+          }],
+        });
+        evidenceAdmissibilityService.assertCurrentAcceptedSupportingEvidence.mockRejectedValueOnce(
+          new ConflictException('accepted current support evidence is required'),
+        );
+
+        await expect(service.approveChangeProposal(
+          tenantId,factoryId,userId,proposalId,'Reviewer decision',
+        )).rejects.toThrow('accepted current support evidence is required');
+
+        expect(evidenceAdmissibilityService.assertCurrentAcceptedSupportingEvidence).toHaveBeenCalledTimes(1);
+        expect(queryMock).toHaveBeenCalledTimes(1);
+        expect(auditRecordMock).not.toHaveBeenCalled();
+      },
+    );
+
+    it(
+      'checks accepted support and open conflicts before committing a VERIFIED approval',
+      async () => {
+        queryMock
+          .mockResolvedValueOnce({
+            rows: [{
+              id:proposalId,blueprint_id:blueprintId,source_version_id:versionId,
+              target_type:'ENTITY',target_id:entityId,proposed_state:'VERIFIED',
+              proposed_payload:{},status:'PENDING',
+            }],
+          })
+          .mockResolvedValueOnce({
+            rows:[{id:blueprintId,current_version_id:versionId}],
+          })
+          .mockResolvedValueOnce({
+            rows:[{
+              id:proposalId,tenant_id:tenantId,factory_id:factoryId,blueprint_id:blueprintId,
+              source_version_id:versionId,promoted_version_id:null,promoted_at:null,
+              target_type:'ENTITY',target_id:entityId,proposal_type:'SET_STATE',proposed_state:'VERIFIED',
+              proposed_payload:{},status:'APPROVED',reason:'Verified after review',requested_by:userId,
+              decided_by:userId,requested_at:'2026-10-06T00:00:00.000Z',decided_at:'2026-10-06T01:00:00.000Z',
+              decision_reason:'Reviewer decision',
+            }],
+          });
+
+        const result = await service.approveChangeProposal(
+          tenantId,factoryId,userId,proposalId,'Reviewer decision',
+        );
+        expect(result.status).toBe('APPROVED');
+        expect(evidenceAdmissibilityService.assertCurrentAcceptedSupportingEvidence).toHaveBeenCalledTimes(1);
+        expect(evidenceAdmissibilityService.assertNoOpenConflict).toHaveBeenCalledTimes(1);
+        expect(queryMock.mock.calls[1]?.[0]).toContain('FROM business_blueprints');
+        expect(queryMock.mock.calls[1]?.[0]).toContain('FOR UPDATE');
+        expect(queryMock.mock.calls[2]?.[0]).toContain("status='PENDING'");
+        expect(auditRecordMock).toHaveBeenCalledTimes(1);
+      },
+    );
+
     // ==========================================================
     // REJECT VALIDATION
     // ==========================================================

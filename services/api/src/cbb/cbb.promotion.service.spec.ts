@@ -748,6 +748,33 @@ describe(
       },
     );
 
+    it(
+      'does not create a blueprint version when current accepted support evidence is no longer admissible',
+      async () => {
+        queryMock.mockResolvedValueOnce({
+          rows: [{
+            id:proposalId,tenant_id:tenantId,factory_id:factoryId,blueprint_id:blueprintId,
+            source_version_id:sourceVersionId,promoted_version_id:null,promoted_at:null,
+            target_type:'ENTITY',target_id:entityId,proposal_type:'SET_STATE',proposed_state:'VERIFIED',
+            proposed_payload:{},status:'APPROVED',reason:'Approved',requested_by:userId,decided_by:userId,
+            requested_at:'2026-10-07T00:00:00.000Z',decided_at:'2026-10-07T01:00:00.000Z',
+            decision_reason:'Reviewed',
+          }],
+        });
+        evidenceAdmissibilityService.assertCurrentAcceptedSupportingEvidence.mockRejectedValueOnce(
+          new ConflictException('the source revision is no longer current'),
+        );
+
+        await expect(service.promoteApprovedChange(
+          tenantId,factoryId,userId,proposalId,
+        )).rejects.toThrow('the source revision is no longer current');
+        expect(evidenceAdmissibilityService.assertCurrentAcceptedSupportingEvidence).toHaveBeenCalledTimes(1);
+        expect(evidenceAdmissibilityService.assertNoOpenConflict).not.toHaveBeenCalled();
+        expect(queryMock).toHaveBeenCalledTimes(1);
+        expect(auditRecordMock).not.toHaveBeenCalled();
+      },
+    );
+
     // ==========================================================
     // STALE PROPOSAL
     // ==========================================================

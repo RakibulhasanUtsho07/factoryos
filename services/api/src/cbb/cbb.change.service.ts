@@ -898,7 +898,7 @@ export class CbbChangeService {
 
     const updateValues = [status,actorUserId,normalizedReason,proposalId,tenantId,factoryId];
     const result = status === 'APPROVED'
-      ? await this.database.transaction<ChangeProposalRow>(
+      ? await this.database.transaction(
           async (client: PoolClient) => {
             const pendingResult = await client.query<ChangeProposalRow>(
               `SELECT id::text AS id,blueprint_id::text AS blueprint_id,
