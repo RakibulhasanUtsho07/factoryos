@@ -138,6 +138,50 @@ describe('CbbGovernanceService', () => {
     }));
   });
 
+  it('backfills the owner outbox for an existing open review that has no notification event', async () => {
+    queue(
+      { rows: [{ id: blueprintId, current_version_id: versionId }] },
+      { rows: [{ target_type: 'ENTITY', target_id: entityId, created_at: '2026-01-01T00:00:00Z', last_evidence_at: '2026-01-01T00:00:00Z' }] },
+      { rows: [] }, // existing OPEN review prevents the insert/upsert RETURNING row
+      { rows: [{ review_id: aclId, review_version: 2, owner_notification_event_id: null, owner_notification_status: 'PENDING' }] },
+      { rows: [{ event_id: '90000000-0000-4000-8000-000000000098' }] }, // backfill owner request
+      { rows: [{ id: aclId }] }, // bind outbox event
+      { rows: [{ id: blueprintId }] }, // visibility gate: active blueprint
+      { rows: [] }, // visibility gate: caller roles
+      { rows: [] }, // visibility gate: blueprint grants
+      { rows: [] }, // candidate ACL: caller roles
+      { rows: [] }, // candidate ACL: target grants
+    );
+    const result = await service.scanStaleness({ tenantId, factoryId, userId }, 30);
+
+    expect(result.notificationRequests).toBe(1);
+    expect(query.mock.calls[3]?.[0]).toContain('owner_notification_event_id IS NULL');
+    expect(query.mock.calls[3]?.[0]).toContain('RETURNING id::text AS review_id');
+    expect(query.mock.calls[4]?.[0]).toContain('INSERT INTO outbox_events');
+    expect(query.mock.calls[5]?.[0]).toContain('SET owner_notification_event_id=$1::uuid');
+  });
+
+  it('does not create a duplicate owner outbox event when an open review is already linked', async () => {
+    queue(
+      { rows: [{ id: blueprintId, current_version_id: versionId }] },
+      { rows: [{ target_type: 'ENTITY', target_id: entityId, created_at: '2026-01-01T00:00:00Z', last_evidence_at: '2026-01-01T00:00:00Z' }] },
+      { rows: [] }, // existing OPEN review prevents the insert/upsert RETURNING row
+      { rows: [{ review_id: aclId, review_version: 2,
+        owner_notification_event_id: '90000000-0000-4000-8000-000000000097', owner_notification_status: 'ENQUEUED' }] },
+      { rows: [{ id: blueprintId }] }, // visibility gate: active blueprint
+      { rows: [] }, // visibility gate: caller roles
+      { rows: [] }, // visibility gate: blueprint grants
+      { rows: [] }, // candidate ACL: caller roles
+      { rows: [] }, // candidate ACL: target grants
+    );
+    const result = await service.scanStaleness({ tenantId, factoryId, userId }, 30);
+
+    expect(result.notificationRequests).toBe(0);
+    expect(query.mock.calls[3]?.[0]).toContain('owner_notification_event_id IS NULL');
+    expect(query.mock.calls[4]?.[0]).not.toContain('INSERT INTO outbox_events');
+    expect(query).toHaveBeenCalledTimes(9);
+  });
+
   it('converts a confirmed stale finding into a versioned SET_STATE proposal, not an in-place graph mutation', async () => {
     queue(
       { rows: [{ id: aclId, blueprint_id: blueprintId, blueprint_version_id: versionId, target_type: 'ENTITY',
