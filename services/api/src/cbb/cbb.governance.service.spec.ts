@@ -129,7 +129,8 @@ describe('CbbGovernanceService', () => {
     expect(query.mock.calls[1]?.[0]).toContain('newer.revision_no>e.revision_no');
     expect(query.mock.calls[2]?.[0]).toContain('INSERT INTO business_cbb_staleness_reviews');
     expect(query.mock.calls[3]?.[0]).toContain('INSERT INTO outbox_events');
-    expect(query.mock.calls[3]?.[1]).toContain('CBB.STALENESS_RECONFIRM_REQUESTED');
+    expect(query.mock.calls[3]?.[0]).toContain("'CBB.STALENESS_RECONFIRM_REQUESTED'");
+    expect(String(query.mock.calls[3]?.[1]?.[3])).toContain(`"staleness_review_id":"${aclId}"`);
     expect(query.mock.calls[4]?.[0]).toContain("owner_notification_status='PENDING'");
     expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
       action: 'SCAN_STALE_EVIDENCE',
