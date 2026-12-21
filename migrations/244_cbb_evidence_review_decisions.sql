@@ -82,6 +82,10 @@ BEGIN
     RAISE EXCEPTION 'CBB_EVIDENCE_REVIEW_EVIDENCE_NOT_FOUND'
       USING ERRCODE = '23503';
   END IF;
+  IF v_source_key IS NULL OR length(btrim(v_source_key))=0 THEN
+    RAISE EXCEPTION 'CBB_EVIDENCE_REVIEW_SOURCE_KEY_REQUIRED'
+      USING ERRCODE = '23514';
+  END IF;
 
   -- Match Research import lock order for direct inserts too: source rights
   -- row first, then source-key advisory lock, then the immutable evidence row.
