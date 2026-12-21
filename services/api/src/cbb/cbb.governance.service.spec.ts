@@ -129,6 +129,12 @@ describe('CbbGovernanceService', () => {
       { rows: [{ id: blueprintId, current_version_id: versionId }] }, // active blueprint lock first
       { rows: [{ id: rollbackRequestId, blueprint_id: blueprintId, from_version_id: versionId,
         restore_version_id: priorVersionId, status: 'PENDING', version: 1 }] },
+      { rows: [{ id: entityId }] }, // affected process row
+      { rows: [] }, // sorted process ACL lock
+      { rows: [{ process_id: entityId, process_version_id: versionId, role_id: roleId }] }, // current OWNER set
+      { rows: [{ requirement_id: rollbackRequirementId, process_id: entityId,
+        process_version_id: versionId, role_id: roleId }] }, // matching immutable owner requirement
+      { rows: [] }, // no existing owner decisions yet
       { rows: [{ id: rollbackRequirementId, process_id: entityId, role_id: roleId, process_name: 'Purchase workflow' }] },
       { rows: [] }, // process ACL advisory lock
       { rows: [] }, // no active member/OWNER grant for caller
