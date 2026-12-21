@@ -63,6 +63,9 @@ describe('CbbEvidenceService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    query.mockReset();
+    auditRecord.mockReset();
+    auditRecordWithClient.mockReset();
     auditRecordWithClient.mockResolvedValue('audit-event-id');
     assertTargetWriteAccessInTransaction.mockResolvedValue(undefined);
     service = new CbbEvidenceService(database as never, auditService as never, cbbGovernanceService as never);
@@ -809,7 +812,6 @@ describe('CbbEvidenceService', () => {
     query.mockResolvedValueOnce({ rows: [] } as never); // no prior decision
     query.mockResolvedValueOnce({ rows: [] } as never); // no target links
     query.mockResolvedValueOnce({ rows: [] } as never); // current source/document snapshot is absent
-    query.mockResolvedValueOnce({ rows: [] } as never); // no live source/document snapshot
     await expect(service.reviewEvidence(
       { tenantId, factoryId, userId },
       evidenceId,
@@ -883,8 +885,7 @@ describe('CbbEvidenceService', () => {
       { rows: [] },
       { rows: [evidenceRow({ created_by: otherEvidenceId })] },
       { rows: [{ id: evidenceId, revision_no: 1 }] },
-      { rows: [] },
-      { rows: [] }, // no target links
+      { rows: [] }, // no prior decision
       { rows: [] }, // no linked targets
       { rows: [{ id: 'review-decision-id', reviewed_at: '2026-12-18T12:50:00.000Z' }] },
     );
