@@ -717,4 +717,39 @@ describe('CbbGovernanceService', () => {
     expect(query).not.toHaveBeenCalled();
   });
 
+
+  it('serializes ACL revocation on the target lock before locking and deleting the grant', async () => {
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes('SELECT target_type, target_id::text AS target_id FROM business_acl')) {
+        return { rows: [{ target_type: 'ENTITY', target_id: entityId }] };
+      }
+      if (sql.includes('SELECT id::text AS id, role_id::text AS role_id, target_type, target_id::text AS target_id')) {
+        return { rows: [{
+          id: aclId, role_id: roleId, target_type: 'ENTITY', target_id: entityId,
+          field_name: null, access_level: 'EDIT',
+        }] };
+      }
+      if (sql.includes('DELETE FROM business_acl')) return { rows: [] };
+      throw new Error('Unexpected SQL in ACL revoke serialization test: ' + sql);
+    });
+
+    await expect(service.revokeAccess({ tenantId, factoryId, userId }, aclId))
+      .resolves.toEqual({ id: aclId, revoked: true });
+
+    const statements = query.mock.calls.map(([sql]) => String(sql));
+    expect(statements[0]).toContain('SELECT target_type, target_id::text AS target_id FROM business_acl');
+    expect(statements[1]).toContain('pg_advisory_xact_lock');
+    expect(query.mock.calls[1]?.[1]).toEqual([
+      `cbb-acl-target:${tenantId}:${factoryId}:ENTITY:${entityId}`,
+    ]);
+    expect(statements[2]).toContain('FOR UPDATE');
+    expect(statements[3]).toContain('DELETE FROM business_acl');
+    expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
+      eventType: 'CBB_ACCESS_CONTROL',
+      action: 'REVOKE_ACCESS',
+      resourceId: aclId,
+    }));
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
 });
