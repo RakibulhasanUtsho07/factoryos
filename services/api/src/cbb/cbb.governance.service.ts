@@ -2063,7 +2063,8 @@ export class CbbGovernanceService {
        FROM tenant_memberships tm JOIN user_roles ur ON ur.membership_id=tm.id
        JOIN roles r ON r.id=ur.role_id AND r.tenant_id=tm.tenant_id
        WHERE tm.tenant_id=$1 AND tm.user_id=$2 AND tm.status='ACTIVE'
-         AND (ur.factory_id IS NULL OR ur.factory_id=$3)`,
+         AND (ur.factory_id IS NULL OR ur.factory_id=$3)
+       FOR SHARE OF tm,ur,r`,
       [scope.tenantId, scope.userId, scope.factoryId],
     );
     const roleIds = [...new Set(roles.rows.map((row) => String(row.role_id)))];
