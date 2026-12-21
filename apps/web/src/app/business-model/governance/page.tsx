@@ -951,7 +951,7 @@ export default function BusinessModelGovernanceActionsPage() {
                                   </div>
                                   <span className="text-[10px] font-semibold">{decision}</span>
                                 </div>
-                                {requestStatus === "PENDING" && decision === "PENDING" && requirement.canApprove === true ? <div className="mt-2 flex flex-wrap gap-2">
+                                {requestStatus === "PENDING" && decision === "PENDING" && requirement.canApprove === true && canReview ? <div className="mt-2 flex flex-wrap gap-2">
                                   <button type="button" className={PRIMARY} disabled={Boolean(busy) || rollbackApprovalReason.trim().length < 10} onClick={() => void decideRollbackOwnerRequest(requestRow, requirement, "APPROVE")}>Approve as process owner</button>
                                   <button type="button" className={DANGER} disabled={Boolean(busy) || rollbackApprovalReason.trim().length < 10} onClick={() => void decideRollbackOwnerRequest(requestRow, requirement, "REJECT")}>Reject</button>
                                 </div> : null}
