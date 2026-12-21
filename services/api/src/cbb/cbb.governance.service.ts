@@ -1080,7 +1080,6 @@ export class CbbGovernanceService {
     this.validateScope(scope);
     this.uuid(dto.source_version_id, 'source_version_id');
     this.uuid(dto.expected_current_version_id, 'expected_current_version_id');
-    this.uuid(dto.approval_request_id, 'approval_request_id');
     const reason = this.requiredText(dto.reason, 'reason', 2000);
     if (reason.length < 10) throw new BadRequestException('reason must contain at least 10 characters');
     if (dto.correlation_id) this.uuid(dto.correlation_id, 'correlation_id');
@@ -1479,6 +1478,7 @@ export class CbbGovernanceService {
     this.validateScope(scope);
     this.uuid(dto.source_version_id, 'source_version_id');
     this.uuid(dto.expected_current_version_id, 'expected_current_version_id');
+    this.uuid(dto.approval_request_id, 'approval_request_id');
     const reason = this.requiredText(dto.reason, 'reason', 2000);
     if (reason.length < 10) throw new BadRequestException('reason must contain at least 10 characters');
     if (dto.correlation_id) this.uuid(dto.correlation_id, 'correlation_id');
