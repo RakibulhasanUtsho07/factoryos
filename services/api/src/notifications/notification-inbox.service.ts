@@ -146,6 +146,16 @@ export class NotificationInboxService {
     const thresholdDays=this.positiveInt(p.threshold_days,'threshold_days');
     const body=`CBB ${targetType.toLowerCase().replace(/_/g,' ')} ${targetId} has aging accepted support. Add newer supporting evidence, obtain an independent ACCEPT decision, then reconfirm ownership.`;
     return this.database.transaction(async client=>{
+      const currentReview=await client.query<Row>(
+        `SELECT id::text AS id FROM business_cbb_staleness_reviews
+         WHERE id=$1::uuid AND tenant_id=$2::uuid AND factory_id=$3::uuid
+           AND blueprint_id=$4::uuid AND blueprint_version_id=$5::uuid
+           AND target_type=$6 AND target_id=$7::uuid AND review_version=$8
+           AND review_status='OPEN' AND owner_notification_event_id=$9::uuid
+         FOR UPDATE`,
+        [reviewId,c.tenantId,c.factoryId,blueprintId,blueprintVersionId,targetType,targetId,reviewVersion,event.id]);
+      if(!currentReview.rows.length)
+        return {recipients:0,created:0,replayed:true,staleRequest:true};
       const recipients=await client.query<Row>(
         `WITH target_owner_grants AS (
            SELECT role_id FROM business_acl
