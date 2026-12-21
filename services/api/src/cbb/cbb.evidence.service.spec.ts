@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { CbbEvidenceService } from './cbb.evidence.service';
 import type { CreateCbbEvidenceDto, LinkCbbEvidenceDto } from './dto/cbb-evidence.dto';
@@ -403,6 +403,47 @@ describe('CbbEvidenceService', () => {
     expect(sql).toContain('research_source_document_content');
     expect(sql).not.toContain('raw_content');
     expect(sql).not.toContain('SELECT d.extracted_text');
+  });
+
+  it('aborts the Research import transaction when the target write ACL is denied', async () => {
+    const sourceId = '11111111-1111-4111-8111-111111111111';
+    const documentId = '22222222-2222-4222-8222-222222222222';
+    query.mockImplementation(async (sql) => {
+      if (sql.includes('FROM research_sources WHERE')) return { rows: [{
+        id: sourceId, access_status: 'APPROVED', license_status: 'OPEN_ACCESS',
+        rights_basis: 'Authorized reuse basis', full_text_storage_allowed: true,
+        source_revision: 3, rights_version: 2, namespace: 'TENANT',
+      }] } as never;
+      if (sql.includes('FROM research_source_documents d')) return { rows: [{
+        id: documentId, source_revision: 3, rights_version: 2, content_sha256: digestA,
+        created_at: '2026-12-17T08:00:00.000Z',
+      }] } as never;
+      if (sql.includes('FROM research_source_authenticity_checks c')) return { rows: [{
+        id: '33333333-3333-4333-8333-333333333333', verification_status: 'VERIFIED',
+        decision: 'ACCEPT', review_id: '55555555-5555-4555-8555-555555555555',
+        checked_by: '44444444-4444-4444-8444-444444444444', reviewed_by: userId,
+      }] } as never;
+      if (sql.includes('FROM business_blueprints')) return { rows: [{
+        id: blueprintId, current_version_id: versionId,
+      }] } as never;
+      return { rows: [] } as never;
+    });
+    assertTargetWriteAccessInTransaction.mockRejectedValueOnce(
+      new ForbiddenException('CBB target is read-only for this role'),
+    );
+
+    await expect(service.importResearchDocument({ tenantId, factoryId, userId }, {
+      source_id: sourceId, document_id: documentId, target_type: 'ENTITY',
+      target_id: entityId, link_type: 'SUPPORTS',
+    } as never)).rejects.toThrow('CBB target is read-only for this role');
+
+    expect(assertTargetWriteAccessInTransaction).toHaveBeenCalledWith(
+      client, { tenantId, factoryId, userId }, 'ENTITY', entityId,
+    );
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_evidence ('))).toBe(false);
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_evidence_links'))).toBe(false);
+    expect(auditRecordWithClient).not.toHaveBeenCalled();
+    expect(transaction).toHaveBeenCalledTimes(1);
   });
 
   it('blocks an import when the latest authenticity decision is not independently accepted', async () => {
