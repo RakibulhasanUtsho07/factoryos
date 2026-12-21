@@ -329,11 +329,52 @@ describe('CbbGovernanceService', () => {
     expect(query.mock.calls[3]?.[1]).toEqual([tenantId, factoryId, versionId, 'Purchase Order', 'ERP', 'en']);
   });
 
+  it('marks a pending rollback request STALE when its process OWNER role set changes during review', async () => {
+    const processId = 'e1000000-0000-4000-8000-000000000001';
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM business_blueprints WHERE tenant_id=$1 AND factory_id=$2 AND status=\'ACTIVE\' FOR SHARE')) {
+        return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      }
+      if (sql.includes('FROM business_cbb_rollback_requests') && sql.includes('FOR UPDATE')) {
+        return { rows: [{ id: rollbackRequestId, blueprint_id: blueprintId, from_version_id: versionId,
+          restore_version_id: priorVersionId, status: 'PENDING', version: 1 }] };
+      }
+      if (sql.includes('SELECT id::text AS id FROM business_processes')) return { rows: [{ id: processId }] };
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('SELECT p.id::text AS process_id')) {
+        return { rows: [{ process_id: processId, process_version_id: versionId, role_id: roleId }] };
+      }
+      if (sql.includes('FROM business_cbb_rollback_owner_requirements')) return { rows: [] };
+      if (sql.includes('UPDATE business_cbb_rollback_requests SET status=\'STALE\'')) {
+        return { rows: [{ id: rollbackRequestId, status: 'STALE', version: 2 }] };
+      }
+      throw new Error('Unexpected SQL in changed-owner assignment test: ' + sql);
+    });
+
+    const result = await service.decideRollbackRequest(
+      { tenantId, factoryId, userId }, rollbackRequestId,
+      { requirement_id: rollbackRequirementId, decision: 'APPROVE', expected_version: 1,
+        reason: 'Reviewed the process restoration impact and approve.' },
+    );
+
+    expect(result).toEqual(expect.objectContaining({ id: rollbackRequestId, status: 'STALE', version: 2 }));
+    expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
+      action: 'OWNER_ASSIGNMENTS_CHANGED_REQUEST_STALE',
+      resourceId: rollbackRequestId,
+    }));
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_cbb_rollback_approvals'))).toBe(false);
+  });
+
   it('records the final valid process-owner approval and advances the request to APPROVED', async () => {
     query.mockImplementation(async (sql: string) => {
       if (sql.includes('FROM business_blueprints WHERE tenant_id=$1 AND factory_id=$2 AND status=\'ACTIVE\' FOR SHARE')) {
         return { rows: [{ id: blueprintId, current_version_id: versionId }] };
       }
+      if (sql.includes('SELECT id::text AS id FROM business_processes')) return { rows: [{ id: entityId }] };
+      if (sql.includes('SELECT p.id::text AS process_id')) {
+        return { rows: [{ process_id: entityId, process_version_id: versionId, role_id: roleId }] };
+      }
+      if (sql.includes('SELECT requirement_id::text AS requirement_id,decision')) return { rows: [] };
       if (sql.includes('FROM business_cbb_rollback_requests') && sql.includes('FOR UPDATE')) {
         return { rows: [{ id: rollbackRequestId, blueprint_id: blueprintId, from_version_id: versionId,
           restore_version_id: priorVersionId, status: 'PENDING', version: 1 }] };
