@@ -500,22 +500,35 @@ export class CbbGovernanceService {
            WHERE business_cbb_staleness_reviews.review_status='RECONFIRMED'
              OR (business_cbb_staleness_reviews.review_status='DISMISSED'
                AND business_cbb_staleness_reviews.last_evidence_at IS DISTINCT FROM EXCLUDED.last_evidence_at)
-           RETURNING id::text AS review_id,review_version`,
+           RETURNING id::text AS review_id,review_version,
+             owner_notification_event_id::text AS owner_notification_event_id,owner_notification_status`,
           [scope.tenantId, scope.factoryId, blueprint.id, blueprint.current_version_id,
             candidate.target_type, candidate.target_id, candidate.last_evidence_at,
             thresholdDays, scope.userId],
         );
         createdOrRefreshed += 1;
-        const reviewRow = review.rows[0];
+        let reviewRow = review.rows[0];
         if (!reviewRow) {
-          await client.query(
-            `UPDATE business_cbb_staleness_reviews SET last_scanned_at=NOW(),
-               last_evidence_at=$1::timestamptz,stale_threshold_days=$2
+          // Legacy OPEN reviews may predate the owner-notification outbox. Backfill
+          // the request atomically, but never emit a second event once one is bound.
+          const existing = await client.query<DbRow>(
+            `UPDATE business_cbb_staleness_reviews
+             SET last_scanned_at=NOW(),last_evidence_at=$1::timestamptz,stale_threshold_days=$2,
+               owner_notification_status=CASE
+                 WHEN owner_notification_event_id IS NULL
+                   AND owner_notification_status IN ('NOT_REQUESTED','PENDING')
+                 THEN 'PENDING' ELSE owner_notification_status END
              WHERE tenant_id=$3 AND factory_id=$4 AND blueprint_version_id=$5
-               AND target_type=$6 AND target_id=$7 AND review_status='OPEN'`,
+               AND target_type=$6 AND target_id=$7 AND review_status='OPEN'
+             RETURNING id::text AS review_id,review_version,
+               owner_notification_event_id::text AS owner_notification_event_id,owner_notification_status`,
             [candidate.last_evidence_at,thresholdDays,scope.tenantId,scope.factoryId,
               blueprint.current_version_id,candidate.target_type,candidate.target_id],
           );
+          reviewRow = existing.rows[0];
+        }
+        if (!reviewRow || reviewRow.owner_notification_event_id
+            || String(reviewRow.owner_notification_status) !== 'PENDING') {
           continue;
         }
         const event = await client.query<DbRow>(
