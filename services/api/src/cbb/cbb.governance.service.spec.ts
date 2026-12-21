@@ -94,13 +94,22 @@ describe('CbbGovernanceService', () => {
   });
 
   it('rejects a stale expected current version before creating any rollback rows', async () => {
-    queue({ rows: [{ id: blueprintId, current_version_id: priorVersionId }] });
+    queue(
+      { rows: [{ id: blueprintId, current_version_id: priorVersionId }] },
+      { rows: [{ id: rollbackRequestId, status: 'STALE', version: 2 }] },
+    );
     await expect(service.rollbackToVersion(
       { tenantId, factoryId, userId },
       { approval_request_id: rollbackRequestId, source_version_id: versionId, expected_current_version_id: versionId, reason: 'Restore a reviewed earlier CBB version' },
-    )).rejects.toBeInstanceOf(ConflictException);
-    expect(query).toHaveBeenCalledTimes(1);
-    expect(recordWithClient).not.toHaveBeenCalled();
+    )).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'CBB_ROLLBACK_REQUEST_STALE' }),
+    });
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query.mock.calls[1]?.[0]).toContain("status IN ('PENDING','APPROVED')");
+    expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
+      action: 'OWNER_APPROVAL_REQUEST_STALE',
+      resourceId: rollbackRequestId,
+    }));
   });
 
   it('lists approval requests to a process owner without requiring blueprint-wide READ ACL', async () => {
@@ -164,7 +173,6 @@ describe('CbbGovernanceService', () => {
       { rows: [{ process_id: entityId, process_version_id: versionId, role_id: roleId }] }, // current OWNER set
       { rows: [{ requirement_id: rollbackRequirementId, process_id: entityId,
         process_version_id: versionId, role_id: roleId }] }, // matching immutable owner requirement
-      { rows: [] }, // no existing owner decisions yet
       { rows: [{ id: rollbackRequirementId, process_id: entityId, role_id: roleId, process_name: 'Purchase workflow' }] },
       { rows: [] }, // process ACL advisory lock
       { rows: [] }, // no active member/OWNER grant for caller
@@ -421,6 +429,9 @@ describe('CbbGovernanceService', () => {
         return { rows: [{ id: rollbackRequestId, blueprint_id: blueprintId, from_version_id: versionId,
           restore_version_id: priorVersionId, status: 'PENDING', version: 1 }] };
       }
+      if (sql.includes('SELECT') && sql.includes('required_count')) {
+        return { rows: [{ required_count: 1, approved_count: 1, rejected_count: 0 }] };
+      }
       if (sql.includes('FROM business_cbb_rollback_owner_requirements')) {
         return { rows: [{ id: rollbackRequirementId, process_id: entityId, process_version_id: versionId,
           role_id: roleId, process_name: 'Purchase workflow' }] };
@@ -430,9 +441,6 @@ describe('CbbGovernanceService', () => {
       if (sql.includes('FROM business_cbb_rollback_approvals') && sql.includes('SELECT id')) return { rows: [] };
       if (sql.includes('INSERT INTO business_cbb_rollback_approvals')) {
         return { rows: [{ id: 'b3000000-0000-4000-8000-000000000001', decision: 'APPROVE', decided_at: '2026-12-21T10:00:00Z' }] };
-      }
-      if (sql.includes('SELECT') && sql.includes('required_count')) {
-        return { rows: [{ required_count: 1, approved_count: 1, rejected_count: 0 }] };
       }
       if (sql.includes('UPDATE business_cbb_rollback_requests SET status=$1')) {
         return { rows: [{ id: rollbackRequestId, status: 'APPROVED', version: 2 }] };
@@ -507,7 +515,7 @@ describe('CbbGovernanceService', () => {
     expect(result.restoredFromVersionId).toBe(priorVersionId);
     expect(result.version).toEqual({ id: newVersionId, number: 3 });
     expect(query.mock.calls[19]?.[0]).toContain('UPDATE business_blueprints SET current_version_id=$1');
-    expect(query.mock.calls[24]?.[0]).toContain('UPDATE business_cbb_rollback_requests SET status=\'EXECUTED\'');
+    expect(query.mock.calls[24]?.[0]).toContain('SET status=\'EXECUTED\'');
     expect(query.mock.calls[25]?.[0]).toContain('INSERT INTO business_cbb_rollback_events');
     expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
       eventType: 'BUSINESS_MODEL_ROLLBACK',
