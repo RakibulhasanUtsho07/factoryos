@@ -109,7 +109,9 @@ describe('CbbGovernanceService', () => {
     queue(
       { rows: [{ id: blueprintId, current_version_id: versionId }] },
       { rows: [{ target_type: 'ENTITY', target_id: entityId, created_at: '2026-01-01T00:00:00Z', last_evidence_at: '2026-01-01T00:00:00Z' }] },
-      { rows: [] }, // staleness-review insert
+      { rows: [{ review_id: aclId, review_version: 1 }] }, // create the open review
+      { rows: [{ event_id: '90000000-0000-4000-8000-000000000099' }] }, // outbox owner request
+      { rows: [] }, // bind request event to the staleness review
       { rows: [{ id: blueprintId }] }, // visibility gate: active blueprint
       { rows: [] }, // visibility gate: caller roles
       { rows: [] }, // visibility gate: blueprint grants
@@ -126,6 +128,9 @@ describe('CbbGovernanceService', () => {
     expect(query.mock.calls[1]?.[0]).toContain("rd.decision='ACCEPT'");
     expect(query.mock.calls[1]?.[0]).toContain('newer.revision_no>e.revision_no');
     expect(query.mock.calls[2]?.[0]).toContain('INSERT INTO business_cbb_staleness_reviews');
+    expect(query.mock.calls[3]?.[0]).toContain('INSERT INTO outbox_events');
+    expect(query.mock.calls[3]?.[1]).toContain('CBB.STALENESS_RECONFIRM_REQUESTED');
+    expect(query.mock.calls[4]?.[0]).toContain("owner_notification_status='PENDING'");
     expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
       action: 'SCAN_STALE_EVIDENCE',
       payload: expect.objectContaining({ thresholdDays: 30, candidateCount: 1 }),
