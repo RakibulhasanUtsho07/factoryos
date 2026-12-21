@@ -894,6 +894,7 @@ test("rollback history reads the factory-scoped rollback register", async () => 
 test("CBB rollback maps a new immutable version request and optional correlation ID", async () => {
   const { client, calls } = createClient();
   await client.rollbackToVersion({
+    approvalRequestId: TARGET_ID,
     sourceVersionId: VERSION_ID,
     expectedCurrentVersionId: PROCESS_ID,
     reason: "Restore the last accepted blueprint after the approved change was found unsafe.",
@@ -904,6 +905,7 @@ test("CBB rollback maps a new immutable version request and optional correlation
     options: {
       method: "POST",
       body: {
+        approval_request_id: TARGET_ID,
         source_version_id: VERSION_ID,
         expected_current_version_id: PROCESS_ID,
         reason: "Restore the last accepted blueprint after the approved change was found unsafe.",
@@ -917,17 +919,78 @@ test("CBB rollback rejects current-version target, missing rationale and invalid
   const { client, calls } = createClient();
   const reason = "This rollback is required by the approved production incident review.";
   await assert.rejects(client.rollbackToVersion({
-    sourceVersionId: VERSION_ID, expectedCurrentVersionId: VERSION_ID, reason,
+    approvalRequestId: TARGET_ID, sourceVersionId: VERSION_ID, expectedCurrentVersionId: VERSION_ID, reason,
   }), /already the current version/i);
   await assert.rejects(client.rollbackToVersion({
-    sourceVersionId: VERSION_ID, expectedCurrentVersionId: PROCESS_ID, reason: "short",
+    approvalRequestId: TARGET_ID, sourceVersionId: VERSION_ID, expectedCurrentVersionId: PROCESS_ID, reason: "short",
   }), /10-2000/i);
   await assert.rejects(client.rollbackToVersion({
-    sourceVersionId: "bad", expectedCurrentVersionId: PROCESS_ID, reason,
+    approvalRequestId: TARGET_ID, sourceVersionId: "bad", expectedCurrentVersionId: PROCESS_ID, reason,
   }), /Rollback source version ID/i);
   await assert.rejects(client.rollbackToVersion({
-    sourceVersionId: VERSION_ID, expectedCurrentVersionId: PROCESS_ID, reason, correlationId: "bad",
+    approvalRequestId: TARGET_ID, sourceVersionId: VERSION_ID, expectedCurrentVersionId: PROCESS_ID, reason, correlationId: "bad",
   }), /Rollback correlation ID/i);
+  await assert.rejects(client.rollbackToVersion({
+    sourceVersionId: VERSION_ID, expectedCurrentVersionId: PROCESS_ID, reason,
+  }), /Approved rollback request ID/i);
+  assert.equal(calls.length, 0);
+});
+
+test("rollback approval queue uses the authenticated factory-scoped route", async () => {
+  const { client, calls } = createClient();
+  await client.listRollbackRequests();
+  assert.deepEqual(calls, [{ path: "/v1/business-model/versions/rollback-requests", options: {} }]);
+});
+
+test("rollback request captures exact version fence, reason and optional correlation", async () => {
+  const { client, calls } = createClient();
+  await client.createRollbackRequest({
+    sourceVersionId: VERSION_ID, expectedCurrentVersionId: PROCESS_ID,
+    reason: "Restore the reviewed historical workflow after the current one was rejected.",
+    correlationId: TARGET_ID,
+  });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/versions/rollback-requests",
+    options: {
+      method: "POST",
+      body: {
+        source_version_id: VERSION_ID,
+        expected_current_version_id: PROCESS_ID,
+        reason: "Restore the reviewed historical workflow after the current one was rejected.",
+        correlation_id: TARGET_ID,
+      },
+    },
+  }]);
+});
+
+test("rollback owner decision posts a role-scoped optimistic decision", async () => {
+  const { client, calls } = createClient();
+  await client.decideRollbackRequest({
+    requestId: VERSION_ID, requirementId: PROCESS_ID, decision: "approve",
+    expectedVersion: 4, reason: "Reviewed this process impact and approve restoring the snapshot.",
+  });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/versions/rollback-requests/" + VERSION_ID + "/decision",
+    options: {
+      method: "POST",
+      body: {
+        requirement_id: PROCESS_ID, decision: "APPROVE", expected_version: 4,
+        reason: "Reviewed this process impact and approve restoring the snapshot.",
+      },
+    },
+  }]);
+});
+
+test("rollback owner request and decision helpers reject malformed or incomplete input", async () => {
+  const { client, calls } = createClient();
+  const reason = "Reviewed the process restoration impact and approve this request.";
+  await assert.rejects(client.createRollbackRequest({ sourceVersionId: "bad", expectedCurrentVersionId: PROCESS_ID, reason }), /Rollback source version ID/i);
+  await assert.rejects(client.createRollbackRequest({ sourceVersionId: VERSION_ID, expectedCurrentVersionId: VERSION_ID, reason }), /already the current version/i);
+  await assert.rejects(client.createRollbackRequest({ sourceVersionId: VERSION_ID, expectedCurrentVersionId: PROCESS_ID, reason: "short" }), /10-2000/i);
+  await assert.rejects(client.decideRollbackRequest({ requestId: "bad", requirementId: PROCESS_ID, decision: "APPROVE", expectedVersion: 1, reason }), /Rollback request ID/i);
+  await assert.rejects(client.decideRollbackRequest({ requestId: VERSION_ID, requirementId: PROCESS_ID, decision: "APPROVE", expectedVersion: 0, reason }), /Rollback request version/i);
+  await assert.rejects(client.decideRollbackRequest({ requestId: VERSION_ID, requirementId: PROCESS_ID, decision: "UNKNOWN", expectedVersion: 1, reason }), /Rollback owner decision/i);
+  await assert.rejects(client.decideRollbackRequest({ requestId: VERSION_ID, requirementId: PROCESS_ID, decision: "APPROVE", expectedVersion: 1, reason: "short" }), /10-2000/i);
   assert.equal(calls.length, 0);
 });
 

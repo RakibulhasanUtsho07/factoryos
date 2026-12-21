@@ -7,6 +7,7 @@ import { AuditService } from '../audit/audit.service';
 import { DatabaseService } from '../database/database.service';
 import type {
   CreateCbbImpactLinkDto, CreateCbbTerminologyAliasDto, DecideCbbStalenessDto,
+  CreateCbbRollbackRequestDto, DecideCbbRollbackRequestDto,
   DecideCbbTerminologyAliasDto, GrantCbbAccessDto, RollbackCbbVersionDto,
 } from './dto/cbb-governance.dto';
 
@@ -1069,14 +1070,483 @@ export class CbbGovernanceService {
     };
   }
 
-  async rollbackToVersion(scope: Scope, dto: RollbackCbbVersionDto) {
+
+  /**
+   * Creates a rollback request and snapshots every OWNER role assigned to
+   * each process in both the current and restoration snapshots. ACL target
+   * locks serialize this snapshot with concurrent grant/revoke operations.
+   */
+  async createRollbackRequest(scope: Scope, dto: CreateCbbRollbackRequestDto) {
     this.validateScope(scope);
     this.uuid(dto.source_version_id, 'source_version_id');
     this.uuid(dto.expected_current_version_id, 'expected_current_version_id');
     const reason = this.requiredText(dto.reason, 'reason', 2000);
     if (reason.length < 10) throw new BadRequestException('reason must contain at least 10 characters');
     if (dto.correlation_id) this.uuid(dto.correlation_id, 'correlation_id');
+
     return this.database.transaction({ tenantId: scope.tenantId, userId: scope.userId }, async (client: PoolClient) => {
+      const blueprintResult = await client.query<DbRow>(
+        `SELECT id::text AS id,current_version_id::text AS current_version_id
+         FROM business_blueprints WHERE tenant_id=$1 AND factory_id=$2 AND status='ACTIVE' FOR UPDATE`,
+        [scope.tenantId, scope.factoryId],
+      );
+      const blueprint = blueprintResult.rows[0];
+      if (!blueprint?.id || !blueprint.current_version_id) {
+        throw new NotFoundException('Active CBB blueprint/version was not found');
+      }
+      const currentVersionId = String(blueprint.current_version_id);
+      if (currentVersionId !== dto.expected_current_version_id) {
+        throw new ConflictException({ code: 'CBB_ROLLBACK_CURRENT_VERSION_MISMATCH', currentVersionId });
+      }
+      if (currentVersionId === dto.source_version_id) {
+        throw new ConflictException('Rollback target is already the current version');
+      }
+      const sourceResult = await client.query<DbRow>(
+        `SELECT id::text AS id,version FROM business_blueprint_versions
+         WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 AND blueprint_id=$4 FOR SHARE`,
+        [dto.source_version_id, scope.tenantId, scope.factoryId, blueprint.id],
+      );
+      if (!sourceResult.rows[0]) {
+        throw new NotFoundException('Rollback target version was not found in this factory blueprint');
+      }
+      await this.assertTargetWriteAccessInClient(client, scope, 'BLUEPRINT', String(blueprint.id));
+
+      const processIdsResult = await client.query<DbRow>(
+        `SELECT id::text AS id FROM business_processes
+         WHERE tenant_id=$1 AND factory_id=$2 AND blueprint_version_id=ANY($3::uuid[])
+         ORDER BY id`,
+        [scope.tenantId, scope.factoryId, [currentVersionId, dto.source_version_id]],
+      );
+      const processIds = [...new Set(processIdsResult.rows.map((row) => String(row.id)))].sort();
+      for (const processId of processIds) {
+        await client.query(
+          'SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
+          [`cbb-acl-target:${scope.tenantId}:${scope.factoryId}:PROCESS:${processId}`],
+        );
+      }
+      const ownersResult = await client.query<DbRow>(
+        `SELECT p.id::text AS process_id,p.blueprint_version_id::text AS process_version_id,
+           p.name AS process_name,a.role_id::text AS role_id,r.code AS role_code,
+           COUNT(DISTINCT u.id)::int AS active_owner_members
+         FROM business_processes p
+         LEFT JOIN business_acl a
+           ON a.tenant_id=p.tenant_id AND a.factory_id=p.factory_id
+          AND a.target_type='PROCESS' AND a.target_id=p.id
+          AND a.field_name IS NULL AND a.access_level='OWNER'
+         LEFT JOIN roles r ON r.id=a.role_id AND r.tenant_id=p.tenant_id
+         LEFT JOIN user_roles ur
+           ON ur.role_id=a.role_id AND (ur.factory_id IS NULL OR ur.factory_id=p.factory_id)
+         LEFT JOIN tenant_memberships tm
+           ON tm.id=ur.membership_id AND tm.tenant_id=p.tenant_id AND tm.status='ACTIVE'
+         LEFT JOIN users u ON u.id=tm.user_id AND u.status='ACTIVE'
+         WHERE p.tenant_id=$1 AND p.factory_id=$2
+           AND p.blueprint_version_id=ANY($3::uuid[])
+         GROUP BY p.id,p.blueprint_version_id,p.name,a.role_id,r.code
+         ORDER BY p.blueprint_version_id,p.id,a.role_id`,
+        [scope.tenantId, scope.factoryId, [currentVersionId, dto.source_version_id]],
+      );
+      const processOwnerCounts = new Map<string, number>();
+      for (const row of ownersResult.rows) {
+        const key = String(row.process_version_id) + ':' + String(row.process_id);
+        processOwnerCounts.set(key, (processOwnerCounts.get(key) ?? 0) + 1);
+        if (!row.role_id || Number(row.active_owner_members) < 1) {
+          throw new ConflictException({
+            code: 'CBB_ROLLBACK_PROCESS_OWNER_UNASSIGNED',
+            processId: String(row.process_id),
+            processName: String(row.process_name),
+            message: 'Every affected process in both snapshots must have an OWNER ACL role with at least one active factory member',
+          });
+        }
+      }
+      if ([...processOwnerCounts.values()].some((count) => count < 1)) {
+        throw new ConflictException('Rollback owner requirements could not be resolved');
+      }
+
+      const initialStatus = ownersResult.rows.length === 0 ? 'APPROVED' : 'PENDING';
+      const inserted = await client.query<DbRow>(
+        `INSERT INTO business_cbb_rollback_requests
+           (tenant_id,factory_id,blueprint_id,from_version_id,restore_version_id,reason,
+            correlation_id,status,version,requested_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,1,$9)
+         RETURNING id::text AS id,status,version,requested_at::text AS requested_at`,
+        [scope.tenantId, scope.factoryId, blueprint.id, currentVersionId, dto.source_version_id,
+          reason, dto.correlation_id ?? null, initialStatus, scope.userId],
+      );
+      const request = inserted.rows[0];
+      if (!request?.id) throw new Error('CBB_ROLLBACK_REQUEST_INSERT_FAILED');
+
+      const requirements: DbRow[] = [];
+      for (const owner of ownersResult.rows) {
+        const requirement = await client.query<DbRow>(
+          `INSERT INTO business_cbb_rollback_owner_requirements
+             (tenant_id,factory_id,request_id,process_id,process_version_id,process_name,role_id,role_code)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+           RETURNING id::text AS id,process_id::text AS process_id,process_version_id::text AS process_version_id,
+             process_name,role_id::text AS role_id,role_code`,
+          [scope.tenantId, scope.factoryId, request.id, owner.process_id, owner.process_version_id,
+            owner.process_name, owner.role_id, owner.role_code],
+        );
+        if (!requirement.rows[0]) throw new Error('CBB_ROLLBACK_OWNER_REQUIREMENT_INSERT_FAILED');
+        requirements.push(requirement.rows[0]);
+      }
+      await this.auditService.recordWithClient(client, {
+        tenantId: scope.tenantId, factoryId: scope.factoryId, actorUserId: scope.userId,
+        eventType: 'BUSINESS_MODEL_ROLLBACK', action: 'REQUEST_OWNER_APPROVAL',
+        resourceType: 'CBB_ROLLBACK_REQUEST', resourceId: String(request.id),
+        correlationId: dto.correlation_id ?? null,
+        payload: {
+          fromVersionId: currentVersionId, restoreVersionId: dto.source_version_id,
+          requirementCount: requirements.length, status: initialStatus, reason,
+        },
+      });
+      return {
+        id: String(request.id), status: String(request.status), version: Number(request.version),
+        requestedAt: request.requested_at, fromVersionId: currentVersionId,
+        restoreVersionId: dto.source_version_id, reason, requirementCount: requirements.length,
+        approvedRequirementCount: 0, requirements,
+      };
+    });
+  }
+
+  async listRollbackRequests(tenantId: string, factoryId: string, userId: string) {
+    this.validateReadScope(tenantId, factoryId);
+    this.uuid(userId, 'userId');
+    // Process OWNER membership is a direct scoped visibility grant for its own
+    // rollback request; do not require the broader blueprint read ACL here.
+    // Both request and requirement projections remain requester/owner filtered.
+    const requestsResult = await this.database.query<DbRow>(
+      `SELECT r.id::text AS id,r.blueprint_id::text AS blueprint_id,
+         r.from_version_id::text AS from_version_id,r.restore_version_id::text AS restore_version_id,
+         r.reason,r.correlation_id::text AS correlation_id,r.status,r.version,
+         r.requested_at::text AS requested_at,
+         (SELECT COUNT(*)::int FROM business_cbb_rollback_owner_requirements q
+           WHERE q.request_id=r.id AND q.tenant_id=r.tenant_id AND q.factory_id=r.factory_id) AS requirement_count,
+         (SELECT COUNT(*)::int FROM business_cbb_rollback_approvals a
+           WHERE a.request_id=r.id AND a.tenant_id=r.tenant_id AND a.factory_id=r.factory_id
+             AND a.decision='APPROVE') AS approved_count
+       FROM business_cbb_rollback_requests r
+       WHERE r.tenant_id=$1 AND r.factory_id=$2
+         AND (r.requested_by=$3 OR EXISTS (
+           SELECT 1 FROM business_cbb_rollback_owner_requirements q
+           JOIN user_roles ur ON ur.role_id=q.role_id
+             AND (ur.factory_id IS NULL OR ur.factory_id=r.factory_id)
+           JOIN tenant_memberships tm ON tm.id=ur.membership_id
+             AND tm.tenant_id=r.tenant_id AND tm.user_id=$3 AND tm.status='ACTIVE'
+           JOIN users u ON u.id=tm.user_id AND u.status='ACTIVE'
+           JOIN business_acl owner_acl ON owner_acl.tenant_id=q.tenant_id
+             AND owner_acl.factory_id=q.factory_id AND owner_acl.role_id=q.role_id
+             AND owner_acl.target_type='PROCESS' AND owner_acl.target_id=q.process_id
+             AND owner_acl.field_name IS NULL AND owner_acl.access_level='OWNER'
+           WHERE q.request_id=r.id AND q.tenant_id=r.tenant_id AND q.factory_id=r.factory_id
+         ))
+       ORDER BY r.requested_at DESC,r.id DESC LIMIT 100`,
+      [tenantId, factoryId, userId], { tenantId },
+    );
+    if (!requestsResult.rows.length) return [];
+    const requestIds = requestsResult.rows.map((row) => String(row.id));
+    const requirementsResult = await this.database.query<DbRow>(
+      `SELECT q.id::text AS id,q.request_id::text AS request_id,
+         q.process_id::text AS process_id,q.process_version_id::text AS process_version_id,
+         q.process_name,q.role_id::text AS role_id,q.role_code,
+         a.decision,a.reason AS decision_reason,a.decided_at::text AS decided_at,
+         EXISTS (
+           SELECT 1 FROM user_roles ur
+           JOIN tenant_memberships tm ON tm.id=ur.membership_id
+             AND tm.tenant_id=q.tenant_id AND tm.user_id=$3 AND tm.status='ACTIVE'
+           JOIN users u ON u.id=tm.user_id AND u.status='ACTIVE'
+           JOIN business_acl owner_acl ON owner_acl.tenant_id=q.tenant_id
+             AND owner_acl.factory_id=q.factory_id AND owner_acl.role_id=q.role_id
+             AND owner_acl.target_type='PROCESS' AND owner_acl.target_id=q.process_id
+             AND owner_acl.field_name IS NULL AND owner_acl.access_level='OWNER'
+           WHERE ur.role_id=q.role_id AND (ur.factory_id IS NULL OR ur.factory_id=q.factory_id)
+         ) AS can_approve
+       FROM business_cbb_rollback_owner_requirements q
+       LEFT JOIN business_cbb_rollback_approvals a
+         ON a.requirement_id=q.id AND a.request_id=q.request_id
+        AND a.tenant_id=q.tenant_id AND a.factory_id=q.factory_id
+       WHERE q.tenant_id=$1 AND q.factory_id=$2 AND q.request_id=ANY($4::uuid[])
+         AND (
+           EXISTS (
+             SELECT 1 FROM business_cbb_rollback_requests own_request
+             WHERE own_request.id=q.request_id AND own_request.tenant_id=q.tenant_id
+               AND own_request.factory_id=q.factory_id AND own_request.requested_by=$3
+           )
+           OR EXISTS (
+             SELECT 1 FROM user_roles own_ur
+             JOIN tenant_memberships own_tm ON own_tm.id=own_ur.membership_id
+               AND own_tm.tenant_id=q.tenant_id AND own_tm.user_id=$3 AND own_tm.status='ACTIVE'
+             JOIN users own_u ON own_u.id=own_tm.user_id AND own_u.status='ACTIVE'
+             JOIN business_acl own_acl ON own_acl.tenant_id=q.tenant_id
+               AND own_acl.factory_id=q.factory_id AND own_acl.role_id=q.role_id
+               AND own_acl.target_type='PROCESS' AND own_acl.target_id=q.process_id
+               AND own_acl.field_name IS NULL AND own_acl.access_level='OWNER'
+             WHERE own_ur.role_id=q.role_id AND (own_ur.factory_id IS NULL OR own_ur.factory_id=q.factory_id)
+           )
+         )
+       ORDER BY q.request_id,q.process_version_id,q.process_name,q.role_code`,
+      [tenantId, factoryId, userId, requestIds], { tenantId },
+    );
+    const grouped = new Map<string, DbRow[]>();
+    for (const requirement of requirementsResult.rows) {
+      const key = String(requirement.request_id);
+      grouped.set(key, [...(grouped.get(key) ?? []), requirement]);
+    }
+    return requestsResult.rows.map((row) => ({
+      ...row,
+      requirements: (grouped.get(String(row.id)) ?? []).map((item) => ({
+        id: String(item.id), processId: String(item.process_id),
+        processVersionId: String(item.process_version_id), processName: String(item.process_name),
+        roleId: String(item.role_id), roleCode: String(item.role_code ?? ''),
+        decision: item.decision ?? null, decisionReason: item.decision_reason ?? null,
+        decidedAt: item.decided_at ?? null,
+        canApprove: item.can_approve === true,
+      })),
+    }));
+  }
+
+  async decideRollbackRequest(scope: Scope, requestId: string, dto: DecideCbbRollbackRequestDto) {
+    this.validateScope(scope);
+    this.uuid(requestId, 'requestId');
+    this.uuid(dto.requirement_id, 'requirement_id');
+    if (!Number.isInteger(dto.expected_version) || dto.expected_version < 1) {
+      throw new BadRequestException('expected_version must be positive');
+    }
+    const reason = this.requiredText(dto.reason, 'reason', 2000);
+    if (reason.length < 10) throw new BadRequestException('Approval reason must contain at least 10 characters');
+    return this.database.transaction({ tenantId: scope.tenantId, userId: scope.userId }, async (client: PoolClient) => {
+      const blueprintResult = await client.query<DbRow>(
+        `SELECT id::text AS id,current_version_id::text AS current_version_id
+         FROM business_blueprints WHERE tenant_id=$1 AND factory_id=$2 AND status='ACTIVE' FOR SHARE`,
+        [scope.tenantId, scope.factoryId],
+      );
+      const activeBlueprint = blueprintResult.rows[0];
+      if (!activeBlueprint?.id || !activeBlueprint.current_version_id) {
+        throw new NotFoundException('Active CBB blueprint/version was not found');
+      }
+      const requestResult = await client.query<DbRow>(
+        `SELECT id::text AS id,blueprint_id::text AS blueprint_id,
+           from_version_id::text AS from_version_id,restore_version_id::text AS restore_version_id,
+           status,version,requested_by::text AS requested_by
+         FROM business_cbb_rollback_requests
+         WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 FOR UPDATE`,
+        [requestId, scope.tenantId, scope.factoryId],
+      );
+      const request = requestResult.rows[0];
+      if (!request) throw new NotFoundException('CBB rollback approval request was not found in this factory');
+      if (Number(request.version) !== dto.expected_version) {
+        throw new ConflictException({ code: 'CBB_ROLLBACK_REQUEST_VERSION_MISMATCH', currentVersion: Number(request.version) });
+      }
+      if (String(request.status) !== 'PENDING') {
+        throw new ConflictException('Only pending rollback requests can receive owner decisions');
+      }
+      if (String(activeBlueprint.id) !== String(request.blueprint_id)
+        || String(activeBlueprint.current_version_id) !== String(request.from_version_id)) {
+        const stale = await client.query<DbRow>(
+          `UPDATE business_cbb_rollback_requests SET status='STALE',version=version+1
+           WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 AND status='PENDING'
+           RETURNING id::text AS id,status,version`,
+          [requestId, scope.tenantId, scope.factoryId],
+        );
+        await this.auditService.recordWithClient(client, {
+          tenantId: scope.tenantId, factoryId: scope.factoryId, actorUserId: scope.userId,
+          eventType: 'BUSINESS_MODEL_ROLLBACK', action: 'OWNER_APPROVAL_REQUEST_STALE',
+          resourceType: 'CBB_ROLLBACK_REQUEST', resourceId: requestId,
+          payload: { fromVersionId: request.from_version_id, currentVersionId: activeBlueprint.current_version_id },
+        });
+        return stale.rows[0] ?? { id: requestId, status: 'STALE', version: Number(request.version) + 1 };
+      }
+      try {
+        await this.assertRollbackOwnerApprovalsInClient(
+          client, scope, requestId, String(request.from_version_id), String(request.restore_version_id), false,
+        );
+      } catch (error) {
+        const response = error instanceof ConflictException ? error.getResponse() : null;
+        if (response && typeof response === 'object'
+          && (response as Record<string, unknown>).code === 'CBB_ROLLBACK_OWNER_ASSIGNMENTS_CHANGED') {
+          const stale = await client.query<DbRow>(
+            `UPDATE business_cbb_rollback_requests SET status='STALE',version=version+1
+             WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 AND status='PENDING'
+             RETURNING id::text AS id,status,version`,
+            [requestId, scope.tenantId, scope.factoryId],
+          );
+          await this.auditService.recordWithClient(client, {
+            tenantId: scope.tenantId, factoryId: scope.factoryId, actorUserId: scope.userId,
+            eventType: 'BUSINESS_MODEL_ROLLBACK', action: 'OWNER_ASSIGNMENTS_CHANGED_REQUEST_STALE',
+            resourceType: 'CBB_ROLLBACK_REQUEST', resourceId: requestId,
+            payload: {
+              fromVersionId: request.from_version_id, restoreVersionId: request.restore_version_id,
+              reason: 'The process OWNER role assignments changed while owner approval was pending',
+            },
+          });
+          return stale.rows[0] ?? { id: requestId, status: 'STALE', version: Number(request.version) + 1 };
+        }
+        throw error;
+      }
+      const requirementResult = await client.query<DbRow>(
+        `SELECT id::text AS id,process_id::text AS process_id,role_id::text AS role_id,
+           process_name FROM business_cbb_rollback_owner_requirements
+         WHERE id=$1 AND request_id=$2 AND tenant_id=$3 AND factory_id=$4 FOR SHARE`,
+        [dto.requirement_id, requestId, scope.tenantId, scope.factoryId],
+      );
+      const requirement = requirementResult.rows[0];
+      if (!requirement) throw new NotFoundException('Rollback owner requirement was not found in this request');
+
+      await client.query(
+        'SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
+        [`cbb-acl-target:${scope.tenantId}:${scope.factoryId}:PROCESS:${String(requirement.process_id)}`],
+      );
+      const membership = await client.query<DbRow>(
+        `SELECT 1 FROM tenant_memberships tm
+         JOIN user_roles ur ON ur.membership_id=tm.id
+         JOIN roles r ON r.id=ur.role_id AND r.tenant_id=tm.tenant_id
+         JOIN users u ON u.id=tm.user_id AND u.status='ACTIVE'
+         JOIN business_acl a ON a.role_id=ur.role_id AND a.tenant_id=tm.tenant_id
+           AND a.factory_id=$3 AND a.target_type='PROCESS' AND a.target_id=$4
+           AND a.field_name IS NULL AND a.access_level='OWNER'
+         WHERE tm.tenant_id=$1 AND tm.user_id=$2 AND tm.status='ACTIVE'
+           AND ur.role_id=$5 AND (ur.factory_id IS NULL OR ur.factory_id=$3)
+         LIMIT 1 FOR SHARE OF tm,ur,a`,
+        [scope.tenantId, scope.userId, scope.factoryId, requirement.process_id, requirement.role_id],
+      );
+      if (!membership.rows[0]) {
+        throw new ForbiddenException('Only an active member of the assigned process OWNER role may approve this rollback');
+      }
+      const existing = await client.query<DbRow>(
+        `SELECT id FROM business_cbb_rollback_approvals
+         WHERE request_id=$1 AND requirement_id=$2 AND tenant_id=$3 AND factory_id=$4`,
+        [requestId, dto.requirement_id, scope.tenantId, scope.factoryId],
+      );
+      if (existing.rows[0]) throw new ConflictException('This process OWNER requirement already has an immutable decision');
+
+      const approval = await client.query<DbRow>(
+        `INSERT INTO business_cbb_rollback_approvals
+           (tenant_id,factory_id,request_id,requirement_id,decision,reason,approver_user_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)
+         RETURNING id::text AS id,decision,decided_at::text AS decided_at`,
+        [scope.tenantId, scope.factoryId, requestId, dto.requirement_id, dto.decision, reason, scope.userId],
+      );
+      if (!approval.rows[0]) throw new Error('CBB_ROLLBACK_APPROVAL_INSERT_FAILED');
+      const counts = await client.query<DbRow>(
+        `SELECT
+           (SELECT COUNT(*)::int FROM business_cbb_rollback_owner_requirements
+             WHERE request_id=$1 AND tenant_id=$2 AND factory_id=$3) AS required_count,
+           COUNT(*) FILTER (WHERE decision='APPROVE')::int AS approved_count,
+           COUNT(*) FILTER (WHERE decision='REJECT')::int AS rejected_count
+         FROM business_cbb_rollback_approvals
+         WHERE request_id=$1 AND tenant_id=$2 AND factory_id=$3`,
+        [requestId, scope.tenantId, scope.factoryId],
+      );
+      const count = counts.rows[0] ?? {};
+      const required = Number(count.required_count ?? 0);
+      const approved = Number(count.approved_count ?? 0);
+      const rejected = Number(count.rejected_count ?? 0);
+      const status = rejected > 0 ? 'REJECTED' : approved === required ? 'APPROVED' : 'PENDING';
+      const updated = await client.query<DbRow>(
+        `UPDATE business_cbb_rollback_requests SET status=$1,version=version+1
+         WHERE id=$2 AND tenant_id=$3 AND factory_id=$4 AND status='PENDING' AND version=$5
+         RETURNING id::text AS id,status,version`,
+        [status, requestId, scope.tenantId, scope.factoryId, dto.expected_version],
+      );
+      if (!updated.rows[0]) throw new ConflictException('Rollback request changed before the owner decision committed');
+      await this.auditService.recordWithClient(client, {
+        tenantId: scope.tenantId, factoryId: scope.factoryId, actorUserId: scope.userId,
+        eventType: 'BUSINESS_MODEL_ROLLBACK',
+        action: dto.decision === 'APPROVE' ? 'APPROVE_ROLLBACK_AS_PROCESS_OWNER' : 'REJECT_ROLLBACK_AS_PROCESS_OWNER',
+        resourceType: 'CBB_ROLLBACK_REQUEST', resourceId: requestId,
+        payload: {
+          requirementId: dto.requirement_id, processId: requirement.process_id,
+          processName: requirement.process_name, roleId: requirement.role_id,
+          approvalId: approval.rows[0].id, decision: dto.decision, reason,
+          approvedCount: approved, requiredCount: required, requestStatus: status,
+        },
+      });
+      return {
+        id: String(updated.rows[0].id), status: String(updated.rows[0].status),
+        version: Number(updated.rows[0].version), approvalId: String(approval.rows[0].id),
+        approvedRequirementCount: approved, requirementCount: required,
+      };
+    });
+  }
+
+  private async assertRollbackOwnerApprovalsInClient(
+    client: PoolClient,
+    scope: Scope,
+    requestId: string,
+    fromVersionId: string,
+    restoreVersionId: string,
+    requireAllApprovals = true,
+  ) {
+    const processRows = await client.query<DbRow>(
+      `SELECT id::text AS id FROM business_processes
+       WHERE tenant_id=$1 AND factory_id=$2 AND blueprint_version_id=ANY($3::uuid[])
+       ORDER BY id`,
+      [scope.tenantId, scope.factoryId, [fromVersionId, restoreVersionId]],
+    );
+    const processIds = [...new Set(processRows.rows.map((row) => String(row.id)))].sort();
+    for (const processId of processIds) {
+      await client.query(
+        'SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
+        [`cbb-acl-target:${scope.tenantId}:${scope.factoryId}:PROCESS:${processId}`],
+      );
+    }
+    const owners = await client.query<DbRow>(
+      `SELECT p.id::text AS process_id,p.blueprint_version_id::text AS process_version_id,
+         a.role_id::text AS role_id
+       FROM business_processes p
+       LEFT JOIN business_acl a ON a.tenant_id=p.tenant_id AND a.factory_id=p.factory_id
+         AND a.target_type='PROCESS' AND a.target_id=p.id
+         AND a.field_name IS NULL AND a.access_level='OWNER'
+       WHERE p.tenant_id=$1 AND p.factory_id=$2
+         AND p.blueprint_version_id=ANY($3::uuid[])
+       ORDER BY p.blueprint_version_id,p.id,a.role_id`,
+      [scope.tenantId, scope.factoryId, [fromVersionId, restoreVersionId]],
+    );
+    const currentKeys = new Set(owners.rows.map((row) =>
+      String(row.process_version_id) + ':' + String(row.process_id) + ':' + String(row.role_id ?? '')));
+    const requirements = await client.query<DbRow>(
+      `SELECT id::text AS requirement_id,process_id::text AS process_id,
+         process_version_id::text AS process_version_id,role_id::text AS role_id
+       FROM business_cbb_rollback_owner_requirements
+       WHERE request_id=$1 AND tenant_id=$2 AND factory_id=$3
+       ORDER BY process_version_id,process_id,role_id`,
+      [requestId, scope.tenantId, scope.factoryId],
+    );
+    const requirementKeys = new Set(requirements.rows.map((row) =>
+      String(row.process_version_id) + ':' + String(row.process_id) + ':' + String(row.role_id)));
+    if (currentKeys.size !== requirementKeys.size || [...currentKeys].some((key) => !requirementKeys.has(key))) {
+      throw new ConflictException({
+        code: 'CBB_ROLLBACK_OWNER_ASSIGNMENTS_CHANGED',
+        message: 'Process OWNER role assignments changed after the approval request; create a new request',
+      });
+    }
+    if (requireAllApprovals) {
+      const approved = await client.query<DbRow>(
+        `SELECT requirement_id::text AS requirement_id,decision
+         FROM business_cbb_rollback_approvals
+         WHERE request_id=$1 AND tenant_id=$2 AND factory_id=$3`,
+        [requestId, scope.tenantId, scope.factoryId],
+      );
+      const approvedByRequirement = new Map(approved.rows.map((row) => [String(row.requirement_id), String(row.decision)]));
+      const missing = requirements.rows.filter((row) => approvedByRequirement.get(String(row.requirement_id)) !== 'APPROVE');
+      if (missing.length) {
+        throw new ConflictException({
+          code: 'CBB_ROLLBACK_OWNER_APPROVALS_INCOMPLETE',
+          missingRequirementIds: missing.map((row) => String(row.requirement_id)),
+        });
+      }
+    }
+    return { requirements: requirements.rows.length };
+  }
+
+  async rollbackToVersion(scope: Scope, dto: RollbackCbbVersionDto) {
+    this.validateScope(scope);
+    this.uuid(dto.source_version_id, 'source_version_id');
+    this.uuid(dto.expected_current_version_id, 'expected_current_version_id');
+    this.uuid(dto.approval_request_id, 'approval_request_id');
+    const reason = this.requiredText(dto.reason, 'reason', 2000);
+    if (reason.length < 10) throw new BadRequestException('reason must contain at least 10 characters');
+    if (dto.correlation_id) this.uuid(dto.correlation_id, 'correlation_id');
+    const rollbackOutcome = await this.database.transaction({ tenantId: scope.tenantId, userId: scope.userId }, async (client: PoolClient) => {
       const blueprintResult = await client.query<DbRow>(
         `SELECT id::text AS id,current_version_id::text AS current_version_id FROM business_blueprints
          WHERE tenant_id=$1 AND factory_id=$2 AND status='ACTIVE' FOR UPDATE`,
@@ -1086,6 +1556,31 @@ export class CbbGovernanceService {
       if (!blueprint || !blueprint.current_version_id) throw new NotFoundException('Active CBB blueprint/version was not found');
       const currentVersionId = String(blueprint.current_version_id);
       if (currentVersionId !== dto.expected_current_version_id) {
+        const stale = await client.query<DbRow>(
+          `UPDATE business_cbb_rollback_requests
+           SET status='STALE',version=version+1
+           WHERE id=$1 AND tenant_id=$2 AND factory_id=$3
+             AND blueprint_id=$4 AND from_version_id=$5 AND restore_version_id=$6
+             AND reason=$7 AND correlation_id IS NOT DISTINCT FROM $8
+             AND status IN ('PENDING','APPROVED')
+           RETURNING id::text AS id,status,version`,
+          [dto.approval_request_id, scope.tenantId, scope.factoryId, blueprint.id,
+            dto.expected_current_version_id, dto.source_version_id, reason, dto.correlation_id ?? null],
+        );
+        if (stale.rows[0]) {
+          await this.auditService.recordWithClient(client, {
+            tenantId: scope.tenantId, factoryId: scope.factoryId, actorUserId: scope.userId,
+            eventType: 'BUSINESS_MODEL_ROLLBACK', action: 'OWNER_APPROVAL_REQUEST_STALE',
+            resourceType: 'CBB_ROLLBACK_REQUEST', resourceId: dto.approval_request_id,
+            correlationId: dto.correlation_id ?? null,
+            payload: {
+              requestStatus: 'STALE', requestVersion: Number(stale.rows[0].version),
+              expectedCurrentVersionId: dto.expected_current_version_id,
+              currentVersionId, reason: 'The active blueprint changed before rollback execution',
+            },
+          });
+          return { rollbackStale: true, staleCode: 'CBB_ROLLBACK_REQUEST_STALE', currentVersionId, requestVersion: Number(stale.rows[0].version) };
+        }
         throw new ConflictException({ code: 'CBB_ROLLBACK_CURRENT_VERSION_MISMATCH', currentVersionId });
       }
       if (currentVersionId === dto.source_version_id) throw new ConflictException('Rollback target is already the current version');
@@ -1097,6 +1592,59 @@ export class CbbGovernanceService {
       const source = targetResult.rows[0];
       if (!source) throw new NotFoundException('Rollback target version was not found in this factory blueprint');
       await this.assertTargetWriteAccessInClient(client, scope, 'BLUEPRINT', String(blueprint.id));
+      const approvalRequestResult = await client.query<DbRow>(
+        `SELECT id::text AS id,status,version,from_version_id::text AS from_version_id,
+           restore_version_id::text AS restore_version_id,reason,correlation_id::text AS correlation_id
+         FROM business_cbb_rollback_requests
+         WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 AND blueprint_id=$4 FOR UPDATE`,
+        [dto.approval_request_id, scope.tenantId, scope.factoryId, blueprint.id],
+      );
+      const approvalRequest = approvalRequestResult.rows[0];
+      if (!approvalRequest || String(approvalRequest.status) !== 'APPROVED'
+        || String(approvalRequest.from_version_id) !== currentVersionId
+        || String(approvalRequest.restore_version_id) !== dto.source_version_id
+        || String(approvalRequest.reason) !== reason
+        || String(approvalRequest.correlation_id ?? '') !== String(dto.correlation_id ?? '')) {
+        throw new ConflictException({
+          code: 'CBB_ROLLBACK_OWNER_APPROVAL_REQUIRED',
+          message: 'A fully owner-approved request matching the current and restoration versions is required',
+        });
+      }
+      let ownerApprovalSummary: { requirements: number };
+      try {
+        ownerApprovalSummary = await this.assertRollbackOwnerApprovalsInClient(
+          client, scope, String(approvalRequest.id), currentVersionId, dto.source_version_id,
+        );
+      } catch (error) {
+        const response = error instanceof ConflictException ? error.getResponse() : null;
+        if (response && typeof response === 'object'
+          && (response as Record<string, unknown>).code === 'CBB_ROLLBACK_OWNER_ASSIGNMENTS_CHANGED') {
+          const stale = await client.query<DbRow>(
+            `UPDATE business_cbb_rollback_requests SET status='STALE',version=version+1
+             WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 AND status='APPROVED'
+             RETURNING id::text AS id,status,version`,
+            [dto.approval_request_id, scope.tenantId, scope.factoryId],
+          );
+          if (stale.rows[0]) {
+            await this.auditService.recordWithClient(client, {
+              tenantId: scope.tenantId, factoryId: scope.factoryId, actorUserId: scope.userId,
+              eventType: 'BUSINESS_MODEL_ROLLBACK', action: 'OWNER_ASSIGNMENTS_CHANGED_ROLLBACK_STALE',
+              resourceType: 'CBB_ROLLBACK_REQUEST', resourceId: dto.approval_request_id,
+              correlationId: dto.correlation_id ?? null,
+              payload: {
+                fromVersionId: currentVersionId, restoreVersionId: dto.source_version_id,
+                requestVersion: Number(stale.rows[0].version),
+                reason: 'The process OWNER role assignments changed after approval and before execution',
+              },
+            });
+            return {
+              rollbackStale: true, staleCode: 'CBB_ROLLBACK_OWNER_ASSIGNMENTS_CHANGED',
+              currentVersionId, requestVersion: Number(stale.rows[0].version),
+            };
+          }
+        }
+        throw error;
+      }
       const next = await client.query<DbRow>(
         `SELECT COALESCE(MAX(version),0)+1 AS next_version FROM business_blueprint_versions
          WHERE blueprint_id=$1 AND tenant_id=$2 AND factory_id=$3`,
@@ -1329,6 +1877,14 @@ export class CbbGovernanceService {
         clonedConflicts += 1;
       }
 
+      const requestExecution = await client.query<DbRow>(
+        `UPDATE business_cbb_rollback_requests
+         SET status='EXECUTED',version=version+1,executed_by=$1,executed_at=NOW(),to_version_id=$2
+         WHERE id=$3 AND tenant_id=$4 AND factory_id=$5 AND status='APPROVED'
+         RETURNING id::text AS id,status,version`,
+        [scope.userId, newVersionId, dto.approval_request_id, scope.tenantId, scope.factoryId],
+      );
+      if (!requestExecution.rows[0]) throw new ConflictException('Rollback approval request was consumed or changed');
       const rollback = await client.query<DbRow>(
         `INSERT INTO business_cbb_rollback_events
           (tenant_id,factory_id,blueprint_id,from_version_id,restored_from_version_id,to_version_id,reason,actor_user_id,correlation_id)
@@ -1353,7 +1909,8 @@ export class CbbGovernanceService {
           accessGrants: clonedAclGrants, openConflicts: clonedConflicts },
       });
       return {
-        rollbackEventId: String(rollbackEvent.id),
+        rollbackEventId: String(rollbackEvent.id), approvalRequestId: String(requestExecution.rows[0].id),
+        ownerRequirementCount: ownerApprovalSummary.requirements,
         fromVersionId: currentVersionId,
         restoredFromVersionId: dto.source_version_id,
         version: { id: newVersionId, number: nextVersion },
@@ -1363,6 +1920,14 @@ export class CbbGovernanceService {
           accessGrants: clonedAclGrants, openConflicts: clonedConflicts },
       };
     });
+    if (rollbackOutcome && typeof rollbackOutcome === 'object' && 'rollbackStale' in rollbackOutcome) {
+      throw new ConflictException({
+        code: rollbackOutcome.staleCode ?? 'CBB_ROLLBACK_REQUEST_STALE',
+        currentVersionId: rollbackOutcome.currentVersionId,
+        requestVersion: rollbackOutcome.requestVersion,
+      });
+    }
+    return rollbackOutcome;
   }
 
   async listRollbackEvents(tenantId: string, factoryId: string, userId: string) {
