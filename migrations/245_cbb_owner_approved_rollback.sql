@@ -100,7 +100,19 @@ BEGIN
        OR NEW.decided_by IS NOT NULL OR NEW.decided_at IS NOT NULL
        OR NEW.decision_reason IS NOT NULL OR NEW.to_version_id IS NOT NULL
        OR NEW.requested_by IS DISTINCT FROM factoryos_current_user_id()
-       OR NEW.tenant_id IS DISTINCT FROM factoryos_current_tenant_id() THEN
+       OR NEW.tenant_id IS DISTINCT FROM factoryos_current_tenant_id()
+       OR NEW.from_version_id IS DISTINCT FROM NEW.expected_current_version_id
+       OR NEW.restored_from_version_id IS NOT DISTINCT FROM NEW.expected_current_version_id
+       OR NOT EXISTS (
+         SELECT 1 FROM business_blueprint_versions v
+         WHERE v.id=NEW.from_version_id AND v.blueprint_id=NEW.blueprint_id
+           AND v.tenant_id=NEW.tenant_id AND v.factory_id=NEW.factory_id
+       )
+       OR NOT EXISTS (
+         SELECT 1 FROM business_blueprint_versions v
+         WHERE v.id=NEW.restored_from_version_id AND v.blueprint_id=NEW.blueprint_id
+           AND v.tenant_id=NEW.tenant_id AND v.factory_id=NEW.factory_id
+       ) THEN
       RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_MUST_START_PENDING_AS_REQUESTER' USING ERRCODE='42501';
     END IF;
     RETURN NEW;
@@ -108,6 +120,24 @@ BEGIN
   IF TG_OP='DELETE' THEN
     RAISE EXCEPTION 'CBB_ROLLBACK_REQUESTS_CANNOT_BE_DELETED' USING ERRCODE='55000';
   END IF;
+  IF TG_OP='UPDATE' AND NEW.status IN ('APPROVED','REJECTED') THEN
+    PERFORM 1
+    FROM tenant_memberships tm
+    JOIN user_roles ur ON ur.membership_id=tm.id
+    JOIN roles r ON r.id=ur.role_id AND r.tenant_id=tm.tenant_id
+    JOIN business_acl acl ON acl.role_id=ur.role_id
+    WHERE tm.tenant_id=NEW.tenant_id AND tm.user_id=NEW.decided_by AND tm.status='ACTIVE'
+      AND (ur.factory_id IS NULL OR ur.factory_id=NEW.factory_id)
+      AND acl.tenant_id=NEW.tenant_id AND acl.factory_id=NEW.factory_id
+      AND acl.target_type='BLUEPRINT' AND acl.target_id=NEW.blueprint_id
+      AND acl.field_name IS NULL AND acl.access_level='OWNER'
+    FOR SHARE OF tm,ur,r,acl;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'CBB_ROLLBACK_DECISION_REQUIRES_ACTIVE_BLUEPRINT_OWNER'
+        USING ERRCODE='42501';
+    END IF;
+  END IF;
+
   IF OLD.status IS DISTINCT FROM 'PENDING'
      OR NEW.status NOT IN ('APPROVED','REJECTED')
      OR NEW.request_version IS DISTINCT FROM OLD.request_version+1
@@ -144,17 +174,10 @@ BEGIN
        WHERE v.id=NEW.to_version_id AND v.blueprint_id=NEW.blueprint_id
          AND v.tenant_id=NEW.tenant_id AND v.factory_id=NEW.factory_id
      ))
-     OR (NEW.status IN ('APPROVED','REJECTED') AND NOT EXISTS (
-       SELECT 1
-       FROM tenant_memberships tm
-       JOIN user_roles ur ON ur.membership_id=tm.id
-       JOIN roles r ON r.id=ur.role_id AND r.tenant_id=tm.tenant_id
-       JOIN business_acl acl ON acl.role_id=ur.role_id
-       WHERE tm.tenant_id=NEW.tenant_id AND tm.user_id=NEW.decided_by AND tm.status='ACTIVE'
-         AND (ur.factory_id IS NULL OR ur.factory_id=NEW.factory_id)
-         AND acl.tenant_id=NEW.tenant_id AND acl.factory_id=NEW.factory_id
-         AND acl.target_type='BLUEPRINT' AND acl.target_id=NEW.blueprint_id
-         AND acl.field_name IS NULL AND acl.access_level='OWNER'
+     OR (NEW.status='APPROVED' AND NOT EXISTS (
+       SELECT 1 FROM business_blueprint_versions v
+       WHERE v.id=NEW.to_version_id AND v.blueprint_id=NEW.blueprint_id
+         AND v.tenant_id=NEW.tenant_id AND v.factory_id=NEW.factory_id
      )) THEN
     RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_INVALID_OR_IMMUTABLE_TRANSITION' USING ERRCODE='55000';
   END IF;
