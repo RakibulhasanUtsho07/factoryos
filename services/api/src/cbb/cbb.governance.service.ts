@@ -1747,6 +1747,20 @@ export class CbbGovernanceService {
     });
   }
 
+  async assertTargetWriteAccessInTransaction(
+    client: PoolClient,
+    scope: Scope,
+    targetType: TargetType,
+    targetId: string,
+    fields: string[] = [],
+  ) {
+    this.validateScope(scope);
+    this.validateTargetType(targetType);
+    this.uuid(targetId, 'targetId');
+    await this.assertTargetWriteAccessInClient(client, scope, targetType, targetId, fields);
+    return { targetType, targetId, allowed: true };
+  }
+
   async assertProposalWriteAccess(scope: Scope, proposalId: string) {
     this.validateScope(scope);
     this.uuid(proposalId, 'proposalId');
