@@ -101,26 +101,38 @@ describe('CbbGovernanceService', () => {
     expect(recordWithClient).not.toHaveBeenCalled();
   });
 
-  it('records stale candidates in the current version and audits the scan', async () => {
-    queue(
-      { rows: [{ id: blueprintId, current_version_id: versionId }] },
-      { rows: [{ target_type: 'ENTITY', target_id: entityId, created_at: '2026-01-01T00:00:00Z', last_evidence_at: '2026-01-01T00:00:00Z' }] },
-      { rows: [] }, // staleness-review insert
-      { rows: [{ id: blueprintId }] }, // visibility gate: active blueprint
-      { rows: [] }, // visibility gate: caller roles
-      { rows: [] }, // visibility gate: blueprint grants
-      { rows: [] }, // candidate ACL: caller roles
-      { rows: [] }, // candidate ACL: target grants
-    );
-    const result = await service.scanStaleness({ tenantId, factoryId, userId }, 30);
+  it('uses per-type defaults, accepted supporting evidence and a durable owner inbox request during staleness scan', async () => {
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes('WITH targets AS')) return { rows: [{
+        target_type: 'ENTITY', target_id: entityId, created_at: '2026-01-01T00:00:00Z',
+        last_evidence_at: null, stale_threshold_days: 90, policy_version: 0,
+        last_reconfirmed_at: null, owner_role_ids: [],
+      }] };
+      if (sql.includes('INSERT INTO business_cbb_staleness_reviews')) {
+        return { rows: [{ id: aclId, review_status: 'OPEN', review_version: 1 }] };
+      }
+      if (sql.includes('INSERT INTO business_cbb_owner_reconfirmation_requests')) {
+        return { rows: [{ id: 'd0000000-0000-4000-8000-000000000009', status: 'UNASSIGNED', request_version: 1 }] };
+      }
+      if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3')) return { rows: [] };
+      if (sql.includes('INSERT INTO business_cbb_owner_reconfirmation_events')) return { rows: [] };
+      throw new Error('Unexpected SQL in staleness scan test: ' + sql);
+    });
+
+    const result = await service.scanStaleness({ tenantId, factoryId, userId });
 
     expect(result.candidateCount).toBe(1);
     expect(result.refreshedCount).toBe(1);
-    expect(query.mock.calls[1]?.[0]).toContain('evidence_freshness');
-    expect(query.mock.calls[2]?.[0]).toContain('INSERT INTO business_cbb_staleness_reviews');
+    expect(result.ownerRequestCount).toBe(1);
+    expect(result.unassignedCount).toBe(1);
+    expect(query.mock.calls.find((call) => call[0].includes('WITH targets AS'))?.[0]).toContain('accepted_support');
+    expect(query.mock.calls.find((call) => call[0].includes('WITH targets AS'))?.[0]).toContain("l.link_type='SUPPORTS'");
+    expect(query.mock.calls.find((call) => call[0].includes('WITH targets AS'))?.[0]).toContain("rd.decision='ACCEPT'");
     expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
       action: 'SCAN_STALE_EVIDENCE',
-      payload: expect.objectContaining({ thresholdDays: 30, candidateCount: 1 }),
+      payload: expect.objectContaining({ candidateCount: 1, refreshedCount: 1, ownerRequestCount: 1 }),
     }));
   });
 
