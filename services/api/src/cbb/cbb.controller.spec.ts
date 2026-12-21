@@ -88,8 +88,9 @@ const promoteApprovedChange =
 const listImportableResearchDocuments = jest.fn(async (_scope: unknown, _limit?: number) => ({ items: [], total: 0 }));
 const importResearchDocument = jest.fn(async (_scope: unknown, _body: unknown) => ({ evidence: {}, link: {} }));
 const reviewEvidence = jest.fn(async (_scope: unknown, _evidenceId: string, _body: unknown) => ({ decision: 'ACCEPT' }));
+const createEvidenceLink = jest.fn(async (_scope: unknown, _evidenceId: string, _body: unknown) => ({ replayed: false }));
 const listEvidenceReviewTargets = jest.fn(async (_scope: unknown, _evidenceId: string) => [{ target_type: 'ENTITY', target_id: '9fa03a36-4e3e-45ff-8f48-9ce3e2af0004' }]);
-const cbbEvidenceService = { listImportableResearchDocuments, importResearchDocument, listEvidenceReviewTargets, reviewEvidence };
+const cbbEvidenceService = { listImportableResearchDocuments, importResearchDocument, listEvidenceReviewTargets, reviewEvidence, createEvidenceLink };
 
 const cbbPromotionService = {
   promoteApprovedChange,
@@ -492,6 +493,15 @@ describe(
       },
     );
 
+
+    it('delegates evidence linking so target write ACL is checked inside the service transaction', async () => {
+      const body = { target_type: 'ENTITY', target_id: processId, link_type: 'SUPPORTS' };
+      const result = { replayed: false };
+      createEvidenceLink.mockResolvedValue(result);
+      await expect(controller.linkEvidence(request, proposalId, body as never)).resolves.toBe(result);
+      expect(assertTargetWriteAccess).not.toHaveBeenCalled();
+      expect(createEvidenceLink).toHaveBeenCalledWith({ tenantId, factoryId, userId }, proposalId, body);
+    });
 
     it('reviews CBB evidence using the verified factory identity and expected revision DTO', async () => {
       const body = { decision: 'ACCEPT', expected_revision_no: 2, reason: 'Reviewed the current provenance and business claim.' };
