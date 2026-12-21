@@ -44,7 +44,7 @@ export class CbbEvidenceService {
        INNER JOIN research_source_document_content dc
          ON dc.tenant_id=d.tenant_id AND dc.document_id=d.id
        JOIN LATERAL (
-         SELECT c.id,c.provider,c.verification_status,c.checked_at,
+         SELECT c.id,c.provider,c.verification_status,c.checked_by,c.checked_at,
              r.id AS review_id,r.decision,r.reviewed_by,r.reviewed_at
          FROM research_source_authenticity_checks c
          LEFT JOIN research_source_authenticity_reviews r
