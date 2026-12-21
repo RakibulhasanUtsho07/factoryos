@@ -163,6 +163,21 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'CBB_STALENESS_POLICY_FACTORY_SCOPE_MISMATCH' USING ERRCODE='42501';
   END IF;
+  PERFORM 1
+  FROM business_blueprints bp
+  JOIN business_acl acl ON acl.tenant_id=bp.tenant_id AND acl.factory_id=bp.factory_id
+    AND acl.target_type='BLUEPRINT' AND acl.target_id=bp.id
+    AND acl.field_name IS NULL AND acl.access_level='OWNER'
+  JOIN roles r ON r.id=acl.role_id AND r.tenant_id=acl.tenant_id
+  JOIN user_roles ur ON ur.role_id=r.id
+  JOIN tenant_memberships tm ON tm.id=ur.membership_id AND tm.tenant_id=bp.tenant_id
+  WHERE bp.tenant_id=NEW.tenant_id AND bp.factory_id=NEW.factory_id AND bp.status='ACTIVE'
+    AND tm.user_id=NEW.updated_by AND tm.status='ACTIVE'
+    AND (ur.factory_id IS NULL OR ur.factory_id=NEW.factory_id)
+  LIMIT 1 FOR SHARE OF bp,acl,r,ur,tm;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'CBB_STALENESS_POLICY_REQUIRES_ACTIVE_BLUEPRINT_OWNER' USING ERRCODE='42501';
+  END IF;
   IF TG_OP='INSERT' THEN
     IF NEW.policy_version IS DISTINCT FROM 1
        OR NEW.created_by IS DISTINCT FROM NEW.updated_by THEN
@@ -222,61 +237,55 @@ BEGIN
       RAISE EXCEPTION 'CBB_OWNER_RECONFIRMATION_REQUEST_MUST_START_PENDING_AS_SCANNER' USING ERRCODE='42501';
     END IF;
     IF NEW.owner_role_id IS NOT NULL THEN
-      SELECT EXISTS (
-        SELECT 1 FROM business_acl acl
-        JOIN roles r ON r.id=acl.role_id AND r.tenant_id=acl.tenant_id
-        WHERE acl.tenant_id=NEW.tenant_id AND acl.factory_id=NEW.factory_id
-          AND acl.target_type=NEW.target_type AND acl.target_id=NEW.target_id
-          AND acl.role_id=NEW.owner_role_id AND acl.field_name IS NULL
-          AND acl.access_level='OWNER'
-      ) INTO v_owner_grant;
-      SELECT EXISTS (
-        SELECT 1 FROM tenant_memberships tm
-        JOIN user_roles ur ON ur.membership_id=tm.id
-        JOIN roles r ON r.id=ur.role_id AND r.tenant_id=tm.tenant_id
-        WHERE tm.tenant_id=NEW.tenant_id AND tm.status='ACTIVE'
-          AND ur.role_id=NEW.owner_role_id
-          AND (ur.factory_id IS NULL OR ur.factory_id=NEW.factory_id)
-      ) INTO v_active_owner;
-      IF NOT v_owner_grant OR NOT v_active_owner THEN
+      PERFORM 1
+      FROM tenant_memberships tm
+      JOIN user_roles ur ON ur.membership_id=tm.id
+      JOIN roles r ON r.id=ur.role_id AND r.tenant_id=tm.tenant_id
+      JOIN business_acl acl ON acl.role_id=ur.role_id AND acl.tenant_id=tm.tenant_id
+        AND acl.factory_id=NEW.factory_id AND acl.target_type=NEW.target_type
+        AND acl.target_id=NEW.target_id AND acl.field_name IS NULL AND acl.access_level='OWNER'
+      WHERE tm.tenant_id=NEW.tenant_id AND tm.status='ACTIVE'
+        AND ur.role_id=NEW.owner_role_id AND (ur.factory_id IS NULL OR ur.factory_id=NEW.factory_id)
+      LIMIT 1 FOR SHARE OF tm,ur,r,acl;
+      IF NOT FOUND THEN
         RAISE EXCEPTION 'CBB_OWNER_RECONFIRMATION_ROLE_IS_NOT_CURRENT_ACTIVE_OWNER' USING ERRCODE='42501';
       END IF;
+    END IF;
 
-      CASE NEW.target_type
-        WHEN 'ENTITY' THEN
-          SELECT EXISTS (SELECT 1 FROM business_entities t WHERE t.id=NEW.target_id
-            AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
-            AND t.blueprint_version_id=NEW.blueprint_version_id) INTO v_target_exists;
-        WHEN 'RELATION' THEN
-          SELECT EXISTS (SELECT 1 FROM business_relations t WHERE t.id=NEW.target_id
-            AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
-            AND t.blueprint_version_id=NEW.blueprint_version_id) INTO v_target_exists;
-        WHEN 'PROCESS' THEN
-          SELECT EXISTS (SELECT 1 FROM business_processes t WHERE t.id=NEW.target_id
-            AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
-            AND t.blueprint_version_id=NEW.blueprint_version_id) INTO v_target_exists;
-        WHEN 'PROCESS_STEP' THEN
-          SELECT EXISTS (SELECT 1 FROM business_process_steps t WHERE t.id=NEW.target_id
-            AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
-            AND t.blueprint_version_id=NEW.blueprint_version_id) INTO v_target_exists;
-        WHEN 'RULE' THEN
-          SELECT EXISTS (SELECT 1 FROM business_rules t WHERE t.id=NEW.target_id
-            AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
-            AND t.blueprint_version_id=NEW.blueprint_version_id) INTO v_target_exists;
-        WHEN 'TERM' THEN
-          SELECT EXISTS (SELECT 1 FROM business_terms t WHERE t.id=NEW.target_id
-            AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
-            AND t.blueprint_version_id=NEW.blueprint_version_id) INTO v_target_exists;
-        WHEN 'EXCEPTION' THEN
-          SELECT EXISTS (SELECT 1 FROM business_exceptions t WHERE t.id=NEW.target_id
-            AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
-            AND t.blueprint_version_id=NEW.blueprint_version_id) INTO v_target_exists;
-        ELSE
-          v_target_exists := FALSE;
-      END CASE;
-      IF NOT v_target_exists THEN
-        RAISE EXCEPTION 'CBB_OWNER_RECONFIRMATION_TARGET_VERSION_MISMATCH' USING ERRCODE='23514';
-      END IF;
+    CASE NEW.target_type
+      WHEN 'ENTITY' THEN
+        PERFORM 1 FROM business_entities t WHERE t.id=NEW.target_id
+          AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
+          AND t.blueprint_version_id=NEW.blueprint_version_id FOR SHARE;
+      WHEN 'RELATION' THEN
+        PERFORM 1 FROM business_relations t WHERE t.id=NEW.target_id
+          AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
+          AND t.blueprint_version_id=NEW.blueprint_version_id FOR SHARE;
+      WHEN 'PROCESS' THEN
+        PERFORM 1 FROM business_processes t WHERE t.id=NEW.target_id
+          AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
+          AND t.blueprint_version_id=NEW.blueprint_version_id FOR SHARE;
+      WHEN 'PROCESS_STEP' THEN
+        PERFORM 1 FROM business_process_steps t WHERE t.id=NEW.target_id
+          AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
+          AND t.blueprint_version_id=NEW.blueprint_version_id FOR SHARE;
+      WHEN 'RULE' THEN
+        PERFORM 1 FROM business_rules t WHERE t.id=NEW.target_id
+          AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
+          AND t.blueprint_version_id=NEW.blueprint_version_id FOR SHARE;
+      WHEN 'TERM' THEN
+        PERFORM 1 FROM business_terms t WHERE t.id=NEW.target_id
+          AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
+          AND t.blueprint_version_id=NEW.blueprint_version_id FOR SHARE;
+      WHEN 'EXCEPTION' THEN
+        PERFORM 1 FROM business_exceptions t WHERE t.id=NEW.target_id
+          AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
+          AND t.blueprint_version_id=NEW.blueprint_version_id FOR SHARE;
+      ELSE
+        RAISE EXCEPTION 'CBB_OWNER_RECONFIRMATION_TARGET_TYPE_INVALID' USING ERRCODE='23514';
+    END CASE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'CBB_OWNER_RECONFIRMATION_TARGET_VERSION_MISMATCH' USING ERRCODE='23514';
     END IF;
     RETURN NEW;
   END IF;
@@ -306,23 +315,33 @@ BEGIN
     IF NEW.owner_role_id IS NULL OR NEW.decided_by IS NOT DISTINCT FROM NEW.requested_by THEN
       RAISE EXCEPTION 'CBB_OWNER_RECONFIRMATION_REQUIRES_INDEPENDENT_OWNER' USING ERRCODE='42501';
     END IF;
-    SELECT EXISTS (
-      SELECT 1 FROM tenant_memberships tm
-      JOIN user_roles ur ON ur.membership_id=tm.id
-      JOIN roles r ON r.id=ur.role_id AND r.tenant_id=tm.tenant_id
-      WHERE tm.tenant_id=NEW.tenant_id AND tm.user_id=NEW.decided_by
-        AND tm.status='ACTIVE' AND ur.role_id=NEW.owner_role_id
-        AND (ur.factory_id IS NULL OR ur.factory_id=NEW.factory_id)
-    ) INTO v_active_owner;
-    SELECT EXISTS (
-      SELECT 1 FROM business_acl acl
-      WHERE acl.tenant_id=NEW.tenant_id AND acl.factory_id=NEW.factory_id
-        AND acl.target_type=NEW.target_type AND acl.target_id=NEW.target_id
-        AND acl.role_id=NEW.owner_role_id AND acl.field_name IS NULL
-        AND acl.access_level='OWNER'
-    ) INTO v_owner_grant;
-    IF NOT v_active_owner OR NOT v_owner_grant THEN
+    PERFORM 1
+    FROM tenant_memberships tm
+    JOIN user_roles ur ON ur.membership_id=tm.id
+    JOIN roles r ON r.id=ur.role_id AND r.tenant_id=tm.tenant_id
+    JOIN business_acl acl ON acl.role_id=ur.role_id AND acl.tenant_id=tm.tenant_id
+      AND acl.factory_id=NEW.factory_id AND acl.target_type=NEW.target_type
+      AND acl.target_id=NEW.target_id AND acl.field_name IS NULL AND acl.access_level='OWNER'
+    WHERE tm.tenant_id=NEW.tenant_id AND tm.user_id=NEW.decided_by AND tm.status='ACTIVE'
+      AND ur.role_id=NEW.owner_role_id AND (ur.factory_id IS NULL OR ur.factory_id=NEW.factory_id)
+    LIMIT 1 FOR SHARE OF tm,ur,r,acl;
+    IF NOT FOUND THEN
       RAISE EXCEPTION 'CBB_OWNER_RECONFIRMATION_ACTOR_NO_LONGER_OWNER' USING ERRCODE='42501';
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1 FROM business_cbb_staleness_reviews sr
+      WHERE sr.id=NEW.staleness_review_id AND sr.tenant_id=NEW.tenant_id
+        AND sr.factory_id=NEW.factory_id AND sr.review_status=NEW.status
+    ) THEN
+      RAISE EXCEPTION 'CBB_OWNER_RECONFIRMATION_REVIEW_DECISION_MISMATCH' USING ERRCODE='23514';
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1 FROM business_blueprints bp
+      WHERE bp.id=NEW.blueprint_id AND bp.tenant_id=NEW.tenant_id
+        AND bp.factory_id=NEW.factory_id AND bp.current_version_id=NEW.blueprint_version_id
+        AND bp.status='ACTIVE'
+    ) THEN
+      RAISE EXCEPTION 'CBB_OWNER_RECONFIRMATION_BLUEPRINT_VERSION_ADVANCED' USING ERRCODE='23514';
     END IF;
   END IF;
   RETURN NEW;
