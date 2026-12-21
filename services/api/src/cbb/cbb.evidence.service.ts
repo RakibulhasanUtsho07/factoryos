@@ -4,6 +4,7 @@ import { isUUID } from 'class-validator';
 import type { PoolClient, QueryResultRow } from 'pg';
 import { AuditService } from '../audit/audit.service';
 import { DatabaseService } from '../database/database.service';
+import { CbbGovernanceService } from './cbb.governance.service';
 import {
   CBB_EVIDENCE_LINK_TYPES, CBB_EVIDENCE_STATES, CBB_EVIDENCE_TARGET_TYPES,
   type CbbEvidenceLinkType, type CbbEvidenceTargetType, type CbbEvidenceState,
@@ -20,7 +21,11 @@ const TARGET_TABLES: Record<Exclude<CbbEvidenceTargetType, 'BLUEPRINT'>, string>
 
 @Injectable()
 export class CbbEvidenceService {
-  constructor(private readonly database: DatabaseService, private readonly auditService: AuditService) {}
+  constructor(
+    private readonly database: DatabaseService,
+    private readonly auditService: AuditService,
+    private readonly cbbGovernanceService: CbbGovernanceService,
+  ) {}
 
 
   async listImportableResearchDocuments(scope: Scope, limitInput = 50, offsetInput = 0) {
@@ -138,6 +143,8 @@ export class CbbEvidenceService {
       );
       const blueprint=bpResult.rows[0];
       if(!blueprint?.id||!blueprint.current_version_id) throw new ConflictException('The factory has no active CBB blueprint version');
+      // Revalidate the target ACL inside this transaction so a concurrent revoke cannot race the import.
+      await this.cbbGovernanceService.assertTargetWriteAccessInTransaction(client,scope,targetType,dto.target_id);
 
       const sourceKey='research-document:'+String(document.id);
       const sourceVersion='sr:'+Number(document.source_revision)+';rv:'+Number(document.rights_version)+';doc:'+String(document.id);
