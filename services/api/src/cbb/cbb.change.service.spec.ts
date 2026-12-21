@@ -139,6 +139,7 @@ describe(
     beforeEach(
       () => {
         jest.clearAllMocks();
+        queryMock.mockReset();
 
         service =
           new CbbChangeService(
@@ -787,73 +788,20 @@ describe(
     it(
       'throws conflict when an already decided proposal is updated',
       async () => {
-        queryMock
-          .mockResolvedValueOnce({
-            rows: [],
-          })
-
-          .mockResolvedValueOnce({
-            rows: [
-              {
-                id:
-                  proposalId,
-
-                tenant_id:
-                  tenantId,
-
-                factory_id:
-                  factoryId,
-
-                blueprint_id:
-                  blueprintId,
-
-                source_version_id:
-                  versionId,
-
-                promoted_version_id:
-                  promotedVersionId,
-
-                promoted_at:
-                  '2026-10-06T02:00:00.000Z',
-
-                target_type:
-                  'ENTITY',
-
-                target_id:
-                  entityId,
-
-                proposal_type:
-                  'UPDATE',
-
-                proposed_state:
-                  'PROPOSED',
-
-                proposed_payload:
-                  {},
-
-                status:
-                  'APPROVED',
-
-                reason:
-                  null,
-
-                requested_by:
-                  userId,
-
-                decided_by:
-                  userId,
-
-                requested_at:
-                  '2026-10-06T00:00:00.000Z',
-
-                decided_at:
-                  '2026-10-06T01:00:00.000Z',
-
-                decision_reason:
-                  'Already reviewed',
-              },
-            ],
-          });
+        queryMock.mockResolvedValueOnce({
+          rows: [
+            {
+              id:proposalId,
+              blueprint_id:blueprintId,
+              source_version_id:versionId,
+              target_type:'ENTITY',
+              target_id:entityId,
+              proposed_state:'PROPOSED',
+              proposed_payload:{},
+              status:'APPROVED',
+            },
+          ],
+        });
 
         await expect(
           service.approveChangeProposal(
