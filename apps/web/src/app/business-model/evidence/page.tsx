@@ -25,6 +25,8 @@ type EvidenceResult = { key: string; items: Row[]; total: number; error: string 
 type HistoryResult = { evidenceId: string; revisions: Row[]; error: string };
 
 const PAGE_SIZE = 50;
+const RESEARCH_IMPORT_PAGE_SIZE = 100;
+const MAX_RESEARCH_IMPORT_OFFSET = 100_000;
 const FIELD = "min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50 disabled:text-slate-400";
 const PRIMARY = "inline-flex min-h-9 items-center justify-center rounded-lg bg-slate-950 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50";
 const SECONDARY = "inline-flex min-h-9 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50";
@@ -118,6 +120,9 @@ export default function BusinessModelEvidenceWorkbenchPage() {
   );
   const selectedResearchImportTargetId = researchImportTargetId
     || display(researchImportTargetOptions[0]?.id, "");
+  const researchImportMaxPage = Math.floor(MAX_RESEARCH_IMPORT_OFFSET / RESEARCH_IMPORT_PAGE_SIZE);
+  const researchImportHasUnreachableRemainder = researchImportPage >= researchImportMaxPage
+    && researchImportPage * RESEARCH_IMPORT_PAGE_SIZE + researchImportDocuments.length < researchImportTotal;
 
   useEffect(() => {
     if (!canRead || (visibility === "RESTRICTED" && !canReview)) return () => undefined;
@@ -150,7 +155,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
     if (!canImportResearch) return () => undefined;
     let live = true;
     void Promise.allSettled([
-      client.listImportableResearchDocuments({ limit: 100, offset: researchImportPage * 100 }),
+      client.listImportableResearchDocuments({ limit: RESEARCH_IMPORT_PAGE_SIZE, offset: researchImportPage * RESEARCH_IMPORT_PAGE_SIZE }),
       client.listAccessTargets(),
     ]).then(([documentResult, targetResult]) => {
       if (!live) return;
@@ -520,7 +525,12 @@ export default function BusinessModelEvidenceWorkbenchPage() {
                     <button type="button" className={SECONDARY} disabled={busy || researchImportLoading || researchImportPage === 0} onClick={() => { setResearchImportLoading(true); setResearchImportPage((value) => Math.max(0, value - 1)); }}>
                       Previous
                     </button>
-                    <button type="button" className={SECONDARY} disabled={busy || researchImportLoading || (researchImportPage + 1) * 100 >= researchImportTotal} onClick={() => { setResearchImportLoading(true); setResearchImportPage((value) => value + 1); }}>
+                    {researchImportHasUnreachableRemainder ? (
+                      <span className="text-[11px] text-amber-700">
+                        Maximum directory offset reached. Narrow the Research eligibility set to browse later records.
+                      </span>
+                    ) : null}
+                    <button type="button" className={SECONDARY} disabled={busy || researchImportLoading || researchImportPage >= researchImportMaxPage || (researchImportPage + 1) * RESEARCH_IMPORT_PAGE_SIZE >= researchImportTotal} onClick={() => { setResearchImportLoading(true); setResearchImportPage((value) => value + 1); }}>
                       Next
                     </button>
                   </div>
