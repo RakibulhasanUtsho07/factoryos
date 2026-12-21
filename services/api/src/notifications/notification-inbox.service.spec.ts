@@ -71,7 +71,8 @@ describe('NotificationInboxService outbox integration',()=>{
   });
 
   it('queues CBB owner reconfirmation only to active OWNER ACL holders',async()=>{
-    dbClient.query.mockResolvedValueOnce({rows:[{user_id:USER}]} as never)
+    dbClient.query.mockResolvedValueOnce({rows:[{id:'7be1db4f-dc2e-4cab-a3ec-13cc4c744d30'}]} as never)
+      .mockResolvedValueOnce({rows:[{user_id:USER}]} as never)
       .mockResolvedValueOnce({rowCount:1} as never)
       .mockResolvedValueOnce({rows:[{id:'7be1db4f-dc2e-4cab-a3ec-13cc4c744d30'}]} as never);
     const event:OutboxEvent={
@@ -83,13 +84,15 @@ describe('NotificationInboxService outbox integration',()=>{
         target_type:'ENTITY',target_id:ALERT,review_version:2,threshold_days:30},
     };
     await expect(service.enqueueCbbStaleness(event)).resolves.toEqual({recipients:1,created:1,replayed:false});
-    expect(String(dbClient.query.mock.calls[0][0])).toContain("access_level='OWNER'");
-    expect(String(dbClient.query.mock.calls[0][0])).toContain('NOT EXISTS (SELECT 1 FROM target_owner_grants)');
-    expect(String(dbClient.query.mock.calls[1][0])).toContain("'CBB_STALENESS'");
-    expect(String(dbClient.query.mock.calls[2][0])).toContain("owner_notification_status='ENQUEUED'");
+    expect(String(dbClient.query.mock.calls[0][0])).toContain("review_status='OPEN'");
+    expect(String(dbClient.query.mock.calls[0][0])).toContain('owner_notification_event_id=$9::uuid');
+    expect(String(dbClient.query.mock.calls[1][0])).toContain("access_level='OWNER'");
+    expect(String(dbClient.query.mock.calls[1][0])).toContain('NOT EXISTS (SELECT 1 FROM target_owner_grants)');
+    expect(String(dbClient.query.mock.calls[2][0])).toContain("'CBB_STALENESS'");
+    expect(String(dbClient.query.mock.calls[3][0])).toContain("owner_notification_status='ENQUEUED'");
   });
 
-  it('fails closed and leaves CBB owner notification retryable when no active OWNER exists',async()=>{
+  it('skips a stale owner request after its review version or event binding has changed',async()=>{
     dbClient.query.mockResolvedValueOnce({rows:[]} as never);
     const event:OutboxEvent={
       id:EVENT,tenantId:TENANT,factoryId:FACTORY,aggregateType:'CBB_STALENESS_REVIEW',aggregateId:ALERT,
@@ -99,8 +102,26 @@ describe('NotificationInboxService outbox integration',()=>{
         blueprint_version_id:'7be1db4f-dc2e-4cab-a3ec-13cc4c744d32',
         target_type:'ENTITY',target_id:ALERT,review_version:2,threshold_days:30},
     };
-    await expect(service.enqueueCbbStaleness(event)).rejects.toThrow('No active OWNER ACL recipient');
+    await expect(service.enqueueCbbStaleness(event)).resolves.toEqual({
+      recipients:0,created:0,replayed:true,staleRequest:true,
+    });
     expect(dbClient.query).toHaveBeenCalledTimes(1);
+    expect(String(dbClient.query.mock.calls[0][0])).toContain("review_status='OPEN'");
+  });
+
+  it('fails closed and leaves CBB owner notification retryable when no active OWNER exists',async()=>{
+    dbClient.query.mockResolvedValueOnce({rows:[{id:'7be1db4f-dc2e-4cab-a3ec-13cc4c744d30'}]} as never)
+      .mockResolvedValueOnce({rows:[]} as never);
+    const event:OutboxEvent={
+      id:EVENT,tenantId:TENANT,factoryId:FACTORY,aggregateType:'CBB_STALENESS_REVIEW',aggregateId:ALERT,
+      eventType:'CBB.STALENESS_RECONFIRM_REQUESTED',eventVersion:1,
+      payload:{staleness_review_id:'7be1db4f-dc2e-4cab-a3ec-13cc4c744d30',
+        blueprint_id:'7be1db4f-dc2e-4cab-a3ec-13cc4c744d31',
+        blueprint_version_id:'7be1db4f-dc2e-4cab-a3ec-13cc4c744d32',
+        target_type:'ENTITY',target_id:ALERT,review_version:2,threshold_days:30},
+    };
+    await expect(service.enqueueCbbStaleness(event)).rejects.toThrow('No active OWNER ACL recipient');
+    expect(dbClient.query).toHaveBeenCalledTimes(2);
   });
 
   it('scopes inbox reads to the authenticated recipient and validates page size',async()=>{
