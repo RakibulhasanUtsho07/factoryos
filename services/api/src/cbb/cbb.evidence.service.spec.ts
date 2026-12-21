@@ -15,6 +15,10 @@ const client = { query } as unknown as PoolClient;
 const transaction = jest.fn(async (_context: unknown, callback: (c: PoolClient) => Promise<unknown>) => callback(client));
 const database = { query, transaction };
 const auditService = { record: auditRecord, recordWithClient: auditRecordWithClient };
+const assertTargetWriteAccessInTransaction = jest.fn<
+  (client: PoolClient, scope: { tenantId: string; factoryId: string; userId: string }, targetType: string, targetId: string) => Promise<void>
+>();
+const cbbGovernanceService = { assertTargetWriteAccessInTransaction };
 
 describe('CbbEvidenceService', () => {
   const tenantId = 'faaab63d-c447-46ce-950d-deebdd7f5f30';
@@ -60,7 +64,8 @@ describe('CbbEvidenceService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     auditRecordWithClient.mockResolvedValue('audit-event-id');
-    service = new CbbEvidenceService(database as never, auditService as never);
+    assertTargetWriteAccessInTransaction.mockResolvedValue(undefined);
+    service = new CbbEvidenceService(database as never, auditService as never, cbbGovernanceService as never);
   });
 
   function queue(...results: TestResult[]) {
@@ -476,6 +481,9 @@ describe('CbbEvidenceService', () => {
       source_id: sourceId, document_id: documentId, target_type: 'ENTITY',
       target_id: entityId, link_type: 'SUPPORTS',
     } as never);
+    expect(assertTargetWriteAccessInTransaction).toHaveBeenCalledWith(
+      client, { tenantId, factoryId, userId }, 'ENTITY', entityId,
+    );
     expect(result).toMatchObject({
       replayed: false, metadataOnly: true, fullTextCopied: false,
       evidenceState: 'PROPOSED', visibility: 'RESTRICTED',
