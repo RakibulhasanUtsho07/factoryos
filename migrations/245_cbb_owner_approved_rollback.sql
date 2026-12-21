@@ -4,6 +4,10 @@ BEGIN;
 -- historical blueprint snapshot. The request captures the exact owner-role
 -- assignments for every process in both the active and restore versions.
 
+-- Structural same-blueprint binding for every rollback version reference.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_cbb_blueprint_version_identity_scope
+  ON business_blueprint_versions (id,blueprint_id,tenant_id,factory_id);
+
 CREATE TABLE IF NOT EXISTS business_cbb_rollback_requests (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id UUID NOT NULL,
@@ -25,14 +29,14 @@ CREATE TABLE IF NOT EXISTS business_cbb_rollback_requests (
     FOREIGN KEY (blueprint_id,tenant_id,factory_id)
     REFERENCES business_blueprints (id,tenant_id,factory_id) ON DELETE RESTRICT,
   CONSTRAINT fk_cbb_rollback_request_from_version
-    FOREIGN KEY (from_version_id,tenant_id,factory_id)
-    REFERENCES business_blueprint_versions (id,tenant_id,factory_id) ON DELETE RESTRICT,
+    FOREIGN KEY (from_version_id,blueprint_id,tenant_id,factory_id)
+    REFERENCES business_blueprint_versions (id,blueprint_id,tenant_id,factory_id) ON DELETE RESTRICT,
   CONSTRAINT fk_cbb_rollback_request_restore_version
-    FOREIGN KEY (restore_version_id,tenant_id,factory_id)
-    REFERENCES business_blueprint_versions (id,tenant_id,factory_id) ON DELETE RESTRICT,
+    FOREIGN KEY (restore_version_id,blueprint_id,tenant_id,factory_id)
+    REFERENCES business_blueprint_versions (id,blueprint_id,tenant_id,factory_id) ON DELETE RESTRICT,
   CONSTRAINT fk_cbb_rollback_request_to_version
-    FOREIGN KEY (to_version_id,tenant_id,factory_id)
-    REFERENCES business_blueprint_versions (id,tenant_id,factory_id) ON DELETE RESTRICT,
+    FOREIGN KEY (to_version_id,blueprint_id,tenant_id,factory_id)
+    REFERENCES business_blueprint_versions (id,blueprint_id,tenant_id,factory_id) ON DELETE RESTRICT,
   CONSTRAINT fk_cbb_rollback_requester FOREIGN KEY (requested_by)
     REFERENCES users (id) ON DELETE RESTRICT,
   CONSTRAINT fk_cbb_rollback_executor FOREIGN KEY (executed_by)
