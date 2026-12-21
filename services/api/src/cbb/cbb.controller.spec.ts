@@ -127,6 +127,9 @@ const listRollbackEvents = jest.fn(async () => []);
 const rollbackToVersion = jest.fn(async (_scope: unknown, _body: unknown) => ({ requestId: 'd0000000-0000-4000-8000-000000000001' }));
 const listRollbackRequests = jest.fn(async (_scope: unknown) => []);
 const decideRollbackRequest = jest.fn(async (_scope: unknown, _requestId: string, _body: unknown) => ({ status: 'REJECTED' }));
+const rollbackToVersion = jest.fn(async (_scope: unknown, _body: unknown) => ({ requestId: 'd0000000-0000-4000-8000-000000000001' }));
+const listRollbackRequests = jest.fn(async (_scope: unknown) => []);
+const decideRollbackRequest = jest.fn(async (_scope: unknown, _requestId: string, _body: unknown) => ({ status: 'REJECTED' }));
 const listAuditEvents = jest.fn(async (_scope: unknown, _options: unknown) => ({ items: [], total: 0 }));
 const listAccessTargets = jest.fn(async (_scope: unknown) => ({ items: [], total: 0, truncated: false }));
 const cbbGovernanceService = {
@@ -134,6 +137,7 @@ const cbbGovernanceService = {
   assertTargetWriteAccess, assertTargetReadAccess, assertProposalWriteAccess, assertConflictWriteAccess,
   assertConflictReadAccess, canReadActiveBlueprint, filterChangeProposalResult, filterConflictResult,
   filterEvidenceResult, listStaleness, listRollbackEvents, listAuditEvents, listAccessTargets,
+  rollbackToVersion, listRollbackRequests, decideRollbackRequest,
   rollbackToVersion, listRollbackRequests, decideRollbackRequest,
 };
 
@@ -542,6 +546,37 @@ describe(
       listAccessTargets.mockResolvedValue(result);
       await expect(controller.listCbbAccessTargets(request)).resolves.toBe(result);
       expect(listAccessTargets).toHaveBeenCalledWith({ tenantId, factoryId, userId });
+    });
+
+    it('creates a rollback request with the authenticated factory scope', async () => {
+      const body = {
+        source_version_id: 'c0000000-0000-4000-8000-000000000002',
+        expected_current_version_id: 'c0000000-0000-4000-8000-000000000001',
+        reason: 'Restore the reviewed historical business model',
+      };
+      const result = { requestId: 'd0000000-0000-4000-8000-000000000001' };
+      rollbackToVersion.mockResolvedValue(result);
+      await expect(controller.rollbackCbbVersion(request, body)).resolves.toBe(result);
+      expect(rollbackToVersion).toHaveBeenCalledWith({ tenantId, factoryId, userId }, body);
+    });
+
+    it('lists rollback requests in the authenticated factory scope', async () => {
+      const result = [{ id: 'd0000000-0000-4000-8000-000000000001', status: 'PENDING' }];
+      listRollbackRequests.mockResolvedValue(result);
+      await expect(controller.listCbbRollbackRequests(request)).resolves.toBe(result);
+      expect(listRollbackRequests).toHaveBeenCalledWith({ tenantId, factoryId, userId });
+    });
+
+    it('passes rollback decisions through the authenticated factory scope', async () => {
+      const body = { action: 'REJECT', expected_request_version: 1, reason: 'Rejected after independent review' };
+      const result = { status: 'REJECTED' };
+      decideRollbackRequest.mockResolvedValue(result);
+      await expect(controller.decideCbbRollbackRequest(
+        request, 'd0000000-0000-4000-8000-000000000001', body,
+      )).resolves.toBe(result);
+      expect(decideRollbackRequest).toHaveBeenCalledWith(
+        { tenantId, factoryId, userId }, 'd0000000-0000-4000-8000-000000000001', body,
+      );
     });
 
     it('creates a rollback request with the authenticated factory scope', async () => {
