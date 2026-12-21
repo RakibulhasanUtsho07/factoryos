@@ -32,6 +32,7 @@ import {
 
 import { CbbEvidenceService } from './cbb.evidence.service';
 import { CbbGovernanceService } from './cbb.governance.service';
+import { CbbEvidenceAdmissibilityService } from './cbb-evidence-admissibility.service';
 
 @Module({
   imports: [
@@ -50,6 +51,7 @@ import { CbbGovernanceService } from './cbb.governance.service';
     CbbPromotionService,
     CbbEvidenceService,
     CbbGovernanceService,
+    CbbEvidenceAdmissibilityService,
   ],
 
   exports: [
