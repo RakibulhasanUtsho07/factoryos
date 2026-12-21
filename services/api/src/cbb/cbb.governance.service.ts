@@ -1558,10 +1558,9 @@ export class CbbGovernanceService {
           `UPDATE business_cbb_rollback_requests
            SET status='STALE',version=version+1
            WHERE id=$1 AND tenant_id=$2 AND factory_id=$3
-             AND blueprint_id=$4 AND from_version_id=$5
-             AND status IN ('PENDING','APPROVED')
+             AND from_version_id=$4 AND status IN ('PENDING','APPROVED')
            RETURNING id::text AS id,status,version`,
-          [dto.approval_request_id, scope.tenantId, scope.factoryId, blueprint.id, dto.expected_current_version_id],
+          [dto.approval_request_id, scope.tenantId, scope.factoryId, dto.expected_current_version_id],
         );
         if (stale.rows[0]) {
           await this.auditService.recordWithClient(client, {
