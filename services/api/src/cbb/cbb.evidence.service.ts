@@ -162,9 +162,6 @@ export class CbbEvidenceService {
       );
       const blueprint=bpResult.rows[0];
       if(!blueprint?.id||!blueprint.current_version_id) throw new ConflictException('The factory has no active CBB blueprint version');
-      // Revalidate the target ACL inside this transaction so a concurrent revoke cannot race the import.
-      await this.cbbGovernanceService.assertTargetWriteAccessInTransaction(client,scope,targetType,dto.target_id);
-
       const sourceKey='research-document:'+String(document.id);
       const sourceVersion='sr:'+Number(document.source_revision)+';rv:'+Number(document.rights_version)+';doc:'+String(document.id);
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',[scope.tenantId+':'+scope.factoryId+':'+sourceKey]);
@@ -230,15 +227,21 @@ export class CbbEvidenceService {
         );
         if(!inserted.rows[0]) throw new Error('CBB_RESEARCH_EVIDENCE_INSERT_FAILED');
         evidenceRow=inserted.rows[0];
-        await this.auditService.recordWithClient(client,{
-          tenantId:scope.tenantId,factoryId:scope.factoryId,actorUserId:scope.userId,
-          eventType:'BUSINESS_MODEL_EVIDENCE',action:'RECORD_SOURCE_EVIDENCE',
-          resourceType:'BUSINESS_EVIDENCE',resourceId:String(evidenceRow.id),
-          payload:{sourceType:'RESEARCH_DOCUMENT',sourceKey,contentHash:String(document.content_sha256),
-            revisionNo:1,state:'PROPOSED',origin:'RESEARCH_SOURCE_DOCUMENT',
-            researchSourceId:String(source.id),researchDocumentId:String(document.id)},
-        });
       }
+
+      // The source-key advisory lock and evidence row are locked before the target ACL lock.
+      // This matches review and ordinary link creation order and prevents a revoke/insert deadlock.
+      await this.cbbGovernanceService.assertTargetWriteAccessInTransaction(
+        client,scope,targetType,dto.target_id,
+      );
+      if(!replayed) await this.auditService.recordWithClient(client,{
+        tenantId:scope.tenantId,factoryId:scope.factoryId,actorUserId:scope.userId,
+        eventType:'BUSINESS_MODEL_EVIDENCE',action:'RECORD_SOURCE_EVIDENCE',
+        resourceType:'BUSINESS_EVIDENCE',resourceId:String(evidenceRow.id),
+        payload:{sourceType:'RESEARCH_DOCUMENT',sourceKey,contentHash:String(document.content_sha256),
+          revisionNo:1,state:'PROPOSED',origin:'RESEARCH_SOURCE_DOCUMENT',
+          researchSourceId:String(source.id),researchDocumentId:String(document.id)},
+      });
       const link=await this.createEvidenceLinkInTransaction(client,scope,String(evidenceRow.id),
         {target_type:targetType,target_id:dto.target_id,link_type:linkType,reason: reason ?? undefined},
         {id:String(blueprint.id),current_version_id:String(blueprint.current_version_id)});
@@ -877,6 +880,10 @@ export class CbbEvidenceService {
         [evidenceId, scope.tenantId, scope.factoryId],
       );
       if (!evidence.rows[0]) throw new NotFoundException('Evidence was not found in this factory');
+      // Hold the evidence row before the target ACL lock, matching review/import ordering.
+      await this.cbbGovernanceService.assertTargetWriteAccessInTransaction(
+        client,scope,targetType,dto.target_id,
+      );
       const bpResult = await client.query<Row>(
         `SELECT id::text AS id, current_version_id::text AS current_version_id
          FROM business_blueprints WHERE tenant_id=$1 AND factory_id=$2 AND status='ACTIVE' FOR SHARE`,
