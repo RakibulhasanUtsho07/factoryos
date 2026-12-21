@@ -98,6 +98,11 @@ const auditService = {
     auditRecordMock,
 };
 
+const evidenceAdmissibilityService = {
+  assertCurrentAcceptedSupportingEvidence: jest.fn(async () => undefined),
+  assertNoOpenConflict: jest.fn(async () => undefined),
+};
+
 describe(
   'CbbChangeService',
   () => {
@@ -139,6 +144,7 @@ describe(
           new CbbChangeService(
             database as never,
             auditService as never,
+            evidenceAdmissibilityService as never,
           );
       },
     );
@@ -461,7 +467,7 @@ describe(
                 {},
 
               status:
-                'APPROVED',
+                'PENDING',
 
               reason:
                 null,
@@ -482,6 +488,16 @@ describe(
                 'Reviewed',
             },
           ],
+        });
+        queryMock.mockResolvedValueOnce({
+          rows: [{
+            id:proposalId,tenant_id:tenantId,factory_id:factoryId,blueprint_id:blueprintId,
+            source_version_id:versionId,promoted_version_id:null,promoted_at:null,
+            target_type:'ENTITY',target_id:entityId,proposal_type:'UPDATE',proposed_state:'PROPOSED',
+            proposed_payload:{},status:'APPROVED',reason:null,requested_by:userId,decided_by:userId,
+            requested_at:'2026-10-06T00:00:00.000Z',decided_at:'2026-10-06T01:00:00.000Z',
+            decision_reason:'Reviewed',
+          }],
         });
 
         const result =

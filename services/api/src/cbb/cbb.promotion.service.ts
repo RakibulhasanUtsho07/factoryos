@@ -36,6 +36,10 @@ import {
   DatabaseService,
 } from '../database/database.service';
 
+import {
+  CbbEvidenceAdmissibilityService,
+} from './cbb-evidence-admissibility.service';
+
 // ============================================================
 // SHARED TYPES
 // ============================================================
@@ -694,6 +698,9 @@ export class CbbPromotionService {
 
     private readonly auditService:
       AuditService,
+
+    private readonly evidenceAdmissibilityService:
+      CbbEvidenceAdmissibilityService,
   ) {}
 
   // ============================================================
@@ -884,6 +891,21 @@ export class CbbPromotionService {
             } satisfies CbbPromotionResult;
           }
 
+          const requestedState = String(
+            proposal.proposed_state ?? proposal.proposed_payload.state ?? '',
+          ).trim().toUpperCase();
+          const verifiedGateScope = {
+            tenantId,factoryId,blueprintId:proposal.blueprint_id,
+            blueprintVersionId:proposal.source_version_id ?? '',
+            targetType:proposal.target_type,targetId:proposal.target_id,
+          };
+          if (proposal.target_type !== 'BLUEPRINT' && requestedState === 'VERIFIED') {
+            if (!proposal.source_version_id) {
+              throw new ConflictException('A VERIFIED proposal must reference its exact source blueprint version');
+            }
+            await this.evidenceAdmissibilityService.assertCurrentAcceptedSupportingEvidence(client,verifiedGateScope);
+          }
+
           // ----------------------------------------------------
           // SOURCE VERSION IS REQUIRED
           // ----------------------------------------------------
@@ -955,6 +977,10 @@ export class CbbPromotionService {
             throw new ConflictException(
               'Business change proposal is stale because the factory business model has already advanced',
             );
+          }
+
+          if (proposal.target_type !== 'BLUEPRINT' && requestedState === 'VERIFIED') {
+            await this.evidenceAdmissibilityService.assertNoOpenConflict(client,verifiedGateScope);
           }
 
           // ----------------------------------------------------

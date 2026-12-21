@@ -101,6 +101,11 @@ const auditService = {
     auditRecordMock,
 };
 
+const evidenceAdmissibilityService = {
+  assertCurrentAcceptedSupportingEvidence: jest.fn(async () => undefined),
+  assertNoOpenConflict: jest.fn(async () => undefined),
+};
+
 describe(
   'CbbPromotionService',
   () => {
@@ -134,11 +139,14 @@ describe(
     beforeEach(
       () => {
         jest.clearAllMocks();
+        evidenceAdmissibilityService.assertCurrentAcceptedSupportingEvidence.mockClear();
+        evidenceAdmissibilityService.assertNoOpenConflict.mockClear();
 
         service =
           new CbbPromotionService(
             database as never,
             auditService as never,
+            evidenceAdmissibilityService as never,
           );
       },
     );
@@ -644,6 +652,8 @@ describe(
         ).toBe(
           false,
         );
+        expect(evidenceAdmissibilityService.assertCurrentAcceptedSupportingEvidence).toHaveBeenCalledTimes(1);
+        expect(evidenceAdmissibilityService.assertNoOpenConflict).toHaveBeenCalledTimes(1);
 
         expect(
           result.sourceVersion.id,

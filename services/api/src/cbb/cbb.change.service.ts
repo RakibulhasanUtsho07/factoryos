@@ -31,6 +31,10 @@ import {
   AuditService,
 } from '../audit/audit.service';
 
+import {
+  CbbEvidenceAdmissibilityService,
+} from './cbb-evidence-admissibility.service';
+
 interface ChangeProposalRow
   extends QueryResultRow {
   id: string;
@@ -135,6 +139,9 @@ export class CbbChangeService {
 
     private readonly auditService:
       AuditService,
+
+    private readonly evidenceAdmissibilityService:
+      CbbEvidenceAdmissibilityService,
   ) {}
 
   // ============================================================
@@ -889,93 +896,103 @@ export class CbbChangeService {
       );
     }
 
-    const result =
-      await this.database.query<ChangeProposalRow>(
-        `
-        UPDATE business_change_proposals
-
-        SET
-          status = $1,
-
-          decided_by = $2,
-
-          decided_at = NOW(),
-
-          decision_reason = $3
-
-        WHERE
-          id = $4
-
-          AND tenant_id = $5
-
-          AND factory_id = $6
-
-          AND status = 'PENDING'
-
+    const updateValues = [status,actorUserId,normalizedReason,proposalId,tenantId,factoryId];
+    const result = status === 'APPROVED'
+      ? await this.database.transaction<ChangeProposalRow>(
+          async (client: PoolClient) => {
+            const pendingResult = await client.query<ChangeProposalRow>(
+              `SELECT id::text AS id,blueprint_id::text AS blueprint_id,
+                  source_version_id::text AS source_version_id,target_type,
+                  target_id::text AS target_id,proposed_state,proposed_payload,status
+               FROM business_change_proposals
+               WHERE id=$1 AND tenant_id=$2 AND factory_id=$3
+               FOR UPDATE`,
+              [proposalId,tenantId,factoryId],
+            );
+            const pending = pendingResult.rows[0];
+            if (!pending) throw new NotFoundException('Business change proposal not found for this factory');
+            if (pending.status !== 'PENDING') {
+              throw new ConflictException(`Business change proposal is already ${String(pending.status).toLowerCase()}`);
+            }
+            const payload = pending.proposed_payload ?? {};
+            const requestedState = String(pending.proposed_state ?? payload.state ?? '').trim().toUpperCase();
+            const gateScope = {
+              tenantId,factoryId,blueprintId:pending.blueprint_id,
+              blueprintVersionId:pending.source_version_id ?? '',
+              targetType:pending.target_type,targetId:pending.target_id,
+            };
+            if (pending.target_type !== 'BLUEPRINT' && requestedState === 'VERIFIED') {
+              if (!pending.source_version_id) {
+                throw new ConflictException('A VERIFIED proposal must reference its exact source blueprint version');
+              }
+              await this.evidenceAdmissibilityService.assertCurrentAcceptedSupportingEvidence(client,gateScope);
+              const blueprintResult = await client.query<{ id: string; current_version_id: string }>(
+                `SELECT id::text AS id,current_version_id::text AS current_version_id
+                 FROM business_blueprints
+                 WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 AND status='ACTIVE'
+                 FOR UPDATE`,
+                [pending.blueprint_id,tenantId,factoryId],
+              );
+              const blueprint = blueprintResult.rows[0];
+              if (!blueprint) throw new NotFoundException('Business blueprint not found for this factory');
+              if (blueprint.current_version_id !== pending.source_version_id) {
+                throw new ConflictException('The VERIFIED change proposal is stale because the factory business model has already advanced');
+              }
+              await this.evidenceAdmissibilityService.assertNoOpenConflict(client,gateScope);
+            }
+            return client.query<ChangeProposalRow>(`        UPDATE business_change_proposals
+        SET status=$1,decided_by=$2,decided_at=NOW(),decision_reason=$3
+        WHERE id=$4 AND tenant_id=$5 AND factory_id=$6 AND status='PENDING'
         RETURNING
           id::text AS id,
-
-          tenant_id::text
-            AS tenant_id,
-
-          factory_id::text
-            AS factory_id,
-
-          blueprint_id::text
-            AS blueprint_id,
-
-          source_version_id::text
-            AS source_version_id,
-
-          promoted_version_id::text
-            AS promoted_version_id,
-
-          promoted_at::text
-            AS promoted_at,
-
+          tenant_id::text AS tenant_id,
+          factory_id::text AS factory_id,
+          blueprint_id::text AS blueprint_id,
+          source_version_id::text AS source_version_id,
+          promoted_version_id::text AS promoted_version_id,
+          promoted_at::text AS promoted_at,
           target_type,
-
-          target_id::text
-            AS target_id,
-
+          target_id::text AS target_id,
           proposal_type,
-
           proposed_state,
-
           proposed_payload,
-
           status,
-
           reason,
-
-          requested_by::text
-            AS requested_by,
-
-          decided_by::text
-            AS decided_by,
-
-          requested_at::text
-            AS requested_at,
-
-          decided_at::text
-            AS decided_at,
-
-          decision_reason
-        `,
-        [
+          requested_by::text AS requested_by,
+          decided_by::text AS decided_by,
+          requested_at::text AS requested_at,
+          decided_at::text AS decided_at,
+          decision_reason`,updateValues);
+          },
+          { tenantId,userId:actorUserId },
+        )
+      : await this.database.query<ChangeProposalRow>(
+          `        UPDATE business_change_proposals
+        SET status=$1,decided_by=$2,decided_at=NOW(),decision_reason=$3
+        WHERE id=$4 AND tenant_id=$5 AND factory_id=$6 AND status='PENDING'
+        RETURNING
+          id::text AS id,
+          tenant_id::text AS tenant_id,
+          factory_id::text AS factory_id,
+          blueprint_id::text AS blueprint_id,
+          source_version_id::text AS source_version_id,
+          promoted_version_id::text AS promoted_version_id,
+          promoted_at::text AS promoted_at,
+          target_type,
+          target_id::text AS target_id,
+          proposal_type,
+          proposed_state,
+          proposed_payload,
           status,
-          actorUserId,
-          normalizedReason,
-          proposalId,
-          tenantId,
-          factoryId,
-        ],
-        {
-          tenantId,
-          userId:
-            actorUserId,
-        },
-      );
+          reason,
+          requested_by::text AS requested_by,
+          decided_by::text AS decided_by,
+          requested_at::text AS requested_at,
+          decided_at::text AS decided_at,
+          decision_reason`,
+          updateValues,
+          { tenantId,userId:actorUserId },
+        );
 
     const row =
       result.rows[0];
