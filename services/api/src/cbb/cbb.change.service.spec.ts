@@ -490,6 +490,9 @@ describe(
           ],
         });
         queryMock.mockResolvedValueOnce({
+          rows: [{ id:blueprintId,current_version_id:versionId }],
+        });
+        queryMock.mockResolvedValueOnce({
           rows: [{
             id:proposalId,tenant_id:tenantId,factory_id:factoryId,blueprint_id:blueprintId,
             source_version_id:versionId,promoted_version_id:null,promoted_at:null,
