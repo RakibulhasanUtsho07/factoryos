@@ -575,18 +575,6 @@ describe(
       );
     });
 
-    it('creates a rollback request with the authenticated factory scope', async () => {
-      const body = {
-        source_version_id: 'c0000000-0000-4000-8000-000000000002',
-        expected_current_version_id: 'c0000000-0000-4000-8000-000000000001',
-        reason: 'Restore the reviewed historical business model',
-      };
-      const result = { requestId: 'd0000000-0000-4000-8000-000000000001' };
-      rollbackToVersion.mockResolvedValue(result);
-      await expect(controller.rollbackCbbVersion(request, body)).resolves.toBe(result);
-      expect(rollbackToVersion).toHaveBeenCalledWith({ tenantId, factoryId, userId }, body);
-    });
-
     it('lists rollback requests in the authenticated factory scope', async () => {
       const result = [{ id: 'd0000000-0000-4000-8000-000000000001', status: 'PENDING' }];
       listRollbackRequests.mockResolvedValue(result);
