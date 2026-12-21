@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { CbbGovernanceService } from './cbb.governance.service';
 
@@ -26,6 +26,8 @@ describe('CbbGovernanceService', () => {
   const secondEntityId = 'e0000000-0000-4000-8000-000000000002';
   const edgeId = 'f0000000-0000-4000-8000-000000000001';
   const roleId = 'a0000000-0000-4000-8000-000000000001';
+  const rollbackRequestId = 'b1000000-0000-4000-8000-000000000001';
+  const rollbackRequirementId = 'b2000000-0000-4000-8000-000000000001';
   let service: CbbGovernanceService;
 
   beforeEach(() => {
@@ -86,7 +88,7 @@ describe('CbbGovernanceService', () => {
   it('validates and requires a meaningful rollback reason before touching the database', async () => {
     await expect(service.rollbackToVersion(
       { tenantId, factoryId, userId },
-      { source_version_id: priorVersionId, expected_current_version_id: versionId, reason: 'no' },
+      { approval_request_id: rollbackRequestId, source_version_id: priorVersionId, expected_current_version_id: versionId, reason: 'no' },
     )).rejects.toBeInstanceOf(BadRequestException);
     expect(transaction).not.toHaveBeenCalled();
   });
@@ -95,10 +97,66 @@ describe('CbbGovernanceService', () => {
     queue({ rows: [{ id: blueprintId, current_version_id: priorVersionId }] });
     await expect(service.rollbackToVersion(
       { tenantId, factoryId, userId },
-      { source_version_id: versionId, expected_current_version_id: versionId, reason: 'Restore a reviewed earlier CBB version' },
+      { approval_request_id: rollbackRequestId, source_version_id: versionId, expected_current_version_id: versionId, reason: 'Restore a reviewed earlier CBB version' },
     )).rejects.toBeInstanceOf(ConflictException);
     expect(query).toHaveBeenCalledTimes(1);
     expect(recordWithClient).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when any affected process lacks an active OWNER role assignment', async () => {
+    const processId = 'e1000000-0000-4000-8000-000000000001';
+    queue(
+      { rows: [{ id: blueprintId, current_version_id: versionId }] },
+      { rows: [{ id: priorVersionId, version: 1 }] },
+      { rows: [] }, // blueprint ACL advisory lock
+      { rows: [] }, // caller roles
+      { rows: [] }, // blueprint ACL grants
+      { rows: [{ id: processId }] }, // affected process IDs
+      { rows: [] }, // process ACL advisory lock
+      { rows: [{ process_id: processId, process_version_id: versionId, process_name: 'Purchase workflow',
+        role_id: null, role_code: null, active_owner_members: 0 }] },
+    );
+    await expect(service.createRollbackRequest(
+      { tenantId, factoryId, userId },
+      { source_version_id: priorVersionId, expected_current_version_id: versionId,
+        reason: 'Restore the approved historical workflow snapshot' },
+    )).rejects.toBeInstanceOf(ConflictException);
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_cbb_rollback_requests'))).toBe(false);
+  });
+
+  it('does not allow a user outside the assigned process OWNER role to approve a rollback', async () => {
+    queue(
+      { rows: [{ id: blueprintId, current_version_id: versionId }] }, // active blueprint lock first
+      { rows: [{ id: rollbackRequestId, blueprint_id: blueprintId, from_version_id: versionId,
+        restore_version_id: priorVersionId, status: 'PENDING', version: 1 }] },
+      { rows: [{ id: rollbackRequirementId, process_id: entityId, role_id: roleId, process_name: 'Purchase workflow' }] },
+      { rows: [] }, // process ACL advisory lock
+      { rows: [] }, // no active member/OWNER grant for caller
+    );
+    await expect(service.decideRollbackRequest(
+      { tenantId, factoryId, userId }, rollbackRequestId,
+      { requirement_id: rollbackRequirementId, decision: 'APPROVE', expected_version: 1,
+        reason: 'Reviewed the process restoration impact and approve.' },
+    )).rejects.toBeInstanceOf(ForbiddenException);
+    expect(recordWithClient).not.toHaveBeenCalled();
+  });
+
+  it('requires an approved, version-matched owner request before creating a rollback version', async () => {
+    queue(
+      { rows: [{ id: blueprintId, current_version_id: versionId }] },
+      { rows: [{ id: priorVersionId, version: 1, graph_hash: 'snapshot-hash', evidence_count: 0, readiness_score: null }] },
+      { rows: [] }, // blueprint ACL advisory lock
+      { rows: [] }, // active caller roles
+      { rows: [] }, // no blueprint ACL
+      { rows: [{ id: rollbackRequestId, status: 'PENDING', from_version_id: versionId,
+        restore_version_id: priorVersionId, reason: 'Restore the reviewed historical business model', correlation_id: null }] },
+    );
+    await expect(service.rollbackToVersion(
+      { tenantId, factoryId, userId },
+      { approval_request_id: rollbackRequestId, source_version_id: priorVersionId,
+        expected_current_version_id: versionId, reason: 'Restore the reviewed historical business model' },
+    )).rejects.toBeInstanceOf(ConflictException);
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_blueprint_versions'))).toBe(false);
   });
 
   it('records stale candidates in the current version and audits the scan', async () => {
@@ -228,6 +286,13 @@ describe('CbbGovernanceService', () => {
       { rows: [] }, // target ACL advisory lock
       { rows: [] }, // active caller roles
       { rows: [] }, // no blueprint ACL
+      { rows: [{ id: rollbackRequestId, status: 'APPROVED', version: 1,
+        from_version_id: versionId, restore_version_id: priorVersionId,
+        reason: 'Restore the reviewed and approved historical business model', correlation_id: null }] },
+      { rows: [] }, // affected process IDs in the two immutable snapshots
+      { rows: [] }, // current owner ACL set
+      { rows: [] }, // snapshotted owner requirements
+      { rows: [] }, // immutable owner approval decisions
       { rows: [{ next_version: 3 }] },
       { rows: [{ id: newVersionId, version: 3 }] },
       { rows: [] }, // entities
@@ -242,12 +307,14 @@ describe('CbbGovernanceService', () => {
       { rows: [] }, // impact links
       { rows: [] }, // retained ACL grants
       { rows: [] }, // open conflicts
+      { rows: [{ id: rollbackRequestId, status: 'EXECUTED', version: 2 }] }, // consume the approved request
       { rows: [{ id: rollbackEventId, created_at: '2026-10-19T08:00:00.000Z' }] },
     );
 
     const result = await service.rollbackToVersion(
       { tenantId, factoryId, userId },
       {
+        approval_request_id: rollbackRequestId,
         source_version_id: priorVersionId,
         expected_current_version_id: versionId,
         reason: 'Restore the reviewed and approved historical business model',
@@ -259,8 +326,9 @@ describe('CbbGovernanceService', () => {
     expect(result.fromVersionId).toBe(versionId);
     expect(result.restoredFromVersionId).toBe(priorVersionId);
     expect(result.version).toEqual({ id: newVersionId, number: 3 });
-    expect(query.mock.calls[14]?.[0]).toContain('UPDATE business_blueprints SET current_version_id=$1');
-    expect(query.mock.calls[19]?.[0]).toContain('INSERT INTO business_cbb_rollback_events');
+    expect(query.mock.calls[19]?.[0]).toContain('UPDATE business_blueprints SET current_version_id=$1');
+    expect(query.mock.calls[24]?.[0]).toContain('UPDATE business_cbb_rollback_requests SET status=\'EXECUTED\'');
+    expect(query.mock.calls[25]?.[0]).toContain('INSERT INTO business_cbb_rollback_events');
     expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
       eventType: 'BUSINESS_MODEL_ROLLBACK',
       action: 'ROLLBACK_TO_VERSION',
