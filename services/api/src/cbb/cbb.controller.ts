@@ -62,6 +62,7 @@ import {
   ImpactTraceQueryDto,
   ResolveCbbTerminologyQueryDto,
   RollbackCbbVersionDto,
+  DecideCbbRollbackRequestDto,
   ScanCbbStalenessDto,
   ListCbbAuditQueryDto,
 } from './dto/cbb-governance.dto';
@@ -747,6 +748,28 @@ export class CbbController {
   @RequireFactoryScope()
   async rollbackCbbVersion(@Req() request: FactoryOsRequest, @Body() body: RollbackCbbVersionDto) {
     return this.cbbGovernanceService.rollbackToVersion(this.getAuthenticatedFactoryContext(request), body);
+  }
+
+  @Get('versions/rollback-requests')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.review')
+  @RequireFactoryScope()
+  async listCbbRollbackRequests(@Req() request: FactoryOsRequest) {
+    return this.cbbGovernanceService.listRollbackRequests(this.getAuthenticatedFactoryContext(request));
+  }
+
+  @Post('versions/rollback-requests/:requestId/decision')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.review')
+  @RequireFactoryScope()
+  async decideCbbRollbackRequest(
+    @Req() request: FactoryOsRequest,
+    @Param('requestId', new ParseUUIDPipe()) requestId: string,
+    @Body() body: DecideCbbRollbackRequestDto,
+  ) {
+    return this.cbbGovernanceService.decideRollbackRequest(
+      this.getAuthenticatedFactoryContext(request), requestId, body,
+    );
   }
 
   @Get('audit')

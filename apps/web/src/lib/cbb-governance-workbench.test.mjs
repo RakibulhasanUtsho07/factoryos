@@ -891,9 +891,9 @@ test("rollback history reads the factory-scoped rollback register", async () => 
   }]);
 });
 
-test("CBB rollback maps a new immutable version request and optional correlation ID", async () => {
+test("CBB rollback request maps its pinned historical version and optional correlation ID", async () => {
   const { client, calls } = createClient();
-  await client.rollbackToVersion({
+  await client.createRollbackRequest({
     sourceVersionId: VERSION_ID,
     expectedCurrentVersionId: PROCESS_ID,
     reason: "Restore the last accepted blueprint after the approved change was found unsafe.",
@@ -913,22 +913,68 @@ test("CBB rollback maps a new immutable version request and optional correlation
   }]);
 });
 
-test("CBB rollback rejects current-version target, missing rationale and invalid version IDs", async () => {
+test("CBB rollback request rejects current-version target, missing rationale and invalid version IDs", async () => {
   const { client, calls } = createClient();
   const reason = "This rollback is required by the approved production incident review.";
-  await assert.rejects(client.rollbackToVersion({
+  await assert.rejects(client.createRollbackRequest({
     sourceVersionId: VERSION_ID, expectedCurrentVersionId: VERSION_ID, reason,
   }), /already the current version/i);
-  await assert.rejects(client.rollbackToVersion({
+  await assert.rejects(client.createRollbackRequest({
     sourceVersionId: VERSION_ID, expectedCurrentVersionId: PROCESS_ID, reason: "short",
   }), /10-2000/i);
-  await assert.rejects(client.rollbackToVersion({
+  await assert.rejects(client.createRollbackRequest({
     sourceVersionId: "bad", expectedCurrentVersionId: PROCESS_ID, reason,
   }), /Rollback source version ID/i);
-  await assert.rejects(client.rollbackToVersion({
+  await assert.rejects(client.createRollbackRequest({
     sourceVersionId: VERSION_ID, expectedCurrentVersionId: PROCESS_ID, reason, correlationId: "bad",
   }), /Rollback correlation ID/i);
   assert.equal(calls.length, 0);
+});
+
+test("CBB rollback request queue uses the factory-scoped backend route", async () => {
+  const { client, calls } = createClient();
+  await client.listRollbackRequests();
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/versions/rollback-requests",
+    options: {},
+  }]);
+});
+
+test("CBB rollback decisions require valid UUID, action, optimistic request version and reason", async () => {
+  const { client, calls } = createClient();
+  await client.decideRollbackRequest({
+    requestId: TARGET_ID,
+    action: "approve",
+    expectedRequestVersion: 1,
+    reason: "Approved by the independent owner after reviewing the pinned version.",
+  });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/versions/rollback-requests/" + TARGET_ID + "/decision",
+    options: {
+      method: "POST",
+      body: {
+        action: "APPROVE",
+        expected_request_version: 1,
+        reason: "Approved by the independent owner after reviewing the pinned version.",
+      },
+    },
+  }]);
+  await assert.rejects(client.decideRollbackRequest({
+    requestId: "bad", action: "APPROVE", expectedRequestVersion: 1,
+    reason: "Approved by the independent owner after reviewing the pinned version.",
+  }), /Rollback request ID/i);
+  await assert.rejects(client.decideRollbackRequest({
+    requestId: TARGET_ID, action: "REVOKE", expectedRequestVersion: 1,
+    reason: "Rejected by the independent owner after review.",
+  }), /APPROVE or REJECT/i);
+  await assert.rejects(client.decideRollbackRequest({
+    requestId: TARGET_ID, action: "REJECT", expectedRequestVersion: 0,
+    reason: "Rejected by the independent owner after review.",
+  }), /Expected rollback request version/i);
+  await assert.rejects(client.decideRollbackRequest({
+    requestId: TARGET_ID, action: "REJECT", expectedRequestVersion: 1, reason: "short",
+  }), /10-2000/i);
+  assert.equal(calls.length, 1);
 });
 
 test("business feedback maps exact subject and structured payload", async () => {

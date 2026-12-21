@@ -67,8 +67,10 @@ export interface CbbGovernanceClient {
   listConflicts(query?: CbbConflictQuery): Promise<unknown>;
   listStaleness(): Promise<unknown>;
   listRollbackHistory(): Promise<unknown>;
+  listRollbackRequests(): Promise<unknown>;
   listAuditEvents(query?: CbbAuditQuery): Promise<unknown>;
-  rollbackToVersion(input: CbbRollbackInput): Promise<unknown>;
+  createRollbackRequest(input: CbbRollbackInput): Promise<unknown>;
+  decideRollbackRequest(input: CbbRollbackDecisionInput): Promise<unknown>;
   createBusinessFeedback(input: CbbCreateBusinessFeedbackInput): Promise<unknown>;
   getConflictHistory(input: CbbConflictHistoryQuery): Promise<unknown>;
   decideConflict(input: CbbDecideConflictInput): Promise<unknown>;
@@ -251,6 +253,13 @@ export interface CbbRollbackInput {
   expectedCurrentVersionId: string;
   reason: string;
   correlationId?: string;
+}
+
+export interface CbbRollbackDecisionInput {
+  requestId: string;
+  action: "APPROVE" | "REJECT";
+  expectedRequestVersion: number;
+  reason: string;
 }
 
 export interface CbbCreateBusinessFeedbackInput {

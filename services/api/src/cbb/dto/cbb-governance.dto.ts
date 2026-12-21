@@ -1,6 +1,6 @@
 import { Type } from 'class-transformer';
 import {
-  IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, IsUUID,
+  IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID,
   Max, MaxLength, Min,
 } from 'class-validator';
 
@@ -69,6 +69,12 @@ export class RollbackCbbVersionDto {
   @IsUUID() expected_current_version_id!: string;
   @IsString() @MaxLength(2000) reason!: string;
   @IsOptional() @IsUUID() correlation_id?: string;
+}
+
+export class DecideCbbRollbackRequestDto {
+  @IsIn(['APPROVE', 'REJECT']) action!: 'APPROVE' | 'REJECT';
+  @Type(() => Number) @IsInt() @Min(1) expected_request_version!: number;
+  @IsString() @MaxLength(2000) reason!: string;
 }
 
 
