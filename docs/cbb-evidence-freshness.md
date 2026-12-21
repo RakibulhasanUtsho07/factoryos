@@ -26,4 +26,4 @@ CBB business-map entity, relation, process and process-step retrieval excludes t
 
 ## Acceptance still required
 
-Apply migration 245 in the target environment and verify the runtime `factoryos_app` grants/RLS behavior; configure OWNER ACLs and test active membership resolution; run the live workbench flow as an owner and verify inbox visibility/acknowledgement; complete independent migration/security review and Product/Architecture/Security sign-off. Unit/CI success does not substitute for these deployment and human acceptance gates.
+Apply migration 247 in the target environment and verify the runtime `factoryos_app` grants/RLS behavior; configure OWNER ACLs and test active membership resolution; run the live workbench flow as an owner and verify inbox visibility/acknowledgement; complete independent migration/security review and Product/Architecture/Security sign-off. Unit/CI success does not substitute for these deployment and human acceptance gates.
