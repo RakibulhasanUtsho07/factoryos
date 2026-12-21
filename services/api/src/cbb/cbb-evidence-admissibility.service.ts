@@ -13,6 +13,7 @@ export interface CbbEvidenceAdmissibilityScope {
 }
 interface CandidateRow extends Row {
   id: string;
+  source_type: string;
   source_key: string;
   metadata: unknown;
   visibility: string;
@@ -37,7 +38,7 @@ export class CbbEvidenceAdmissibilityService {
     }
     const identityResult = await client.query<CandidateRow>(
       `
-      SELECT e.id::text AS id,e.source_key,e.metadata,e.visibility,e.content_hash
+      SELECT e.id::text AS id,e.source_type,e.source_key,e.metadata,e.visibility,e.content_hash
       FROM business_evidence_links l
       JOIN business_evidence e
         ON e.id=l.evidence_id AND e.tenant_id=l.tenant_id AND e.factory_id=l.factory_id
@@ -48,6 +49,9 @@ export class CbbEvidenceAdmissibilityService {
         AND l.blueprint_id=$3 AND l.blueprint_version_id=$4
         AND l.target_type=$5 AND l.target_id=$6::uuid
         AND l.link_type='SUPPORTS' AND rd.decision='ACCEPT'
+        AND rd.source_origin=CASE WHEN e.source_type='RESEARCH_DOCUMENT'
+          OR e.metadata->>'origin'='RESEARCH_SOURCE_DOCUMENT'
+          THEN 'RESEARCH_SOURCE_DOCUMENT' ELSE 'CBB_SOURCE' END
         AND e.state='PROPOSED'
         AND e.source_key IS NOT NULL AND length(btrim(e.source_key))>0
       ORDER BY e.source_key,e.id
@@ -59,7 +63,7 @@ export class CbbEvidenceAdmissibilityService {
 
     const researchSourceIds = [...new Set(identities.flatMap((row) => {
       const metadata = this.readMetadata(row.metadata);
-      if (metadata?.origin !== 'RESEARCH_SOURCE_DOCUMENT') return [];
+      if (!this.isResearchOrigin(row)) return [];
       const sourceId = String(metadata.researchSourceId ?? '');
       return isUUID(sourceId) ? [sourceId] : [];
     }))].sort();
@@ -79,7 +83,7 @@ export class CbbEvidenceAdmissibilityService {
 
     const currentResult = await client.query<CandidateRow>(
       `
-      SELECT e.id::text AS id,e.source_key,e.metadata,e.visibility,e.content_hash
+      SELECT e.id::text AS id,e.source_type,e.source_key,e.metadata,e.visibility,e.content_hash
       FROM business_evidence_links l
       JOIN business_evidence e
         ON e.id=l.evidence_id AND e.tenant_id=l.tenant_id AND e.factory_id=l.factory_id
@@ -90,6 +94,9 @@ export class CbbEvidenceAdmissibilityService {
         AND l.blueprint_id=$3 AND l.blueprint_version_id=$4
         AND l.target_type=$5 AND l.target_id=$6::uuid
         AND l.link_type='SUPPORTS' AND rd.decision='ACCEPT'
+        AND rd.source_origin=CASE WHEN e.source_type='RESEARCH_DOCUMENT'
+          OR e.metadata->>'origin'='RESEARCH_SOURCE_DOCUMENT'
+          THEN 'RESEARCH_SOURCE_DOCUMENT' ELSE 'CBB_SOURCE' END
         AND e.state='PROPOSED'
         AND e.source_key IS NOT NULL AND length(btrim(e.source_key))>0
         AND NOT EXISTS (
@@ -105,8 +112,8 @@ export class CbbEvidenceAdmissibilityService {
 
     for (const candidate of currentResult.rows) {
       const metadata = this.readMetadata(candidate.metadata);
-      if (!metadata) continue;
-      if (metadata.origin !== 'RESEARCH_SOURCE_DOCUMENT') return;
+      if (!this.isResearchOrigin(candidate)) return;
+      if (!metadata || metadata.origin !== 'RESEARCH_SOURCE_DOCUMENT') continue;
       if (candidate.visibility !== 'RESTRICTED') continue;
       const sourceId = String(metadata.researchSourceId ?? '');
       const documentId = String(metadata.researchDocumentId ?? '');
@@ -183,6 +190,11 @@ export class CbbEvidenceAdmissibilityService {
       [scope.tenantId,scope.factoryId,scope.blueprintId,scope.targetType.toUpperCase(),scope.targetId],
     );
     if (result.rows[0]) throw new ConflictException('An OPEN CBB evidence conflict must be resolved or dismissed before the target can become VERIFIED');
+  }
+
+  private isResearchOrigin(row: CandidateRow): boolean {
+    return String(row.source_type ?? '').trim().toUpperCase() === 'RESEARCH_DOCUMENT'
+      || this.readMetadata(row.metadata)?.origin === 'RESEARCH_SOURCE_DOCUMENT';
   }
 
   private readMetadata(value: unknown): ResearchMetadata | null {

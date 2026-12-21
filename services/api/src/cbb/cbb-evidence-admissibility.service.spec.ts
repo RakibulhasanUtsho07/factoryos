@@ -22,7 +22,7 @@ describe('CbbEvidenceAdmissibilityService', () => {
   let service: CbbEvidenceAdmissibilityService;
   const scope = {tenantId,factoryId,blueprintId,blueprintVersionId:versionId,targetType:'ENTITY',targetId};
   const cbbCandidate = (overrides: Record<string, unknown> = {}) => ({
-    id:evidenceId,source_key:'erp:po:100',metadata:{origin:'ERP'},visibility:'INTERNAL',content_hash:contentHash,...overrides,
+    id:evidenceId,source_type:'ERP',source_key:'erp:po:100',metadata:{origin:'ERP'},visibility:'INTERNAL',content_hash:contentHash,...overrides,
   });
   const researchMetadata = () => ({
     origin:'RESEARCH_SOURCE_DOCUMENT',researchSourceId:sourceId,researchDocumentId:documentId,
@@ -65,6 +65,11 @@ describe('CbbEvidenceAdmissibilityService', () => {
     expect(query.mock.calls[2]?.[0]).toContain('pg_advisory_xact_lock');
     expect(query.mock.calls[4]?.[0]).toContain('research_source_document_content');
     expect(query.mock.calls[5]?.[0]).toContain('research_source_authenticity_reviews');
+  });
+  it('does not classify a RESEARCH_DOCUMENT source as ordinary CBB evidence when its Research provenance metadata is incomplete', async () => {
+    const candidate = cbbCandidate({source_type:'RESEARCH_DOCUMENT',metadata:{origin:'ERP'},visibility:'RESTRICTED'});
+    queue({rows:[candidate]},{rows:[]},{rows:[candidate]});
+    await expect(service.assertCurrentAcceptedSupportingEvidence(client,scope)).rejects.toBeInstanceOf(ConflictException);
   });
   it('rejects Research evidence after rights revocation or document purge', async () => {
     const candidate = cbbCandidate({metadata:researchMetadata(),visibility:'RESTRICTED'});
