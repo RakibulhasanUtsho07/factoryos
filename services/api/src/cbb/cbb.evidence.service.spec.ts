@@ -556,6 +556,87 @@ describe('CbbEvidenceService', () => {
     expect(query.mock.calls.some(([sql]) => String(sql).includes('raw_content') || String(sql).includes('extracted_text,'))).toBe(false);
   });
 
+  it('replays the same Research document snapshot without creating duplicate evidence or link rows', async () => {
+    const sourceId = '11111111-1111-4111-8111-111111111111';
+    const documentId = '22222222-2222-4222-8222-222222222222';
+    const checkId = '33333333-3333-4333-8333-333333333333';
+    const reviewId = '55555555-5555-4555-8555-555555555555';
+    const linkId = '66666666-6666-4666-8666-666666666666';
+    const sourceVersion = 'sr:3;rv:2;doc:' + documentId;
+    const existingLink = {
+      id: linkId, evidence_id: evidenceId, blueprint_id: blueprintId,
+      blueprint_version_id: versionId, target_type: 'ENTITY', target_id: entityId,
+      link_type: 'SUPPORTS', created_by: userId, created_at: '2026-12-17T08:20:00.000Z',
+    };
+
+    query.mockImplementation(async (sql) => {
+      if (sql.includes('FROM research_sources WHERE')) return { rows: [{
+        id: sourceId, title: 'Approved source', source_type: 'DOI_METADATA', doi: '10.1000/example',
+        source_url: null, access_status: 'APPROVED', license_status: 'OPEN_ACCESS',
+        rights_basis: 'Creative Commons licence', license_reference: 'https://example.org/licence',
+        full_text_storage_allowed: true, source_revision: 3, rights_version: 2, namespace: 'TENANT',
+      }] } as never;
+      if (sql.includes('FROM research_source_documents d')) return { rows: [{
+        id: documentId, source_revision: 3, rights_version: 2, original_filename: 'paper.txt',
+        media_type: 'text/plain', byte_size: 1024, content_sha256: digestA,
+        extracted_text_sha256: digestB, parser_version: 'plain-text.v1',
+        created_at: '2026-12-17T08:00:00.000Z',
+      }] } as never;
+      if (sql.includes('FROM research_source_authenticity_checks c')) return { rows: [{
+        id: checkId, provider: 'CROSSREF', provider_record_id: '10.1000/example',
+        verification_status: 'VERIFIED', canonical_doi: '10.1000/example',
+        canonical_url: 'https://doi.org/10.1000/example', provider_title: 'Approved source',
+        title_similarity: 1, response_sha256: digestB, checked_by: '44444444-4444-4444-8444-444444444444',
+        checked_at: '2026-12-17T08:10:00.000Z', review_id: reviewId, decision: 'ACCEPT',
+        reviewed_by: userId, reviewed_at: '2026-12-17T08:15:00.000Z',
+      }] } as never;
+      if (sql.includes('FROM business_blueprints')) return { rows: [{
+        id: blueprintId, current_version_id: versionId,
+      }] } as never;
+      if (sql.includes('FROM business_evidence WHERE tenant_id=$1 AND factory_id=$2 AND source_key=$3')) {
+        return { rows: [{
+          id: evidenceId, source_version: sourceVersion, content_hash: digestA, revision_no: 1,
+        }] } as never;
+      }
+      if (sql.includes('FROM business_evidence WHERE id=$1 AND tenant_id=$2 AND factory_id=$3')) {
+        return { rows: [evidenceRow({
+          source_type: 'RESEARCH_DOCUMENT', source_ref: '10.1000/example',
+          source_key: 'research-document:' + documentId, source_system: 'RESEARCH_REGISTRY',
+          source_record_id: sourceId, source_version: sourceVersion,
+          content_hash: digestA, visibility: 'RESTRICTED', state: 'PROPOSED',
+          evidence_grade: 'SOURCE_IDENTITY_VERIFIED',
+        })] } as never;
+      }
+      if (sql.includes('SELECT id FROM business_entities')) return { rows: [{ id: entityId }] } as never;
+      if (sql.includes('INSERT INTO business_evidence_links')) return { rows: [] } as never;
+      if (sql.includes('FROM business_evidence_links WHERE tenant_id=$1 AND factory_id=$2 AND evidence_id=$3')) {
+        return { rows: [existingLink] } as never;
+      }
+      if (sql.includes('FROM business_conflicts')) return { rows: [] } as never;
+      return { rows: [] } as never;
+    });
+
+    const result = await service.importResearchDocument({ tenantId, factoryId, userId }, {
+      source_id: sourceId, document_id: documentId, target_type: 'ENTITY',
+      target_id: entityId, link_type: 'SUPPORTS',
+    } as never);
+
+    expect(result).toMatchObject({
+      replayed: true,
+      metadataOnly: true,
+      fullTextCopied: false,
+      evidenceState: 'PROPOSED',
+      visibility: 'RESTRICTED',
+      evidence: { id: evidenceId, sourceType: 'RESEARCH_DOCUMENT', state: 'PROPOSED', visibility: 'RESTRICTED' },
+      link: { id: linkId, evidence_id: evidenceId, replayed: true },
+    });
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_evidence ('))).toBe(false);
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_evidence_links'))).toBe(true);
+    expect(auditRecordWithClient.mock.calls.map(([, event]) => (event as { action?: string }).action))
+      .toEqual(['IMPORT_RESEARCH_SOURCE_DOCUMENT']);
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects an import when current source reuse rights or full-text storage permission are revoked', async () => {
     query.mockResolvedValueOnce({ rows: [{
       id: '11111111-1111-4111-8111-111111111111', access_status: 'REVOKED',
