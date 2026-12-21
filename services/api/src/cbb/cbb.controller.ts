@@ -562,7 +562,6 @@ export class CbbController {
     @Body() body: LinkCbbEvidenceDto,
   ) {
     const context = this.getAuthenticatedFactoryContext(request);
-    await this.cbbGovernanceService.assertTargetWriteAccess(context, body.target_type, body.target_id);
     return this.cbbEvidenceService.createEvidenceLink(context, evidenceId, body);
   }
 
