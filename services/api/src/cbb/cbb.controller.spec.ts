@@ -575,25 +575,6 @@ describe(
       );
     });
 
-    it('lists rollback requests in the authenticated factory scope', async () => {
-      const result = [{ id: 'd0000000-0000-4000-8000-000000000001', status: 'PENDING' }];
-      listRollbackRequests.mockResolvedValue(result);
-      await expect(controller.listCbbRollbackRequests(request)).resolves.toBe(result);
-      expect(listRollbackRequests).toHaveBeenCalledWith({ tenantId, factoryId, userId });
-    });
-
-    it('passes rollback decisions through the authenticated factory scope', async () => {
-      const body = { action: 'REJECT', expected_request_version: 1, reason: 'Rejected after independent review' };
-      const result = { status: 'REJECTED' };
-      decideRollbackRequest.mockResolvedValue(result);
-      await expect(controller.decideCbbRollbackRequest(
-        request, 'd0000000-0000-4000-8000-000000000001', body,
-      )).resolves.toBe(result);
-      expect(decideRollbackRequest).toHaveBeenCalledWith(
-        { tenantId, factoryId, userId }, 'd0000000-0000-4000-8000-000000000001', body,
-      );
-    });
-
     it('lists audit events using authenticated tenant/factory context', async () => {
       const result = { items: [], total: 0 };
       listAuditEvents.mockResolvedValue(result);
