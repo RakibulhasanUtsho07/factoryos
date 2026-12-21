@@ -175,7 +175,7 @@ export default function BusinessModelGovernanceActionsPage() {
       client.listTerminology(),
       client.listVersions(),
       client.listRollbackHistory(),
-      client.listRollbackRequests(),
+      canReview ? client.listRollbackRequests() : Promise.resolve([]),
     ]).then((results) => {
       if (!live) return;
       const errors: string[] = [];
@@ -206,7 +206,7 @@ export default function BusinessModelGovernanceActionsPage() {
       });
     });
     return () => { live = false; };
-  }, [canRead, client, conflictPage, conflictStatus, queryKey]);
+  }, [canRead, canReview, client, conflictPage, conflictStatus, queryKey]);
 
   async function runAction(key: string, action: () => Promise<unknown>, success: (result: unknown) => string) {
     setBusy(key);
