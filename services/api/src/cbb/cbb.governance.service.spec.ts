@@ -136,6 +136,83 @@ describe('CbbGovernanceService', () => {
     }));
   });
 
+  it('allows only an explicit active Blueprint OWNER to configure a node freshness window', async () => {
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM business_blueprints") && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      }
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('FROM tenant_memberships tm JOIN user_roles ur')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('FROM business_acl') && sql.includes("target_type='BLUEPRINT'")) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('INSERT INTO business_cbb_staleness_policies')) {
+        return { rows: [{ target_type: 'PROCESS', stale_after_days: 180, policy_version: 1, updated_at: '2026-12-21T00:00:00Z' }] };
+      }
+      throw new Error('Unexpected SQL in policy update test: ' + sql);
+    });
+    const result = await service.updateStalenessPolicy({ tenantId, factoryId, userId }, 'PROCESS', 180);
+    expect(result).toEqual(expect.objectContaining({ target_type: 'PROCESS', stale_after_days: 180, policy_version: 1 }));
+    expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
+      action: 'UPDATE_STALENESS_POLICY',
+      payload: expect.objectContaining({ targetType: 'PROCESS', staleAfterDays: 180 }),
+    }));
+  });
+
+  it('rejects policy changes when the caller has no active explicit Blueprint OWNER grant', async () => {
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM business_blueprints") && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      }
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('FROM tenant_memberships tm JOIN user_roles ur')) return { rows: [] };
+      throw new Error('Unexpected SQL in missing owner policy test: ' + sql);
+    });
+    await expect(service.updateStalenessPolicy({ tenantId, factoryId, userId }, 'PROCESS', 180))
+      .rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('records an owner reconfirmation only after checking the exact active target OWNER role', async () => {
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM business_blueprints") && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      }
+      if (sql.includes('FROM business_cbb_owner_reconfirmation_requests') && sql.includes('FOR UPDATE')) {
+        return { rows: [{
+          id: aclId, blueprint_id: blueprintId, blueprint_version_id: versionId,
+          staleness_review_id: edgeId, target_type: 'PROCESS', target_id: entityId,
+          owner_role_id: roleId, requested_by: 'b0000000-0000-4000-8000-000000000009',
+          status: 'PENDING', request_version: 1,
+        }] };
+      }
+      if (sql.includes('SELECT id FROM business_processes')) return { rows: [{ id: entityId }] };
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('FROM tenant_memberships tm JOIN user_roles ur')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('FROM business_acl') && sql.includes('field_name IS NULL')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('FROM business_cbb_staleness_reviews') && sql.includes('FOR UPDATE')) {
+        return { rows: [{ id: edgeId, review_status: 'OPEN', review_version: 2, last_evidence_at: null }] };
+      }
+      if (sql.includes('UPDATE business_cbb_staleness_reviews')) {
+        return { rows: [{ id: edgeId, review_status: 'RECONFIRMED', review_version: 3, last_reconfirmed_at: '2026-12-21T00:00:00Z' }] };
+      }
+      if (sql.includes('UPDATE business_cbb_owner_reconfirmation_requests') && sql.includes("status='PENDING'")) {
+        return { rows: [{ id: aclId, status: 'RECONFIRMED', request_version: 2 }] };
+      }
+      if (sql.includes('UPDATE business_cbb_owner_reconfirmation_requests')) return { rows: [] };
+      if (sql.includes('INSERT INTO business_cbb_owner_reconfirmation_events')) return { rows: [] };
+      throw new Error('Unexpected SQL in owner reconfirmation test: ' + sql);
+    });
+    const result = await service.decideOwnerReconfirmationRequest(
+      { tenantId, factoryId, userId }, aclId,
+      { action: 'RECONFIRM', expected_request_version: 1, reason: 'The process was reviewed against current operating evidence.' },
+    );
+    expect(result).toEqual(expect.objectContaining({ status: 'RECONFIRMED' }));
+    expect(query.mock.calls.some(([sql]) => sql.includes("access_level='OWNER'"))).toBe(true);
+    expect(query.mock.calls.some(([sql]) => sql.includes("last_reconfirmed_at=CASE WHEN"))).toBe(true);
+    expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
+      action: 'OWNER_RECONFIRMED',
+      resourceType: 'CBB_OWNER_RECONFIRMATION_REQUEST',
+    }));
+  });
+
   it('converts a confirmed stale finding into a versioned SET_STATE proposal, not an in-place graph mutation', async () => {
     queue(
       { rows: [{ id: aclId, blueprint_id: blueprintId, blueprint_version_id: versionId, target_type: 'ENTITY',
