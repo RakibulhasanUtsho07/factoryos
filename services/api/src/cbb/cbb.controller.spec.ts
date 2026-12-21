@@ -127,9 +127,6 @@ const listRollbackEvents = jest.fn(async () => []);
 const rollbackToVersion = jest.fn(async (_scope: unknown, _body: unknown) => ({ requestId: 'd0000000-0000-4000-8000-000000000001' }));
 const listRollbackRequests = jest.fn(async (_scope: unknown) => []);
 const decideRollbackRequest = jest.fn(async (_scope: unknown, _requestId: string, _body: unknown) => ({ status: 'REJECTED' }));
-const rollbackToVersion = jest.fn(async (_scope: unknown, _body: unknown) => ({ requestId: 'd0000000-0000-4000-8000-000000000001' }));
-const listRollbackRequests = jest.fn(async (_scope: unknown) => []);
-const decideRollbackRequest = jest.fn(async (_scope: unknown, _requestId: string, _body: unknown) => ({ status: 'REJECTED' }));
 const listAuditEvents = jest.fn(async (_scope: unknown, _options: unknown) => ({ items: [], total: 0 }));
 const listAccessTargets = jest.fn(async (_scope: unknown) => ({ items: [], total: 0, truncated: false }));
 const cbbGovernanceService = {
@@ -137,7 +134,6 @@ const cbbGovernanceService = {
   assertTargetWriteAccess, assertTargetReadAccess, assertProposalWriteAccess, assertConflictWriteAccess,
   assertConflictReadAccess, canReadActiveBlueprint, filterChangeProposalResult, filterConflictResult,
   filterEvidenceResult, listStaleness, listRollbackEvents, listAuditEvents, listAccessTargets,
-  rollbackToVersion, listRollbackRequests, decideRollbackRequest,
   rollbackToVersion, listRollbackRequests, decideRollbackRequest,
 };
 
