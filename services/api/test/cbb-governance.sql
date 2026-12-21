@@ -46,6 +46,7 @@ BEGIN
     'idx_cbb_impact_source',
     'idx_cbb_impact_ref',
     'idx_cbb_rollback_scope',
+    'uq_cbb_blueprint_version_identity_scope',
     'idx_cbb_rollback_requests_scope_status',
     'idx_cbb_rollback_requests_requester',
     'idx_cbb_rollback_owner_requirements_request',
@@ -101,6 +102,19 @@ BEGIN
      OR position('CBB_ROLLBACK_REQUEST_VERSION_MUST_ADVANCE'
       IN pg_get_functiondef('public.factoryos_cbb_guard_rollback_request_update()'::regprocedure)) = 0 THEN
     RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_STATE_GUARD_MISSING';
+  END IF;
+
+  IF position('blueprint_id' IN pg_get_constraintdef((
+      SELECT oid FROM pg_constraint
+      WHERE conrelid='public.business_cbb_rollback_requests'::regclass
+        AND conname='fk_cbb_rollback_request_from_version'
+    ))) = 0
+     OR position('blueprint_id' IN pg_get_constraintdef((
+      SELECT oid FROM pg_constraint
+      WHERE conrelid='public.business_cbb_rollback_requests'::regclass
+        AND conname='fk_cbb_rollback_request_restore_version'
+    ))) = 0 THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_VERSION_BLUEPRINT_SCOPE_FOREIGN_KEYS_MISSING';
   END IF;
 
   IF NOT EXISTS (
