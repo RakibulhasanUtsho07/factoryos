@@ -84,6 +84,8 @@ CREATE TABLE IF NOT EXISTS business_cbb_rollback_request_events (
   CONSTRAINT chk_cbb_rollback_request_event_type CHECK (event_type IN ('REQUESTED','APPROVED','REJECTED')),
   CONSTRAINT chk_cbb_rollback_request_event_version CHECK (request_version IN (1,2)),
   CONSTRAINT chk_cbb_rollback_request_event_reason CHECK (length(btrim(reason)) BETWEEN 10 AND 2000),
+  CONSTRAINT uq_cbb_rollback_request_event_once
+    UNIQUE (tenant_id,factory_id,request_id,event_type,request_version),
   CONSTRAINT chk_cbb_rollback_request_event_metadata CHECK (jsonb_typeof(metadata)='object')
 );
 CREATE INDEX IF NOT EXISTS idx_cbb_rollback_request_event_scope
@@ -235,11 +237,55 @@ $$;
 CREATE OR REPLACE FUNCTION factoryos_cbb_reject_rollback_request_event_mutation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
-AS $$
+AS $
 BEGIN
   RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_EVENTS_ARE_APPEND_ONLY' USING ERRCODE='55000';
 END;
-$$;
+$;
+
+-- A request and its matching immutable event must become visible together.
+-- Deferred validation lets the application write the request transition,
+-- then append its event, but prevents committing either side alone.
+CREATE OR REPLACE FUNCTION factoryos_cbb_require_rollback_request_event()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $
+DECLARE
+  v_event_type TEXT;
+  v_actor UUID;
+  v_request_version INTEGER;
+BEGIN
+  IF NEW.status='PENDING' THEN
+    v_event_type := 'REQUESTED';
+    v_actor := NEW.requested_by;
+    v_request_version := 1;
+  ELSIF NEW.status='APPROVED' THEN
+    v_event_type := 'APPROVED';
+    v_actor := NEW.decided_by;
+    v_request_version := 2;
+  ELSIF NEW.status='REJECTED' THEN
+    v_event_type := 'REJECTED';
+    v_actor := NEW.decided_by;
+    v_request_version := 2;
+  ELSE
+    RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_STATUS_UNSUPPORTED'
+      USING ERRCODE='23514';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM business_cbb_rollback_request_events e
+    WHERE e.request_id=NEW.id
+      AND e.tenant_id=NEW.tenant_id AND e.factory_id=NEW.factory_id
+      AND e.event_type=v_event_type AND e.request_version=v_request_version
+      AND e.actor_user_id=v_actor
+  ) THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_EVENT_REQUIRED_AT_COMMIT'
+      USING ERRCODE='23514';
+  END IF;
+  RETURN NEW;
+END;
+$;
 
 DROP TRIGGER IF EXISTS business_cbb_rollback_request_events_guard_insert ON business_cbb_rollback_request_events;
 CREATE TRIGGER business_cbb_rollback_request_events_guard_insert
@@ -249,6 +295,12 @@ DROP TRIGGER IF EXISTS business_cbb_rollback_request_events_immutable ON busines
 CREATE TRIGGER business_cbb_rollback_request_events_immutable
 BEFORE UPDATE OR DELETE ON business_cbb_rollback_request_events
 FOR EACH ROW EXECUTE FUNCTION factoryos_cbb_reject_rollback_request_event_mutation();
+
+DROP TRIGGER IF EXISTS business_cbb_rollback_requests_event_required ON business_cbb_rollback_requests;
+CREATE CONSTRAINT TRIGGER business_cbb_rollback_requests_event_required
+AFTER INSERT OR UPDATE ON business_cbb_rollback_requests
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION factoryos_cbb_require_rollback_request_event();
 
 ALTER TABLE business_cbb_rollback_requests ENABLE ROW LEVEL SECURITY;
 ALTER TABLE business_cbb_rollback_requests FORCE ROW LEVEL SECURITY;
