@@ -155,7 +155,7 @@ describe('CbbGovernanceService', () => {
     const result = await service.scanStaleness({ tenantId, factoryId, userId }, 30);
 
     expect(result.notificationRequests).toBe(1);
-    expect(query.mock.calls[3]?.[0]).toContain('owner_notification_event_id IS NULL');
+    expect(query.mock.calls[3]?.[0]).toContain('WHEN owner_notification_event_id IS NULL');
     expect(query.mock.calls[3]?.[0]).toContain('RETURNING id::text AS review_id');
     expect(query.mock.calls[4]?.[0]).toContain('INSERT INTO outbox_events');
     expect(query.mock.calls[5]?.[0]).toContain('SET owner_notification_event_id=$1::uuid');
