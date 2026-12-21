@@ -1491,7 +1491,7 @@ export class CbbGovernanceService {
     const reason = this.requiredText(dto.reason, 'reason', 2000);
     if (reason.length < 10) throw new BadRequestException('reason must contain at least 10 characters');
     if (dto.correlation_id) this.uuid(dto.correlation_id, 'correlation_id');
-    return this.database.transaction({ tenantId: scope.tenantId, userId: scope.userId }, async (client: PoolClient) => {
+    const rollbackOutcome = await this.database.transaction({ tenantId: scope.tenantId, userId: scope.userId }, async (client: PoolClient) => {
       const blueprintResult = await client.query<DbRow>(
         `SELECT id::text AS id,current_version_id::text AS current_version_id FROM business_blueprints
          WHERE tenant_id=$1 AND factory_id=$2 AND status='ACTIVE' FOR UPDATE`,
@@ -1501,6 +1501,29 @@ export class CbbGovernanceService {
       if (!blueprint || !blueprint.current_version_id) throw new NotFoundException('Active CBB blueprint/version was not found');
       const currentVersionId = String(blueprint.current_version_id);
       if (currentVersionId !== dto.expected_current_version_id) {
+        const stale = await client.query<DbRow>(
+          `UPDATE business_cbb_rollback_requests
+           SET status='STALE',version=version+1
+           WHERE id=$1 AND tenant_id=$2 AND factory_id=$3
+             AND blueprint_id=$4 AND from_version_id=$5
+             AND status IN ('PENDING','APPROVED')
+           RETURNING id::text AS id,status,version`,
+          [dto.approval_request_id, scope.tenantId, scope.factoryId, blueprint.id, dto.expected_current_version_id],
+        );
+        if (stale.rows[0]) {
+          await this.auditService.recordWithClient(client, {
+            tenantId: scope.tenantId, factoryId: scope.factoryId, actorUserId: scope.userId,
+            eventType: 'BUSINESS_MODEL_ROLLBACK', action: 'OWNER_APPROVAL_REQUEST_STALE',
+            resourceType: 'CBB_ROLLBACK_REQUEST', resourceId: dto.approval_request_id,
+            correlationId: dto.correlation_id ?? null,
+            payload: {
+              requestStatus: 'STALE', requestVersion: Number(stale.rows[0].version),
+              expectedCurrentVersionId: dto.expected_current_version_id,
+              currentVersionId, reason: 'The active blueprint changed before rollback execution',
+            },
+          });
+          return { rollbackStale: true, currentVersionId, requestVersion: Number(stale.rows[0].version) };
+        }
         throw new ConflictException({ code: 'CBB_ROLLBACK_CURRENT_VERSION_MISMATCH', currentVersionId });
       }
       if (currentVersionId === dto.source_version_id) throw new ConflictException('Rollback target is already the current version');
@@ -1808,6 +1831,14 @@ export class CbbGovernanceService {
           accessGrants: clonedAclGrants, openConflicts: clonedConflicts },
       };
     });
+    if (rollbackOutcome && typeof rollbackOutcome === 'object' && 'rollbackStale' in rollbackOutcome) {
+      throw new ConflictException({
+        code: 'CBB_ROLLBACK_REQUEST_STALE',
+        currentVersionId: rollbackOutcome.currentVersionId,
+        requestVersion: rollbackOutcome.requestVersion,
+      });
+    }
+    return rollbackOutcome;
   }
 
   async listRollbackEvents(tenantId: string, factoryId: string, userId: string) {
