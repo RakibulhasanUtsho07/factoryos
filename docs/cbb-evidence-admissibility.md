@@ -29,3 +29,17 @@ A new object with no graph target ID cannot be VERIFIED in its ADD proposal. It 
 ## Verification
 
 Unit coverage exercises CBB acceptance, no evidence, superseded source revision, Research rights/document/digest/authenticity revalidation, new-object fail-closed behavior and OPEN-conflict blocking. API CI and PostgreSQL CI remain required for the exact PR head; the branch is not release-accepted until independent review and browser acceptance are also recorded.
+
+
+## SRS v2.1 traceability boundary
+
+The gate is a bounded implementation slice related to the current SRS v2.1 requirement matrix:
+
+| Requirement | Contribution from this change | Remaining acceptance boundary |
+| --- | --- | --- |
+| FR-CBB-04 (P0) — evidence provenance on nodes and relationships | An ACCEPTed immutable evidence revision must be linked as SUPPORTS to the exact factory/blueprint version and graph target before VERIFIED. | Full source coverage and all node/relationship mutation paths still need requirement-level acceptance evidence. |
+| FR-CBB-05 (P0) — contradictory evidence creates a conflict or change proposal for review | An OPEN conflict for the exact target blocks VERIFIED approval/promotion. | Conflict detection completeness and all conflict-generation paths remain separate acceptance items. |
+| FR-CBB-06 (P0) — authorized confirmation/rejection and audited changes | The proposal approval transaction requires the separate append-only evidence ACCEPT decision, and promotion repeats the live gate. | End-to-end role/UI, authorized rejection/edit/retire workflows, audit review and browser acceptance remain open. |
+| FR-CBB-18 (P1) — template proposals cannot become VERIFIED without factory evidence or authorized confirmation | New objects cannot be created directly as VERIFIED; they must first exist as PROPOSED and receive independently ACCEPTed support before a separate VERIFIED state proposal. | Explicit template-origin classification and direct tests for every template ingestion path must be verified separately. |
+
+This change does **not** claim closure of FR-CBB-20 (STALE marking, owner reconfirmation and retrieval-weight reduction), FR-CBB-22 (owner-role-approved rollback), NFR-CBB-05 (minimum change-precision threshold), or overall CBB/SRS acceptance. The repository's requirement evidence matrix remains the authority for those open items. A successful CI run proves the code/tests at that exact SHA only; it does not replace independent review, browser acceptance, deployment verification or Product/Architecture/Security sign-off.
