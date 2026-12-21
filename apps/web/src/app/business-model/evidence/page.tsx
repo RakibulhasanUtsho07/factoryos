@@ -680,7 +680,11 @@ export default function BusinessModelEvidenceWorkbenchPage() {
                       <button type="button" className={SECONDARY} onClick={() => prepareRevision(evidence)} disabled={!canReview || busy}>Create revision</button>
                       {priorReview ? <span className="self-center text-xs font-semibold text-slate-600">Reviewed: {priorReview.replaceAll("_", " ")}</span> : null}
                       {!priorReview && display(evidence.state, "") === "PROPOSED" ? (
-                        <button type="button" className={SECONDARY} onClick={() => { setReviewingEvidenceId(id); setReviewDecision("ACCEPT"); setReviewReason(""); }} disabled={!canReview || busy}>Review evidence</button>
+                        display(evidence.sourceKey, "").trim() ? (
+                          <button type="button" className={SECONDARY} onClick={() => { setReviewingEvidenceId(id); setReviewDecision("ACCEPT"); setReviewReason(""); }} disabled={!canReview || busy}>Review evidence</button>
+                        ) : (
+                          <span className="self-center text-xs text-amber-700">Legacy evidence needs an immutable source key before review.</span>
+                        )
                       ) : null}
                     </div>
                     {reviewingEvidenceId === id ? (
