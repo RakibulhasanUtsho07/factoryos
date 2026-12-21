@@ -1233,6 +1233,10 @@ export class CbbGovernanceService {
            JOIN tenant_memberships tm ON tm.id=ur.membership_id
              AND tm.tenant_id=r.tenant_id AND tm.user_id=$3 AND tm.status='ACTIVE'
            JOIN users u ON u.id=tm.user_id AND u.status='ACTIVE'
+           JOIN business_acl owner_acl ON owner_acl.tenant_id=q.tenant_id
+             AND owner_acl.factory_id=q.factory_id AND owner_acl.role_id=q.role_id
+             AND owner_acl.target_type='PROCESS' AND owner_acl.target_id=q.process_id
+             AND owner_acl.field_name IS NULL AND owner_acl.access_level='OWNER'
            WHERE q.request_id=r.id AND q.tenant_id=r.tenant_id AND q.factory_id=r.factory_id
          ))
        ORDER BY r.requested_at DESC,r.id DESC LIMIT 100`,
@@ -1251,6 +1255,10 @@ export class CbbGovernanceService {
            JOIN tenant_memberships tm ON tm.id=ur.membership_id
              AND tm.tenant_id=q.tenant_id AND tm.user_id=$3 AND tm.status='ACTIVE'
            JOIN users u ON u.id=tm.user_id AND u.status='ACTIVE'
+           JOIN business_acl owner_acl ON owner_acl.tenant_id=q.tenant_id
+             AND owner_acl.factory_id=q.factory_id AND owner_acl.role_id=q.role_id
+             AND owner_acl.target_type='PROCESS' AND owner_acl.target_id=q.process_id
+             AND owner_acl.field_name IS NULL AND owner_acl.access_level='OWNER'
            WHERE ur.role_id=q.role_id AND (ur.factory_id IS NULL OR ur.factory_id=q.factory_id)
          ) AS can_approve
        FROM business_cbb_rollback_owner_requirements q
