@@ -609,7 +609,7 @@ describe('CbbEvidenceService', () => {
       }
       if (sql.includes('SELECT id FROM business_entities')) return { rows: [{ id: entityId }] } as never;
       if (sql.includes('INSERT INTO business_evidence_links')) return { rows: [] } as never;
-      if (sql.includes('FROM business_evidence_links WHERE tenant_id=$1 AND factory_id=$2 AND evidence_id=$3')) {
+      if (sql.includes('FROM business_evidence_links') && sql.includes('evidence_id=$3') && sql.includes('link_type=$6')) {
         return { rows: [existingLink] } as never;
       }
       if (sql.includes('FROM business_conflicts')) return { rows: [] } as never;
