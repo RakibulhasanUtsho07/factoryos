@@ -119,6 +119,33 @@ export default function BusinessModelEvidenceWorkbenchPage() {
     || display(researchImportTargetOptions[0]?.id, "");
 
   useEffect(() => {
+    if (!canRead || (visibility === "RESTRICTED" && !canReview)) return () => undefined;
+    let live = true;
+    const query = {
+      limit: PAGE_SIZE,
+      offset: page * PAGE_SIZE,
+      ...(stateFilter ? { state: stateFilter } : {}),
+      ...(sourceTypeFilter.trim() ? { sourceType: sourceTypeFilter.trim() } : {}),
+    };
+    const load = visibility === "RESTRICTED"
+      ? client.listRestrictedEvidence(query)
+      : client.listEvidence(query);
+    void load.then((payload) => {
+      if (!live) return;
+      const data = object(payload);
+      setEvidenceResult({
+        key: queryKey,
+        items: records(data.items),
+        total: typeof data.total === "number" && Number.isFinite(data.total) ? data.total : 0,
+        error: "",
+      });
+    }).catch((error: unknown) => {
+      if (live) setEvidenceResult({ key: queryKey, items: [], total: 0, error: errorText(error) });
+    });
+    return () => { live = false; };
+  }, [canRead, canReview, client, page, queryKey, sourceTypeFilter, stateFilter, visibility]);
+
+  useEffect(() => {
     if (!canReview) return () => undefined;
     let live = true;
     void Promise.allSettled([
