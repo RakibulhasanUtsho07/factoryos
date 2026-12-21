@@ -1932,7 +1932,7 @@ export class CbbGovernanceService {
     const ids = items.map((item) => String(item.id)).filter((id) => isUUID(id));
     if (!ids.length) return items;
     const roleRows = await this.database.query<DbRow>(
-      `SELECT ur.role_id::text AS role_id
+      `SELECT DISTINCT ur.role_id::text AS role_id
        FROM tenant_memberships tm
        JOIN user_roles ur ON ur.membership_id=tm.id
        JOIN roles r ON r.id=ur.role_id AND r.tenant_id=tm.tenant_id
