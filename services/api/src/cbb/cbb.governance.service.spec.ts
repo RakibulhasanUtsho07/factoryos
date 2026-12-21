@@ -386,7 +386,8 @@ describe('CbbGovernanceService', () => {
           restore_version_id: priorVersionId, status: 'PENDING', version: 1 }] };
       }
       if (sql.includes('FROM business_cbb_rollback_owner_requirements')) {
-        return { rows: [{ id: rollbackRequirementId, process_id: entityId, role_id: roleId, process_name: 'Purchase workflow' }] };
+        return { rows: [{ id: rollbackRequirementId, process_id: entityId, process_version_id: versionId,
+          role_id: roleId, process_name: 'Purchase workflow' }] };
       }
       if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
       if (sql.includes('FROM tenant_memberships tm') && sql.includes('JOIN business_acl a')) return { rows: [{ allowed: 1 }] };
