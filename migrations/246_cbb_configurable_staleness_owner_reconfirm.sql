@@ -23,7 +23,21 @@ CREATE TABLE IF NOT EXISTS business_cbb_staleness_policies (
 );
 
 ALTER TABLE business_cbb_staleness_reviews
-  ADD COLUMN IF NOT EXISTS last_reconfirmed_at TIMESTAMPTZ;
+  ADD COLUMN IF NOT EXISTS last_reconfirmed_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS last_policy_version INTEGER NOT NULL DEFAULT 0;
+
+DO $
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid='business_cbb_staleness_reviews'::regclass
+      AND conname='chk_business_cbb_staleness_review_policy_version'
+  ) THEN
+    ALTER TABLE business_cbb_staleness_reviews
+      ADD CONSTRAINT chk_business_cbb_staleness_review_policy_version CHECK (last_policy_version >= 0);
+  END IF;
+END;
+$;
 
 DO $$
 BEGIN
