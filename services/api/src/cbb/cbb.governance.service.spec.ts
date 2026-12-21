@@ -761,7 +761,7 @@ describe('CbbGovernanceService', () => {
       if (sql.includes('FROM audit_events')) {
         expect(values?.[0]).toBe(tenantId);
         expect(values?.[1]).toBe(factoryId);
-        expect(values?.[2]).toEqual(['BUSINESS_MODEL_ROLLBACK']);
+        expect(values?.[2]).toEqual(['BUSINESS_MODEL_ROLLBACK', 'BUSINESS_MODEL_ROLLBACK_REQUEST']);
         expect(sql).toContain("payload->>'factoryId'");
         expect(sql).toContain("data_class='INTERNAL'");
         expect(sql).toContain("data_class='RESTRICTED'");
