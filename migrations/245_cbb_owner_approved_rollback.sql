@@ -1,0 +1,193 @@
+BEGIN;
+
+-- CBB FR-CBB-22: process-owner approval is a prerequisite to restoring a
+-- historical blueprint snapshot. The request captures the exact owner-role
+-- assignments for every process in both the active and restore versions.
+
+CREATE TABLE IF NOT EXISTS business_cbb_rollback_requests (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id UUID NOT NULL,
+  factory_id UUID NOT NULL,
+  blueprint_id UUID NOT NULL,
+  from_version_id UUID NOT NULL,
+  restore_version_id UUID NOT NULL,
+  reason TEXT NOT NULL,
+  correlation_id UUID,
+  status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+  version INTEGER NOT NULL DEFAULT 1,
+  requested_by UUID NOT NULL,
+  requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  executed_by UUID,
+  executed_at TIMESTAMPTZ,
+  to_version_id UUID,
+  CONSTRAINT uq_cbb_rollback_request_scope UNIQUE (id,tenant_id,factory_id),
+  CONSTRAINT fk_cbb_rollback_request_blueprint
+    FOREIGN KEY (blueprint_id,tenant_id,factory_id)
+    REFERENCES business_blueprints (id,tenant_id,factory_id) ON DELETE RESTRICT,
+  CONSTRAINT fk_cbb_rollback_request_from_version
+    FOREIGN KEY (from_version_id,tenant_id,factory_id)
+    REFERENCES business_blueprint_versions (id,tenant_id,factory_id) ON DELETE RESTRICT,
+  CONSTRAINT fk_cbb_rollback_request_restore_version
+    FOREIGN KEY (restore_version_id,tenant_id,factory_id)
+    REFERENCES business_blueprint_versions (id,tenant_id,factory_id) ON DELETE RESTRICT,
+  CONSTRAINT fk_cbb_rollback_request_to_version
+    FOREIGN KEY (to_version_id,tenant_id,factory_id)
+    REFERENCES business_blueprint_versions (id,tenant_id,factory_id) ON DELETE RESTRICT,
+  CONSTRAINT fk_cbb_rollback_requester FOREIGN KEY (requested_by)
+    REFERENCES users (id) ON DELETE RESTRICT,
+  CONSTRAINT fk_cbb_rollback_executor FOREIGN KEY (executed_by)
+    REFERENCES users (id) ON DELETE RESTRICT,
+  CONSTRAINT chk_cbb_rollback_request_reason
+    CHECK (length(btrim(reason)) BETWEEN 10 AND 2000),
+  CONSTRAINT chk_cbb_rollback_request_status
+    CHECK (status IN ('PENDING','APPROVED','REJECTED','STALE','EXECUTED')),
+  CONSTRAINT chk_cbb_rollback_request_version CHECK (version >= 1),
+  CONSTRAINT chk_cbb_rollback_request_execution
+    CHECK (
+      (status = 'EXECUTED' AND executed_by IS NOT NULL AND executed_at IS NOT NULL AND to_version_id IS NOT NULL)
+      OR (status <> 'EXECUTED' AND executed_by IS NULL AND executed_at IS NULL AND to_version_id IS NULL)
+    ),
+  CONSTRAINT chk_cbb_rollback_request_distinct_versions CHECK (from_version_id <> restore_version_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_cbb_rollback_requests_scope_status
+  ON business_cbb_rollback_requests (tenant_id,factory_id,status,requested_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cbb_rollback_requests_requester
+  ON business_cbb_rollback_requests (tenant_id,factory_id,requested_by,requested_at DESC);
+
+CREATE TABLE IF NOT EXISTS business_cbb_rollback_owner_requirements (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id UUID NOT NULL,
+  factory_id UUID NOT NULL,
+  request_id UUID NOT NULL,
+  process_id UUID NOT NULL,
+  process_version_id UUID NOT NULL,
+  process_name VARCHAR(300) NOT NULL,
+  role_id UUID NOT NULL,
+  role_code VARCHAR(100) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT uq_cbb_rollback_owner_requirement UNIQUE (request_id,process_id,process_version_id,role_id),
+  CONSTRAINT uq_cbb_rollback_owner_requirement_scope UNIQUE (id,request_id,tenant_id,factory_id),
+  CONSTRAINT fk_cbb_rollback_owner_requirement_request
+    FOREIGN KEY (request_id,tenant_id,factory_id)
+    REFERENCES business_cbb_rollback_requests (id,tenant_id,factory_id) ON DELETE RESTRICT,
+  CONSTRAINT fk_cbb_rollback_owner_requirement_process
+    FOREIGN KEY (process_id,tenant_id,factory_id,process_version_id)
+    REFERENCES business_processes (id,tenant_id,factory_id,blueprint_version_id) ON DELETE RESTRICT,
+  CONSTRAINT fk_cbb_rollback_owner_requirement_role
+    FOREIGN KEY (role_id,tenant_id)
+    REFERENCES roles (id,tenant_id) ON DELETE RESTRICT,
+  CONSTRAINT chk_cbb_rollback_owner_process_name CHECK (length(btrim(process_name)) BETWEEN 1 AND 300),
+  CONSTRAINT chk_cbb_rollback_owner_role_code CHECK (length(btrim(role_code)) BETWEEN 1 AND 100)
+);
+
+CREATE INDEX IF NOT EXISTS idx_cbb_rollback_owner_requirements_request
+  ON business_cbb_rollback_owner_requirements (tenant_id,factory_id,request_id,process_version_id,process_id);
+
+CREATE TABLE IF NOT EXISTS business_cbb_rollback_approvals (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id UUID NOT NULL,
+  factory_id UUID NOT NULL,
+  request_id UUID NOT NULL,
+  requirement_id UUID NOT NULL,
+  decision VARCHAR(10) NOT NULL,
+  reason TEXT NOT NULL,
+  approver_user_id UUID NOT NULL,
+  decided_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT uq_cbb_rollback_owner_decision UNIQUE (request_id,requirement_id),
+  CONSTRAINT fk_cbb_rollback_approval_requirement
+    FOREIGN KEY (requirement_id,request_id,tenant_id,factory_id)
+    REFERENCES business_cbb_rollback_owner_requirements (id,request_id,tenant_id,factory_id) ON DELETE RESTRICT,
+  CONSTRAINT fk_cbb_rollback_approval_request
+    FOREIGN KEY (request_id,tenant_id,factory_id)
+    REFERENCES business_cbb_rollback_requests (id,tenant_id,factory_id) ON DELETE RESTRICT,
+  CONSTRAINT fk_cbb_rollback_approval_actor
+    FOREIGN KEY (approver_user_id) REFERENCES users (id) ON DELETE RESTRICT,
+  CONSTRAINT chk_cbb_rollback_approval_decision CHECK (decision IN ('APPROVE','REJECT')),
+  CONSTRAINT chk_cbb_rollback_approval_reason CHECK (length(btrim(reason)) BETWEEN 10 AND 2000)
+);
+
+CREATE INDEX IF NOT EXISTS idx_cbb_rollback_approvals_request
+  ON business_cbb_rollback_approvals (tenant_id,factory_id,request_id,decided_at);
+
+CREATE OR REPLACE FUNCTION factoryos_cbb_guard_rollback_request_update()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF ROW(
+    NEW.tenant_id,NEW.factory_id,NEW.blueprint_id,NEW.from_version_id,NEW.restore_version_id,
+    NEW.reason,NEW.correlation_id,NEW.requested_by,NEW.requested_at
+  ) IS DISTINCT FROM ROW(
+    OLD.tenant_id,OLD.factory_id,OLD.blueprint_id,OLD.from_version_id,OLD.restore_version_id,
+    OLD.reason,OLD.correlation_id,OLD.requested_by,OLD.requested_at
+  ) THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_IMMUTABLE_FIELDS';
+  END IF;
+  IF NEW.version <> OLD.version + 1 THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_VERSION_MUST_ADVANCE';
+  END IF;
+  IF NOT (
+    (OLD.status='PENDING' AND NEW.status IN ('APPROVED','REJECTED','STALE'))
+    OR (OLD.status='APPROVED' AND NEW.status IN ('EXECUTED','STALE'))
+  ) THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_INVALID_TRANSITION';
+  END IF;
+  IF NEW.status='EXECUTED' AND (
+    NEW.executed_by IS NULL OR NEW.executed_at IS NULL OR NEW.to_version_id IS NULL
+  ) THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_EXECUTION_RECEIPT_REQUIRED';
+  END IF;
+  IF NEW.status<>'EXECUTED' AND (
+    NEW.executed_by IS NOT NULL OR NEW.executed_at IS NOT NULL OR NEW.to_version_id IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_EXECUTION_FIELDS_FORBIDDEN';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS business_cbb_rollback_request_guard ON business_cbb_rollback_requests;
+CREATE TRIGGER business_cbb_rollback_request_guard
+BEFORE UPDATE ON business_cbb_rollback_requests
+FOR EACH ROW EXECUTE FUNCTION factoryos_cbb_guard_rollback_request_update();
+
+DROP TRIGGER IF EXISTS business_cbb_rollback_owner_requirements_immutable ON business_cbb_rollback_owner_requirements;
+CREATE TRIGGER business_cbb_rollback_owner_requirements_immutable
+BEFORE UPDATE OR DELETE ON business_cbb_rollback_owner_requirements
+FOR EACH ROW EXECUTE FUNCTION factoryos_cbb_reject_governance_history_mutation();
+
+DROP TRIGGER IF EXISTS business_cbb_rollback_approvals_immutable ON business_cbb_rollback_approvals;
+CREATE TRIGGER business_cbb_rollback_approvals_immutable
+BEFORE UPDATE OR DELETE ON business_cbb_rollback_approvals
+FOR EACH ROW EXECUTE FUNCTION factoryos_cbb_reject_governance_history_mutation();
+
+ALTER TABLE business_cbb_rollback_requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE business_cbb_rollback_requests FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS business_cbb_rollback_requests_tenant_isolation ON business_cbb_rollback_requests;
+CREATE POLICY business_cbb_rollback_requests_tenant_isolation
+ON business_cbb_rollback_requests
+USING (tenant_id=factoryos_current_tenant_id())
+WITH CHECK (tenant_id=factoryos_current_tenant_id());
+
+ALTER TABLE business_cbb_rollback_owner_requirements ENABLE ROW LEVEL SECURITY;
+ALTER TABLE business_cbb_rollback_owner_requirements FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS business_cbb_rollback_owner_requirements_tenant_isolation ON business_cbb_rollback_owner_requirements;
+CREATE POLICY business_cbb_rollback_owner_requirements_tenant_isolation
+ON business_cbb_rollback_owner_requirements
+USING (tenant_id=factoryos_current_tenant_id())
+WITH CHECK (tenant_id=factoryos_current_tenant_id());
+
+ALTER TABLE business_cbb_rollback_approvals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE business_cbb_rollback_approvals FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS business_cbb_rollback_approvals_tenant_isolation ON business_cbb_rollback_approvals;
+CREATE POLICY business_cbb_rollback_approvals_tenant_isolation
+ON business_cbb_rollback_approvals
+USING (tenant_id=factoryos_current_tenant_id())
+WITH CHECK (tenant_id=factoryos_current_tenant_id());
+
+INSERT INTO schema_migrations (version,checksum)
+VALUES ('245_cbb_owner_approved_rollback',NULL)
+ON CONFLICT (version) DO NOTHING;
+
+COMMIT;
