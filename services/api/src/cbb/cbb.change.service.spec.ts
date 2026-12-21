@@ -461,7 +461,7 @@ describe(
                 'UPDATE',
 
               proposed_state:
-                'PROPOSED',
+                'VERIFIED',
 
               proposed_payload:
                 {},
@@ -517,6 +517,8 @@ describe(
         ).toBe(
           'APPROVED',
         );
+        expect(evidenceAdmissibilityService.assertCurrentAcceptedSupportingEvidence).toHaveBeenCalledTimes(1);
+        expect(evidenceAdmissibilityService.assertNoOpenConflict).toHaveBeenCalledTimes(1);
 
         expect(
           result.decidedBy,
