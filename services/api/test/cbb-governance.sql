@@ -65,6 +65,7 @@ BEGIN
     'business_terminology_alias_history_immutable',
     'business_cbb_rollback_events_immutable',
     'business_cbb_rollback_request_guard',
+    'business_cbb_rollback_requests_no_delete',
     'business_cbb_rollback_owner_requirements_immutable',
     'business_cbb_rollback_approvals_immutable',
     'business_cbb_impact_links_immutable'
