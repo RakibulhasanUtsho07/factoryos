@@ -469,6 +469,11 @@ describe('CbbEvidenceService', () => {
       if (sql.includes('FROM business_blueprints')) return { rows: [{
         id: blueprintId, current_version_id: versionId,
       }] } as never;
+      if (sql.includes('INSERT INTO business_evidence (')) return { rows: [evidenceRow({
+        source_type: 'RESEARCH_DOCUMENT', source_key: 'research-document:' + documentId,
+        source_version: 'sr:3;rv:2;doc:' + documentId, content_hash: digestA,
+        visibility: 'RESTRICTED', state: 'PROPOSED',
+      })] } as never;
       return { rows: [] } as never;
     });
     assertTargetWriteAccessInTransaction.mockRejectedValueOnce(
@@ -483,7 +488,8 @@ describe('CbbEvidenceService', () => {
     expect(assertTargetWriteAccessInTransaction).toHaveBeenCalledWith(
       client, { tenantId, factoryId, userId }, 'ENTITY', entityId,
     );
-    expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_evidence ('))).toBe(false);
+    // The evidence insert is inside the transaction; ACL denial aborts that transaction before audit or link writes.
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_evidence ('))).toBe(true);
     expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_evidence_links'))).toBe(false);
     expect(auditRecordWithClient).not.toHaveBeenCalled();
     expect(transaction).toHaveBeenCalledTimes(1);
