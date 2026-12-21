@@ -32,6 +32,7 @@ type PageData = {
   aliases: Row[];
   versions: Row[];
   rollbackHistory: Row[];
+  rollbackRequests: Row[];
   errors: string[];
 };
 type ConflictInput = { reason?: string; reference?: string; evidenceId?: string };
@@ -155,6 +156,7 @@ export default function BusinessModelGovernanceActionsPage() {
   const [rollbackReason, setRollbackReason] = useState("");
   const [rollbackCorrelation, setRollbackCorrelation] = useState("");
   const [rollbackAcknowledged, setRollbackAcknowledged] = useState(false);
+  const [rollbackApprovalReason, setRollbackApprovalReason] = useState("");
   const [feedbackSubjectType, setFeedbackSubjectType] = useState<CbbFeedbackSubjectType>("CONFLICT");
   const [feedbackSubjectId, setFeedbackSubjectId] = useState("");
   const [feedbackType, setFeedbackType] = useState("GOVERNANCE_FEEDBACK");
@@ -173,6 +175,7 @@ export default function BusinessModelGovernanceActionsPage() {
       client.listTerminology(),
       client.listVersions(),
       client.listRollbackHistory(),
+      client.listRollbackRequests(),
     ]).then((results) => {
       if (!live) return;
       const errors: string[] = [];
@@ -187,6 +190,8 @@ export default function BusinessModelGovernanceActionsPage() {
       if (results[3].status === "rejected") errors.push(errorText(results[3].reason));
       const rollbackItems = results[4].status === "fulfilled" ? records(results[4].value) : [];
       if (results[4].status === "rejected") errors.push(errorText(results[4].reason));
+      const rollbackRequestItems = results[5].status === "fulfilled" ? records(results[5].value) : [];
+      if (results[5].status === "rejected") errors.push(errorText(results[5].reason));
       setData({
         key: queryKey,
         conflicts: conflictItems,
@@ -196,6 +201,7 @@ export default function BusinessModelGovernanceActionsPage() {
         aliases: records(terminologyValue.aliases),
         versions: versionItems,
         rollbackHistory: rollbackItems,
+        rollbackRequests: rollbackRequestItems,
         errors,
       });
     });
@@ -395,22 +401,17 @@ export default function BusinessModelGovernanceActionsPage() {
   async function submitRollback(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!visibleData) {
-      setNotice({ tone: "error", message: "The current version register is not available. Refresh before attempting rollback." });
+      setNotice({ tone: "error", message: "The current version register is not available. Refresh before requesting rollback." });
       return;
     }
-    const current = visibleData.versions.find((version) =>
-      version.isCurrent === true || version.is_current === true);
+    const current = visibleData.versions.find((version) => version.isCurrent === true || version.is_current === true);
     const expectedCurrentVersionId = display(field(current ?? {}, "versionId", "version_id"), "");
-    if (!expectedCurrentVersionId) {
-      setNotice({ tone: "error", message: "The API has not identified a current blueprint version. Rollback is blocked." });
-      return;
-    }
-    if (!rollbackSourceVersion || rollbackSourceVersion === expectedCurrentVersionId) {
-      setNotice({ tone: "error", message: "Choose a historical version that is not the current version." });
+    if (!expectedCurrentVersionId || !rollbackSourceVersion || rollbackSourceVersion === expectedCurrentVersionId) {
+      setNotice({ tone: "error", message: "Choose a valid historical version; current version is unavailable or already selected." });
       return;
     }
     if (!rollbackAcknowledged) {
-      setNotice({ tone: "error", message: "Acknowledge the audited rollback effect before submitting." });
+      setNotice({ tone: "error", message: "Acknowledge the audited rollback effect before requesting owner approval." });
       return;
     }
     const reason = rollbackReason.trim();
@@ -418,26 +419,55 @@ export default function BusinessModelGovernanceActionsPage() {
       setNotice({ tone: "error", message: "Rollback reason must contain at least 10 characters." });
       return;
     }
-    const result = await runAction("rollback-version", () => client.rollbackToVersion({
-      sourceVersionId: rollbackSourceVersion,
-      expectedCurrentVersionId,
-      reason,
+    const result = await runAction("rollback-request", () => client.createRollbackRequest({
+      sourceVersionId: rollbackSourceVersion, expectedCurrentVersionId, reason,
       ...(rollbackCorrelation.trim() ? { correlationId: rollbackCorrelation.trim() } : {}),
     }), (value) => {
       const response = object(value);
-      const version = object(response.version);
-      const counts = object(response.counts);
-      return "Audited rollback completed. New active blueprint version: " + display(version.number)
-        + ". Restored " + display(counts.entities, "0") + " entities, "
-        + display(counts.relations, "0") + " relations and "
-        + display(counts.evidenceLinks, "0") + " evidence links.";
+      const required = Number(response.requirementCount ?? 0);
+      return required === 0
+        ? "Request approved automatically because neither snapshot contains a process; it is ready to execute."
+        : "Rollback request created. " + required + " process-owner approval(s) are required before execution.";
     });
     if (result !== null) {
-      setRollbackReason("");
-      setRollbackCorrelation("");
-      setRollbackAcknowledged(false);
-      setRollbackSourceVersion("");
+      setRollbackReason(""); setRollbackCorrelation(""); setRollbackAcknowledged(false); setRollbackSourceVersion("");
     }
+  }
+
+  async function decideRollbackOwnerRequest(requestRow: Row, requirement: Row, decision: "APPROVE" | "REJECT") {
+    const reason = rollbackApprovalReason.trim();
+    if (reason.length < 10) {
+      setNotice({ tone: "error", message: "Owner decision reason must contain at least 10 characters." });
+      return;
+    }
+    await runAction("rollback-owner-decision", () => client.decideRollbackRequest({
+      requestId: display(requestRow.id, ""), requirementId: display(requirement.id, ""),
+      decision, expectedVersion: Number(requestRow.version), reason,
+    }), (value) => {
+      const response = object(value);
+      return "Process-owner decision recorded. Request status: " + display(response.status) + ". ";
+    });
+    setRollbackApprovalReason("");
+  }
+
+  async function executeApprovedRollback(requestRow: Row) {
+    const requestId = display(requestRow.id, "");
+    const sourceVersionId = display(requestRow.restore_version_id, "");
+    const expectedCurrentVersionId = display(requestRow.from_version_id, "");
+    const reason = display(requestRow.reason, "");
+    if (!requestId || !sourceVersionId || !expectedCurrentVersionId || reason.length < 10) {
+      setNotice({ tone: "error", message: "The approved rollback request is incomplete. Execution is blocked." });
+      return;
+    }
+    await runAction("rollback-execute", () => client.rollbackToVersion({
+      approvalRequestId: requestId, sourceVersionId, expectedCurrentVersionId, reason,
+      ...(typeof requestRow.correlation_id === "string" && requestRow.correlation_id ? { correlationId: requestRow.correlation_id } : {}),
+    }), (value) => {
+      const response = object(value); const version = object(response.version); const counts = object(response.counts);
+      return "Owner-approved rollback executed. New active blueprint version: " + display(version.number)
+        + ". Restored " + display(counts.entities, "0") + " entities, " + display(counts.relations, "0")
+        + " relations and " + display(counts.evidenceLinks, "0") + " evidence links.";
+    });
   }
 
   async function submitFeedback(event: FormEvent<HTMLFormElement>) {
@@ -848,9 +878,9 @@ export default function BusinessModelGovernanceActionsPage() {
 
           {tab === "rollback" ? (
             <div className="space-y-5">
-              <Panel title="Audited blueprint rollback" description="Rollback creates a brand-new immutable active version cloned from a historical version. It does not delete the current version. The API checks the expected current version, blueprint target ACL and target-version membership inside one transaction.">
+              <Panel title="Audited blueprint rollback" description="Rollback is a two-step, owner-governed process. A request snapshots OWNER-role assignments across both the current and restore versions; every affected process owner must approve before a new immutable version can be created. The API rechecks the current version and owner assignments at execution.">
                 {!canReview ? (
-                  <p className="text-xs text-slate-500">Rollback requires <code>ai.business.review</code> and write access to the blueprint target.</p>
+                  <p className="text-xs text-slate-500">Requesting rollback requires <code>ai.business.review</code> and write access to the blueprint. Each affected process must have an OWNER ACL role with an active factory member who can approve.</p>
                 ) : (
                   <form className="space-y-4" onSubmit={submitRollback}>
                     <div className="grid gap-3 md:grid-cols-2">
@@ -887,7 +917,7 @@ export default function BusinessModelGovernanceActionsPage() {
                       <p className="text-xs text-slate-500">No historical version is available to restore for this factory.</p>
                     ) : null}
                     <button type="submit" className={DANGER} disabled={!currentVersionId || !rollbackSourceVersion || !rollbackAcknowledged || rollbackReason.trim().length < 10 || Boolean(busy)}>
-                      {busy === "rollback-version" ? "Creating audited rollback…" : "Create new version from history"}
+                      {busy === "rollback-request" ? "Creating owner approval request…" : "Request process-owner approval"}
                     </button>
                   </form>
                 )}
