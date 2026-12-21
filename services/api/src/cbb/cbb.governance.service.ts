@@ -1211,7 +1211,9 @@ export class CbbGovernanceService {
   async listRollbackRequests(tenantId: string, factoryId: string, userId: string) {
     this.validateReadScope(tenantId, factoryId);
     this.uuid(userId, 'userId');
-    if (!(await this.canReadActiveBlueprint(tenantId, factoryId, userId))) return [];
+    // Process OWNER membership is a direct scoped visibility grant for its own
+    // rollback request; do not require the broader blueprint read ACL here.
+    // Both request and requirement projections remain requester/owner filtered.
     const requestsResult = await this.database.query<DbRow>(
       `SELECT r.id::text AS id,r.blueprint_id::text AS blueprint_id,
          r.from_version_id::text AS from_version_id,r.restore_version_id::text AS restore_version_id,
