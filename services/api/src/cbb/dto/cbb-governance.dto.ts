@@ -64,7 +64,22 @@ export class ImpactTraceQueryDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(5) depth?: number;
 }
 
+export class CreateCbbRollbackRequestDto {
+  @IsUUID() source_version_id!: string;
+  @IsUUID() expected_current_version_id!: string;
+  @IsString() @MaxLength(2000) reason!: string;
+  @IsOptional() @IsUUID() correlation_id?: string;
+}
+
+export class DecideCbbRollbackRequestDto {
+  @IsUUID() requirement_id!: string;
+  @IsIn(['APPROVE', 'REJECT']) decision!: 'APPROVE' | 'REJECT';
+  @Type(() => Number) @IsInt() @Min(1) expected_version!: number;
+  @IsString() @MaxLength(2000) reason!: string;
+}
+
 export class RollbackCbbVersionDto {
+  @IsUUID() approval_request_id!: string;
   @IsUUID() source_version_id!: string;
   @IsUUID() expected_current_version_id!: string;
   @IsString() @MaxLength(2000) reason!: string;
