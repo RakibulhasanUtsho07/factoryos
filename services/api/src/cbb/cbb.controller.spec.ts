@@ -123,6 +123,12 @@ const filterChangeProposalResult = jest.fn(async (_tenantId: string, _factoryId:
 const filterConflictResult = jest.fn(async (_tenantId: string, _factoryId: string, _userId: string, result: unknown) => result);
 const filterEvidenceResult = jest.fn(async (_tenantId: string, _factoryId: string, _userId: string, result: unknown) => result);
 const listStaleness = jest.fn(async () => []);
+const listStalenessPolicies = jest.fn(async () => []);
+const updateStalenessPolicy = jest.fn(async (_scope: unknown, _type: string, _days: number) => ({ target_type: _type, stale_after_days: _days }));
+const listStalenessOwnerInbox = jest.fn(async (_scope: unknown) => []);
+const scanStaleness = jest.fn(async (_scope: unknown) => ({ candidateCount: 0 }));
+const decideStaleness = jest.fn(async (_scope: unknown, _id: string, _body: unknown) => ({ review_status: 'DISMISSED' }));
+const decideOwnerReconfirmationRequest = jest.fn(async (_scope: unknown, _id: string, _body: unknown) => ({ status: 'RECONFIRMED' }));
 const listRollbackEvents = jest.fn(async () => []);
 const rollbackToVersion = jest.fn(async (_scope: unknown, _body: unknown) => ({ requestId: 'd0000000-0000-4000-8000-000000000001' }));
 const listRollbackRequests = jest.fn(async (_scope: unknown) => []);
@@ -133,7 +139,9 @@ const cbbGovernanceService = {
   filterBusinessMap, filterProcessResult,
   assertTargetWriteAccess, assertTargetReadAccess, assertProposalWriteAccess, assertConflictWriteAccess,
   assertConflictReadAccess, canReadActiveBlueprint, filterChangeProposalResult, filterConflictResult,
-  filterEvidenceResult, listStaleness, listRollbackEvents, listAuditEvents, listAccessTargets,
+  filterEvidenceResult, listStaleness, listStalenessPolicies, updateStalenessPolicy, listStalenessOwnerInbox,
+  scanStaleness, decideStaleness, decideOwnerReconfirmationRequest,
+  listRollbackEvents, listAuditEvents, listAccessTargets,
   rollbackToVersion, listRollbackRequests, decideRollbackRequest,
 };
 
@@ -542,6 +550,44 @@ describe(
       listAccessTargets.mockResolvedValue(result);
       await expect(controller.listCbbAccessTargets(request)).resolves.toBe(result);
       expect(listAccessTargets).toHaveBeenCalledWith({ tenantId, factoryId, userId });
+    });
+
+    it('exposes per-type staleness policy and owner inbox operations in the authenticated factory scope', async () => {
+      const policies = [{ target_type: 'PROCESS', stale_after_days: 180, configured: true }];
+      listStalenessPolicies.mockResolvedValue(policies);
+      await expect(controller.listCbbStalenessPolicies(request)).resolves.toBe(policies);
+      expect(listStalenessPolicies).toHaveBeenCalledWith(tenantId, factoryId, userId);
+
+      const policy = { target_type: 'PROCESS', stale_after_days: 180 };
+      updateStalenessPolicy.mockResolvedValue(policy);
+      await expect(controller.updateCbbStalenessPolicy(request, 'PROCESS', { stale_after_days: 180 })).resolves.toBe(policy);
+      expect(updateStalenessPolicy).toHaveBeenCalledWith({ tenantId, factoryId, userId }, 'PROCESS', 180);
+
+      const inbox = [{ id: 'd0000000-0000-4000-8000-000000000001', status: 'PENDING' }];
+      listStalenessOwnerInbox.mockResolvedValue(inbox);
+      await expect(controller.listCbbStalenessOwnerInbox(request)).resolves.toBe(inbox);
+      expect(listStalenessOwnerInbox).toHaveBeenCalledWith({ tenantId, factoryId, userId });
+
+      const scan = { candidateCount: 2 };
+      scanStaleness.mockResolvedValue(scan);
+      await expect(controller.scanCbbStaleness(request)).resolves.toBe(scan);
+      expect(scanStaleness).toHaveBeenCalledWith({ tenantId, factoryId, userId });
+    });
+
+    it('passes owner reconfirmation decisions through the authenticated factory scope', async () => {
+      const body = {
+        action: 'RECONFIRM',
+        expected_request_version: 1,
+        reason: 'Reviewed current operating evidence and confirm the node remains accurate.',
+      };
+      const result = { status: 'RECONFIRMED' };
+      decideOwnerReconfirmationRequest.mockResolvedValue(result);
+      await expect(controller.decideCbbOwnerReconfirmation(
+        request, 'd0000000-0000-4000-8000-000000000001', body,
+      )).resolves.toBe(result);
+      expect(decideOwnerReconfirmationRequest).toHaveBeenCalledWith(
+        { tenantId, factoryId, userId }, 'd0000000-0000-4000-8000-000000000001', body,
+      );
     });
 
     it('creates a rollback request with the authenticated factory scope', async () => {
