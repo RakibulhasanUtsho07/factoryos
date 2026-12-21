@@ -190,6 +190,7 @@ AS $cbb_owner_reconfirmation_guard$
 DECLARE
   v_owner_grant BOOLEAN;
   v_active_owner BOOLEAN;
+  v_target_exists BOOLEAN;
 BEGIN
   IF TG_OP='DELETE' THEN
     RAISE EXCEPTION 'CBB_OWNER_RECONFIRMATION_REQUESTS_CANNOT_BE_DELETED' USING ERRCODE='55000';
@@ -211,6 +212,12 @@ BEGIN
            AND sr.blueprint_version_id=NEW.blueprint_version_id
            AND sr.target_type=NEW.target_type AND sr.target_id=NEW.target_id
            AND sr.review_status='OPEN'
+       )
+       OR NOT EXISTS (
+         SELECT 1 FROM business_blueprints b
+         WHERE b.id=NEW.blueprint_id AND b.tenant_id=NEW.tenant_id
+           AND b.factory_id=NEW.factory_id AND b.current_version_id=NEW.blueprint_version_id
+           AND b.status='ACTIVE'
        ) THEN
       RAISE EXCEPTION 'CBB_OWNER_RECONFIRMATION_REQUEST_MUST_START_PENDING_AS_SCANNER' USING ERRCODE='42501';
     END IF;
@@ -223,8 +230,52 @@ BEGIN
           AND acl.role_id=NEW.owner_role_id AND acl.field_name IS NULL
           AND acl.access_level='OWNER'
       ) INTO v_owner_grant;
-      IF NOT v_owner_grant THEN
-        RAISE EXCEPTION 'CBB_OWNER_RECONFIRMATION_ROLE_IS_NOT_CURRENT_OWNER' USING ERRCODE='42501';
+      SELECT EXISTS (
+        SELECT 1 FROM tenant_memberships tm
+        JOIN user_roles ur ON ur.membership_id=tm.id
+        JOIN roles r ON r.id=ur.role_id AND r.tenant_id=tm.tenant_id
+        WHERE tm.tenant_id=NEW.tenant_id AND tm.status='ACTIVE'
+          AND ur.role_id=NEW.owner_role_id
+          AND (ur.factory_id IS NULL OR ur.factory_id=NEW.factory_id)
+      ) INTO v_active_owner;
+      IF NOT v_owner_grant OR NOT v_active_owner THEN
+        RAISE EXCEPTION 'CBB_OWNER_RECONFIRMATION_ROLE_IS_NOT_CURRENT_ACTIVE_OWNER' USING ERRCODE='42501';
+      END IF;
+
+      CASE NEW.target_type
+        WHEN 'ENTITY' THEN
+          SELECT EXISTS (SELECT 1 FROM business_entities t WHERE t.id=NEW.target_id
+            AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
+            AND t.blueprint_version_id=NEW.blueprint_version_id) INTO v_target_exists;
+        WHEN 'RELATION' THEN
+          SELECT EXISTS (SELECT 1 FROM business_relations t WHERE t.id=NEW.target_id
+            AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
+            AND t.blueprint_version_id=NEW.blueprint_version_id) INTO v_target_exists;
+        WHEN 'PROCESS' THEN
+          SELECT EXISTS (SELECT 1 FROM business_processes t WHERE t.id=NEW.target_id
+            AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
+            AND t.blueprint_version_id=NEW.blueprint_version_id) INTO v_target_exists;
+        WHEN 'PROCESS_STEP' THEN
+          SELECT EXISTS (SELECT 1 FROM business_process_steps t WHERE t.id=NEW.target_id
+            AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
+            AND t.blueprint_version_id=NEW.blueprint_version_id) INTO v_target_exists;
+        WHEN 'RULE' THEN
+          SELECT EXISTS (SELECT 1 FROM business_rules t WHERE t.id=NEW.target_id
+            AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
+            AND t.blueprint_version_id=NEW.blueprint_version_id) INTO v_target_exists;
+        WHEN 'TERM' THEN
+          SELECT EXISTS (SELECT 1 FROM business_terms t WHERE t.id=NEW.target_id
+            AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
+            AND t.blueprint_version_id=NEW.blueprint_version_id) INTO v_target_exists;
+        WHEN 'EXCEPTION' THEN
+          SELECT EXISTS (SELECT 1 FROM business_exceptions t WHERE t.id=NEW.target_id
+            AND t.tenant_id=NEW.tenant_id AND t.factory_id=NEW.factory_id
+            AND t.blueprint_version_id=NEW.blueprint_version_id) INTO v_target_exists;
+        ELSE
+          v_target_exists := FALSE;
+      END CASE;
+      IF NOT v_target_exists THEN
+        RAISE EXCEPTION 'CBB_OWNER_RECONFIRMATION_TARGET_VERSION_MISMATCH' USING ERRCODE='23514';
       END IF;
     END IF;
     RETURN NEW;
