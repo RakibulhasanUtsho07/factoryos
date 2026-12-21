@@ -317,8 +317,8 @@ export class CbbGovernanceService {
     this.validateScope(scope);
     this.uuid(aclId, 'aclId');
     return this.database.transaction({ tenantId: scope.tenantId, userId: scope.userId }, async (client: PoolClient) => {
-      // Read the lock key without taking a row lock first. All ACL writers/readers
-      // serialize on the target advisory lock before locking business_acl rows.
+      // Resolve the lock key before taking a row lock. ACL mutations and transactional
+      // write-authorization checks take the same target lock before locking grant rows.
       const identity = await client.query<DbRow>(
         `SELECT target_type, target_id::text AS target_id FROM business_acl
          WHERE id=$1 AND tenant_id=$2 AND factory_id=$3`,

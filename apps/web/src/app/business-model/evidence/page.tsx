@@ -123,6 +123,9 @@ export default function BusinessModelEvidenceWorkbenchPage() {
   const researchImportMaxPage = Math.floor(MAX_RESEARCH_IMPORT_OFFSET / RESEARCH_IMPORT_PAGE_SIZE);
   const researchImportHasUnreachableRemainder = researchImportPage >= researchImportMaxPage
     && researchImportPage * RESEARCH_IMPORT_PAGE_SIZE + researchImportDocuments.length < researchImportTotal;
+  const researchImportUnreachableCount = researchImportHasUnreachableRemainder
+    ? researchImportTotal - (researchImportPage * RESEARCH_IMPORT_PAGE_SIZE + researchImportDocuments.length)
+    : 0;
 
   useEffect(() => {
     if (!canRead || (visibility === "RESTRICTED" && !canReview)) return () => undefined;
@@ -527,7 +530,7 @@ export default function BusinessModelEvidenceWorkbenchPage() {
                     </button>
                     {researchImportHasUnreachableRemainder ? (
                       <span className="text-[11px] text-amber-700">
-                        Maximum directory offset reached (100,000). Narrow the Research eligibility set to browse a smaller result window.
+                        Maximum directory offset reached (100,000). {researchImportUnreachableCount.toLocaleString()} eligible record(s) remain beyond this page; narrow the Research eligibility set to browse a smaller result window.
                       </span>
                     ) : null}
                     <button type="button" className={SECONDARY} disabled={busy || researchImportLoading || researchImportPage >= researchImportMaxPage || (researchImportPage + 1) * RESEARCH_IMPORT_PAGE_SIZE >= researchImportTotal} onClick={() => { setResearchImportLoading(true); setResearchImportPage((value) => value + 1); }}>
