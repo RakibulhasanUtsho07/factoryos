@@ -124,13 +124,17 @@ const filterConflictResult = jest.fn(async (_tenantId: string, _factoryId: strin
 const filterEvidenceResult = jest.fn(async (_tenantId: string, _factoryId: string, _userId: string, result: unknown) => result);
 const listStaleness = jest.fn(async () => []);
 const listRollbackEvents = jest.fn(async () => []);
+const listRollbackRequests = jest.fn(async () => []);
+const createRollbackRequest = jest.fn(async () => ({ status: 'PENDING' }));
+const decideRollbackRequest = jest.fn(async () => ({ status: 'APPROVED' }));
 const listAuditEvents = jest.fn(async (_scope: unknown, _options: unknown) => ({ items: [], total: 0 }));
 const listAccessTargets = jest.fn(async (_scope: unknown) => ({ items: [], total: 0, truncated: false }));
 const cbbGovernanceService = {
   filterBusinessMap, filterProcessResult,
   assertTargetWriteAccess, assertTargetReadAccess, assertProposalWriteAccess, assertConflictWriteAccess,
   assertConflictReadAccess, canReadActiveBlueprint, filterChangeProposalResult, filterConflictResult,
-  filterEvidenceResult, listStaleness, listRollbackEvents, listAuditEvents, listAccessTargets,
+  filterEvidenceResult, listStaleness, listRollbackEvents, listRollbackRequests,
+  createRollbackRequest, decideRollbackRequest, listAuditEvents, listAccessTargets,
 };
 
 describe(
