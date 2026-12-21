@@ -394,7 +394,11 @@ export function createCbbGovernanceClient({ request }) {
       return sessionRequest(root + "/rollback-history");
     },
 
-    async rollbackToVersion({
+    async listRollbackRequests() {
+      return sessionRequest(root + "/versions/rollback-requests");
+    },
+
+    async createRollbackRequest({
       sourceVersionId: sourceVersionIdInput,
       expectedCurrentVersionId: expectedCurrentVersionIdInput,
       reason: reasonInput,
@@ -417,6 +421,34 @@ export function createCbbGovernanceClient({ request }) {
           expected_current_version_id: expectedCurrentVersionId,
           reason,
           ...(correlationId ? { correlation_id: correlationId } : {}),
+        },
+      });
+    },
+
+    async decideRollbackRequest({
+      requestId: requestIdInput,
+      action: actionInput,
+      expectedRequestVersion: expectedRequestVersionInput,
+      reason: reasonInput,
+    } = {}) {
+      const requestId = uuid(requestIdInput, "Rollback request ID");
+      const action = String(actionInput ?? "").trim().toUpperCase();
+      if (!["APPROVE", "REJECT"].includes(action)) {
+        throw new Error("Rollback decision must be APPROVE or REJECT.");
+      }
+      const expectedRequestVersion = boundedInteger(
+        expectedRequestVersionInput, "Expected rollback request version", 1, 2147483647,
+      );
+      const reason = typeof reasonInput === "string" ? reasonInput.trim() : "";
+      if (reason.length < 10 || reason.length > 2000) {
+        throw new Error("Rollback decision reason must contain 10-2000 characters.");
+      }
+      return sessionRequest(root + "/versions/rollback-requests/" + requestId + "/decision", {
+        method: "POST",
+        body: {
+          action,
+          expected_request_version: expectedRequestVersion,
+          reason,
         },
       });
     },
