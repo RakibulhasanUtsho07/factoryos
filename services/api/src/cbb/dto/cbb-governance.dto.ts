@@ -1,6 +1,6 @@
 import { Type } from 'class-transformer';
 import {
-  IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, IsUUID,
+  IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID,
   Max, MaxLength, Min,
 } from 'class-validator';
 
