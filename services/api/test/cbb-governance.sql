@@ -103,5 +103,15 @@ BEGIN
       IN pg_get_functiondef('public.factoryos_cbb_reject_rollback_request_event_mutation()'::regprocedure)) = 0 THEN
     RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_EVENT_IMMUTABILITY_GUARD_MISSING';
   END IF;
+  IF position('CBB_ROLLBACK_DECISION_REQUIRES_ACTIVE_BLUEPRINT_OWNER'
+      IN pg_get_functiondef('public.factoryos_cbb_guard_rollback_request_write()'::regprocedure)) = 0 THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_OWNER_DATABASE_GUARD_MISSING';
+  END IF;
+  IF position('FOR SHARE OF tm, ur, r, acl'
+      IN replace(pg_get_functiondef('public.factoryos_cbb_guard_rollback_request_write()'::regprocedure), E'\\n', ' ')) = 0
+     AND position('FOR SHARE OF tm,ur,r,acl'
+      IN replace(pg_get_functiondef('public.factoryos_cbb_guard_rollback_request_write()'::regprocedure), E'\\n', ' ')) = 0 THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_OWNER_GRANT_LOCK_MISSING';
+  END IF;
   RAISE NOTICE 'CBB governance access, staleness, terminology, impact and owner-approved rollback contract passed';
 END $$;
