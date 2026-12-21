@@ -1330,6 +1330,33 @@ export class CbbGovernanceService {
         });
         return stale.rows[0] ?? { id: requestId, status: 'STALE', version: Number(request.version) + 1 };
       }
+      try {
+        await this.assertRollbackOwnerApprovalsInClient(
+          client, scope, requestId, String(request.from_version_id), String(request.restore_version_id), false,
+        );
+      } catch (error) {
+        const response = error instanceof ConflictException ? error.getResponse() : null;
+        if (response && typeof response === 'object'
+          && (response as Record<string, unknown>).code === 'CBB_ROLLBACK_OWNER_ASSIGNMENTS_CHANGED') {
+          const stale = await client.query<DbRow>(
+            `UPDATE business_cbb_rollback_requests SET status='STALE',version=version+1
+             WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 AND status='PENDING'
+             RETURNING id::text AS id,status,version`,
+            [requestId, scope.tenantId, scope.factoryId],
+          );
+          await this.auditService.recordWithClient(client, {
+            tenantId: scope.tenantId, factoryId: scope.factoryId, actorUserId: scope.userId,
+            eventType: 'BUSINESS_MODEL_ROLLBACK', action: 'OWNER_ASSIGNMENTS_CHANGED_REQUEST_STALE',
+            resourceType: 'CBB_ROLLBACK_REQUEST', resourceId: requestId,
+            payload: {
+              fromVersionId: request.from_version_id, restoreVersionId: request.restore_version_id,
+              reason: 'The process OWNER role assignments changed while owner approval was pending',
+            },
+          });
+          return stale.rows[0] ?? { id: requestId, status: 'STALE', version: Number(request.version) + 1 };
+        }
+        throw error;
+      }
       const requirementResult = await client.query<DbRow>(
         `SELECT id::text AS id,process_id::text AS process_id,role_id::text AS role_id,
            process_name FROM business_cbb_rollback_owner_requirements
@@ -1422,6 +1449,7 @@ export class CbbGovernanceService {
     requestId: string,
     fromVersionId: string,
     restoreVersionId: string,
+    requireAllApprovals = true,
   ) {
     const processRows = await client.query<DbRow>(
       `SELECT id::text AS id FROM business_processes
@@ -1458,13 +1486,6 @@ export class CbbGovernanceService {
        ORDER BY process_version_id,process_id,role_id`,
       [requestId, scope.tenantId, scope.factoryId],
     );
-    const approved = await client.query<DbRow>(
-      `SELECT requirement_id::text AS requirement_id,decision
-       FROM business_cbb_rollback_approvals
-       WHERE request_id=$1 AND tenant_id=$2 AND factory_id=$3`,
-      [requestId, scope.tenantId, scope.factoryId],
-    );
-    const approvedByRequirement = new Map(approved.rows.map((row) => [String(row.requirement_id), String(row.decision)]));
     const requirementKeys = new Set(requirements.rows.map((row) =>
       String(row.process_version_id) + ':' + String(row.process_id) + ':' + String(row.role_id)));
     if (currentKeys.size !== requirementKeys.size || [...currentKeys].some((key) => !requirementKeys.has(key))) {
@@ -1473,12 +1494,21 @@ export class CbbGovernanceService {
         message: 'Process OWNER role assignments changed after the approval request; create a new request',
       });
     }
-    const missing = requirements.rows.filter((row) => approvedByRequirement.get(String(row.requirement_id)) !== 'APPROVE');
-    if (missing.length) {
-      throw new ConflictException({
-        code: 'CBB_ROLLBACK_OWNER_APPROVALS_INCOMPLETE',
-        missingRequirementIds: missing.map((row) => String(row.requirement_id)),
-      });
+    if (requireAllApprovals) {
+      const approved = await client.query<DbRow>(
+        `SELECT requirement_id::text AS requirement_id,decision
+         FROM business_cbb_rollback_approvals
+         WHERE request_id=$1 AND tenant_id=$2 AND factory_id=$3`,
+        [requestId, scope.tenantId, scope.factoryId],
+      );
+      const approvedByRequirement = new Map(approved.rows.map((row) => [String(row.requirement_id), String(row.decision)]));
+      const missing = requirements.rows.filter((row) => approvedByRequirement.get(String(row.requirement_id)) !== 'APPROVE');
+      if (missing.length) {
+        throw new ConflictException({
+          code: 'CBB_ROLLBACK_OWNER_APPROVALS_INCOMPLETE',
+          missingRequirementIds: missing.map((row) => String(row.requirement_id)),
+        });
+      }
     }
     return { requirements: requirements.rows.length };
   }
