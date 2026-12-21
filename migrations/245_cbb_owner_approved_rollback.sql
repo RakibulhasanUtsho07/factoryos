@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS business_cbb_rollback_requests (
   CONSTRAINT fk_cbb_rollback_request_decider
     FOREIGN KEY (decided_by) REFERENCES users(id) ON DELETE RESTRICT,
   CONSTRAINT chk_cbb_rollback_request_reason CHECK (length(btrim(request_reason)) BETWEEN 10 AND 2000),
+  CONSTRAINT chk_cbb_rollback_request_source_is_current
+    CHECK (from_version_id=expected_current_version_id AND restored_from_version_id<>expected_current_version_id),
   CONSTRAINT chk_cbb_rollback_request_status CHECK (status IN ('PENDING','APPROVED','REJECTED')),
   CONSTRAINT chk_cbb_rollback_request_version CHECK (request_version >= 1),
   CONSTRAINT chk_cbb_rollback_request_decision_reason
@@ -126,7 +128,34 @@ BEGIN
      OR NEW.decided_at IS NULL OR NEW.decision_reason IS NULL
      OR length(btrim(NEW.decision_reason)) NOT BETWEEN 10 AND 2000
      OR (NEW.status='APPROVED' AND NEW.to_version_id IS NULL)
-     OR (NEW.status='REJECTED' AND NEW.to_version_id IS NOT NULL) THEN
+     OR (NEW.status='REJECTED' AND NEW.to_version_id IS NOT NULL)
+     OR NOT EXISTS (
+       SELECT 1 FROM business_blueprint_versions v
+       WHERE v.id=NEW.from_version_id AND v.blueprint_id=NEW.blueprint_id
+         AND v.tenant_id=NEW.tenant_id AND v.factory_id=NEW.factory_id
+     )
+     OR NOT EXISTS (
+       SELECT 1 FROM business_blueprint_versions v
+       WHERE v.id=NEW.restored_from_version_id AND v.blueprint_id=NEW.blueprint_id
+         AND v.tenant_id=NEW.tenant_id AND v.factory_id=NEW.factory_id
+     )
+     OR (NEW.status='APPROVED' AND NOT EXISTS (
+       SELECT 1 FROM business_blueprint_versions v
+       WHERE v.id=NEW.to_version_id AND v.blueprint_id=NEW.blueprint_id
+         AND v.tenant_id=NEW.tenant_id AND v.factory_id=NEW.factory_id
+     ))
+     OR (NEW.status IN ('APPROVED','REJECTED') AND NOT EXISTS (
+       SELECT 1
+       FROM tenant_memberships tm
+       JOIN user_roles ur ON ur.membership_id=tm.id
+       JOIN roles r ON r.id=ur.role_id AND r.tenant_id=tm.tenant_id
+       JOIN business_acl acl ON acl.role_id=ur.role_id
+       WHERE tm.tenant_id=NEW.tenant_id AND tm.user_id=NEW.decided_by AND tm.status='ACTIVE'
+         AND (ur.factory_id IS NULL OR ur.factory_id=NEW.factory_id)
+         AND acl.tenant_id=NEW.tenant_id AND acl.factory_id=NEW.factory_id
+         AND acl.target_type='BLUEPRINT' AND acl.target_id=NEW.blueprint_id
+         AND acl.field_name IS NULL AND acl.access_level='OWNER'
+     )) THEN
     RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_INVALID_OR_IMMUTABLE_TRANSITION' USING ERRCODE='55000';
   END IF;
   RETURN NEW;
