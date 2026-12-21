@@ -22,12 +22,17 @@ describe('CbbEvidenceAdmissibilityService', () => {
   let service: CbbEvidenceAdmissibilityService;
   const scope = {tenantId,factoryId,blueprintId,blueprintVersionId:versionId,targetType:'ENTITY',targetId};
   const cbbCandidate = (overrides: Record<string, unknown> = {}) => ({
-    id:evidenceId,source_type:'ERP',source_key:'erp:po:100',metadata:{origin:'ERP'},visibility:'INTERNAL',content_hash:contentHash,...overrides,
+    id:evidenceId,source_type:'ERP',source_system:'ERP',source_record_id:'PO-100',source_version:'1',source_key:'erp:po:100',metadata:{origin:'ERP'},visibility:'INTERNAL',content_hash:contentHash,...overrides,
   });
   const researchMetadata = () => ({
     origin:'RESEARCH_SOURCE_DOCUMENT',researchSourceId:sourceId,researchDocumentId:documentId,
     researchSourceRevision:3,researchRightsVersion:2,authenticity:{checkId},
     document:{contentSha256:contentHash,extractedTextSha256:textHash},
+  });
+  const researchCandidate = () => cbbCandidate({
+    source_type:'RESEARCH_DOCUMENT',source_system:'RESEARCH_REGISTRY',source_record_id:sourceId,
+    source_version:'sr:3;rv:2;doc:' + documentId,source_key:'research-document:' + documentId,
+    metadata:researchMetadata(),visibility:'RESTRICTED',
   });
   beforeEach(() => { jest.clearAllMocks(); query.mockReset(); service = new CbbEvidenceAdmissibilityService(); });
   function queue(...results: Result[]) { for (const result of results) query.mockResolvedValueOnce(result); }
@@ -49,7 +54,7 @@ describe('CbbEvidenceAdmissibilityService', () => {
     await expect(service.assertCurrentAcceptedSupportingEvidence(client,scope)).rejects.toBeInstanceOf(ConflictException);
   });
   it('rechecks current Research rights, stored digests and the latest independent authenticity decision', async () => {
-    const candidate = cbbCandidate({metadata:researchMetadata(),visibility:'RESTRICTED'});
+    const candidate = researchCandidate();
     queue(
       {rows:[candidate]},{rows:[{id:sourceId}]},{rows:[]},{rows:[candidate]},
       {rows:[{

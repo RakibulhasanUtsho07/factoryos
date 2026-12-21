@@ -14,6 +14,9 @@ export interface CbbEvidenceAdmissibilityScope {
 interface CandidateRow extends Row {
   id: string;
   source_type: string;
+  source_system: string;
+  source_record_id: string;
+  source_version: string;
   source_key: string;
   metadata: unknown;
   visibility: string;
@@ -38,13 +41,13 @@ export class CbbEvidenceAdmissibilityService {
     }
     const identityResult = await client.query<CandidateRow>(
       `
-      SELECT e.id::text AS id,e.source_type,e.source_key,e.metadata,e.visibility,e.content_hash
+      SELECT e.id::text AS id,e.source_type,e.source_system,e.source_record_id,e.source_version,e.source_key,e.metadata,e.visibility,e.content_hash
       FROM business_evidence_links l
       JOIN business_evidence e
         ON e.id=l.evidence_id AND e.tenant_id=l.tenant_id AND e.factory_id=l.factory_id
       JOIN business_evidence_review_decisions rd
         ON rd.evidence_id=e.id AND rd.tenant_id=e.tenant_id AND rd.factory_id=e.factory_id
-       AND rd.revision_no=e.revision_no AND rd.visibility=e.visibility
+       AND rd.revision_no=e.revision_no AND rd.visibility=e.visibility AND rd.source_type=e.source_type
       WHERE l.tenant_id=$1 AND l.factory_id=$2
         AND l.blueprint_id=$3 AND l.blueprint_version_id=$4
         AND l.target_type=$5 AND l.target_id=$6::uuid
@@ -83,13 +86,13 @@ export class CbbEvidenceAdmissibilityService {
 
     const currentResult = await client.query<CandidateRow>(
       `
-      SELECT e.id::text AS id,e.source_type,e.source_key,e.metadata,e.visibility,e.content_hash
+      SELECT e.id::text AS id,e.source_type,e.source_system,e.source_record_id,e.source_version,e.source_key,e.metadata,e.visibility,e.content_hash
       FROM business_evidence_links l
       JOIN business_evidence e
         ON e.id=l.evidence_id AND e.tenant_id=l.tenant_id AND e.factory_id=l.factory_id
       JOIN business_evidence_review_decisions rd
         ON rd.evidence_id=e.id AND rd.tenant_id=e.tenant_id AND rd.factory_id=e.factory_id
-       AND rd.revision_no=e.revision_no AND rd.visibility=e.visibility
+       AND rd.revision_no=e.revision_no AND rd.visibility=e.visibility AND rd.source_type=e.source_type
       WHERE l.tenant_id=$1 AND l.factory_id=$2
         AND l.blueprint_id=$3 AND l.blueprint_version_id=$4
         AND l.target_type=$5 AND l.target_id=$6::uuid
@@ -124,6 +127,12 @@ export class CbbEvidenceAdmissibilityService {
       const checkId = String(authenticity?.checkId ?? '');
       const contentHash = String(document?.contentSha256 ?? '').toLowerCase();
       const extractedTextHash = String(document?.extractedTextSha256 ?? '').toLowerCase();
+      const expectedSourceVersion = 'sr:' + sourceRevision + ';rv:' + rightsVersion + ';doc:' + documentId;
+      if (candidate.source_type !== 'RESEARCH_DOCUMENT'
+        || candidate.source_system !== 'RESEARCH_REGISTRY'
+        || candidate.source_record_id !== sourceId
+        || candidate.source_key !== 'research-document:' + documentId
+        || candidate.source_version !== expectedSourceVersion) continue;
       if (!isUUID(sourceId) || !isUUID(documentId) || !isUUID(checkId)
         || !Number.isInteger(sourceRevision) || sourceRevision < 1
         || !Number.isInteger(rightsVersion) || rightsVersion < 1
