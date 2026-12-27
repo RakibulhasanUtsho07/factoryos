@@ -195,6 +195,21 @@ ON business_cbb_rollback_approvals
 USING (tenant_id=factoryos_current_tenant_id())
 WITH CHECK (tenant_id=factoryos_current_tenant_id());
 
+DO $cbb_rollback_runtime_access$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='factoryos_app') THEN
+    EXECUTE 'REVOKE ALL PRIVILEGES ON TABLE public.business_cbb_rollback_requests FROM factoryos_app';
+    EXECUTE 'GRANT SELECT,INSERT,UPDATE ON TABLE public.business_cbb_rollback_requests TO factoryos_app';
+
+    EXECUTE 'REVOKE ALL PRIVILEGES ON TABLE public.business_cbb_rollback_owner_requirements FROM factoryos_app';
+    EXECUTE 'GRANT SELECT,INSERT ON TABLE public.business_cbb_rollback_owner_requirements TO factoryos_app';
+
+    EXECUTE 'REVOKE ALL PRIVILEGES ON TABLE public.business_cbb_rollback_approvals FROM factoryos_app';
+    EXECUTE 'GRANT SELECT,INSERT ON TABLE public.business_cbb_rollback_approvals TO factoryos_app';
+  END IF;
+END;
+$cbb_rollback_runtime_access$;
+
 INSERT INTO schema_migrations (version,checksum)
 VALUES ('245_cbb_owner_approved_rollback',NULL)
 ON CONFLICT (version) DO NOTHING;
