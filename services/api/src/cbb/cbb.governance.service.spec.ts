@@ -336,6 +336,26 @@ describe('CbbGovernanceService', () => {
     }));
   });
 
+  it('does not create reviews, owner requests or outbox events when the active Blueprint is hidden by ACL', async () => {
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes('SELECT id::text AS id,current_version_id::text AS current_version_id')
+          && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      }
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id FROM business_acl')) {
+        return { rows: [{ role_id: 'a1000000-0000-4000-8000-000000000009' }] };
+      }
+      throw new Error('Unexpected SQL in hidden Blueprint scan test: ' + sql);
+    });
+    await expect(service.scanStaleness({ tenantId, factoryId, userId })).rejects.toBeInstanceOf(NotFoundException);
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('WITH targets AS'))).toBe(false);
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_cbb_staleness_reviews'))).toBe(false);
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_cbb_owner_reconfirmation_requests'))).toBe(false);
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO outbox_events'))).toBe(false);
+  });
+
   it('allows only an explicit active Blueprint OWNER to configure a node freshness window', async () => {
     query.mockImplementation(async (sql: string) => {
       if (sql.includes("FROM business_blueprints") && sql.includes("status='ACTIVE'")) {
