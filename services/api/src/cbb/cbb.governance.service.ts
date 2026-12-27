@@ -571,6 +571,7 @@ export class CbbGovernanceService {
             AND EXISTS (
               SELECT 1 FROM user_roles ur
               JOIN tenant_memberships tm ON tm.id=ur.membership_id
+              JOIN users active_owner ON active_owner.id=tm.user_id AND active_owner.status='ACTIVE'
               WHERE ur.role_id=acl.role_id AND tm.tenant_id=$1 AND tm.status='ACTIVE'
                 AND (ur.factory_id IS NULL OR ur.factory_id=$2)
             )
