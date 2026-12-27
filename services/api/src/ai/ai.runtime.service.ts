@@ -654,6 +654,9 @@ export class AiRuntimeService {
             ON rd.evidence_id=e.id AND rd.tenant_id=e.tenant_id AND rd.factory_id=e.factory_id
            AND rd.revision_no=e.revision_no AND rd.source_type=e.source_type
            AND rd.visibility=e.visibility AND rd.decision='ACCEPT'
+           AND rd.source_origin=CASE WHEN e.source_type='RESEARCH_DOCUMENT'
+             OR e.metadata->>'origin'='RESEARCH_SOURCE_DOCUMENT'
+             THEN 'RESEARCH_SOURCE_DOCUMENT' ELSE 'CBB_SOURCE' END
           LEFT JOIN business_cbb_staleness_reviews sr
             ON sr.tenant_id=l.tenant_id AND sr.factory_id=l.factory_id
            AND sr.blueprint_id=l.blueprint_id AND sr.blueprint_version_id=l.blueprint_version_id
@@ -661,7 +664,7 @@ export class AiRuntimeService {
           WHERE l.evidence_id=e.id AND l.tenant_id=e.tenant_id AND l.factory_id=e.factory_id
             AND l.blueprint_id=$4 AND l.blueprint_version_id=$5
             AND l.link_type='SUPPORTS' AND e.state='PROPOSED'
-            AND e.source_key IS NOT NULL
+            AND e.source_key IS NOT NULL AND length(btrim(e.source_key))>0
             AND NOT EXISTS (
               SELECT 1 FROM business_evidence newer
               WHERE newer.tenant_id=e.tenant_id AND newer.factory_id=e.factory_id
