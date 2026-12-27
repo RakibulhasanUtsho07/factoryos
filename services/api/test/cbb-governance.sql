@@ -147,6 +147,10 @@ BEGIN
      OR position('CBB_ROLLBACK_REQUESTER_CANNOT_APPROVE' IN pg_get_functiondef(
        'public.factoryos_cbb_guard_rollback_approval_insert()'::regprocedure))=0
      OR position('CBB_ROLLBACK_APPROVER_NOT_ACTIVE_PROCESS_OWNER' IN pg_get_functiondef(
+       'public.factoryos_cbb_guard_rollback_approval_insert()'::regprocedure))=0
+     OR position('pg_advisory_xact_lock' IN pg_get_functiondef(
+       'public.factoryos_cbb_guard_rollback_approval_insert()'::regprocedure))=0
+     OR position('FOR SHARE OF a,ur,tm,u' IN pg_get_functiondef(
        'public.factoryos_cbb_guard_rollback_approval_insert()'::regprocedure))=0 THEN
     RAISE EXCEPTION 'CBB_ROLLBACK_APPROVAL_ACTOR_AND_OWNER_GUARD_MISSING';
   END IF;
