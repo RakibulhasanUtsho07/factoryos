@@ -462,10 +462,10 @@ export class CbbGovernanceService {
            (tenant_id,factory_id,target_type,stale_after_days,policy_version,created_by,updated_by)
          VALUES ($1,$2,$3,$4,1,$5,$5)
          ON CONFLICT (tenant_id,factory_id,target_type)
-         DO UPDATE SET stale_after_days=EXCLUDED.stale_after_days,
+         DO UPDATE SET stale_after_days=EXCLUDED.stale_threshold_days,
            policy_version=business_cbb_staleness_policies.policy_version+1,
            updated_by=EXCLUDED.updated_by
-         WHERE business_cbb_staleness_policies.stale_after_days IS DISTINCT FROM EXCLUDED.stale_after_days
+         WHERE business_cbb_staleness_policies.stale_after_days IS DISTINCT FROM EXCLUDED.stale_threshold_days
          RETURNING target_type,stale_after_days,policy_version,updated_at::text AS updated_at`,
         [scope.tenantId,scope.factoryId,targetType,staleAfterDays,scope.userId],
       );
@@ -668,12 +668,12 @@ export class CbbGovernanceService {
              reconfirmed_evidence_id=CASE
                WHEN business_cbb_staleness_reviews.review_status IN ('RECONFIRMED','DISMISSED')
                  OR business_cbb_staleness_reviews.last_evidence_at IS DISTINCT FROM EXCLUDED.last_evidence_at
-                 OR business_cbb_staleness_reviews.stale_after_days IS DISTINCT FROM EXCLUDED.stale_after_days
+                 OR business_cbb_staleness_reviews.stale_threshold_days IS DISTINCT FROM EXCLUDED.stale_threshold_days
                THEN NULL ELSE business_cbb_staleness_reviews.reconfirmed_evidence_id END,
              reconfirm_proposal_id=CASE
                WHEN business_cbb_staleness_reviews.review_status IN ('RECONFIRMED','DISMISSED')
                  OR business_cbb_staleness_reviews.last_evidence_at IS DISTINCT FROM EXCLUDED.last_evidence_at
-                 OR business_cbb_staleness_reviews.stale_after_days IS DISTINCT FROM EXCLUDED.stale_after_days
+                 OR business_cbb_staleness_reviews.stale_threshold_days IS DISTINCT FROM EXCLUDED.stale_threshold_days
                THEN NULL ELSE business_cbb_staleness_reviews.reconfirm_proposal_id END
            RETURNING id::text AS id,review_status,review_version,
              owner_notification_event_id::text AS owner_notification_event_id,owner_notification_status`,
@@ -979,6 +979,8 @@ export class CbbGovernanceService {
         `UPDATE business_cbb_staleness_reviews
          SET review_status=$1,review_version=review_version+1,reviewed_by=$2,reviewed_at=NOW(),
              review_reason=$3,
+             owner_notification_event_id=CASE WHEN owner_notification_status='PENDING' THEN NULL ELSE owner_notification_event_id END,
+             owner_notification_status=CASE WHEN owner_notification_status='PENDING' THEN 'NOT_REQUESTED' ELSE owner_notification_status END,
              last_reconfirmed_at=CASE WHEN $1='RECONFIRMED' THEN NOW() ELSE last_reconfirmed_at END,
              last_evidence_at=CASE WHEN $1='RECONFIRMED' THEN $7::timestamptz ELSE last_evidence_at END,
              reconfirmed_evidence_id=CASE WHEN $1='RECONFIRMED' THEN $8::uuid ELSE NULL END,
@@ -1060,7 +1062,9 @@ export class CbbGovernanceService {
       const status=dto.action==='MARK_STALE'?'MARKED_STALE':'DISMISSED';
       const updated=await client.query<DbRow>(
         `UPDATE business_cbb_staleness_reviews SET review_status=$1,review_version=review_version+1,
-           reviewed_by=$2,reviewed_at=NOW(),review_reason=$3
+           reviewed_by=$2,reviewed_at=NOW(),review_reason=$3,
+           owner_notification_event_id=CASE WHEN owner_notification_status='PENDING' THEN NULL ELSE owner_notification_event_id END,
+           owner_notification_status=CASE WHEN owner_notification_status='PENDING' THEN 'NOT_REQUESTED' ELSE owner_notification_status END
          WHERE id=$4 AND tenant_id=$5 AND factory_id=$6 AND review_status='OPEN' AND review_version=$7
          RETURNING id::text AS id,review_status,review_version,reviewed_at::text AS reviewed_at`,
         [status,scope.userId,reason,reviewId,scope.tenantId,scope.factoryId,dto.expected_version],
