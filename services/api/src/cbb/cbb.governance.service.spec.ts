@@ -140,6 +140,7 @@ describe('CbbGovernanceService', () => {
     expect(query).toHaveBeenCalledTimes(2);
     expect(query.mock.calls[0]?.[0]).toContain('r.requested_by=$3 OR EXISTS');
     expect(query.mock.calls[1]?.[0]).toContain('own_acl.access_level=\'OWNER\'');
+    expect(query.mock.calls[1]?.[0]).toContain('decision_request.requested_by<>tm.user_id');
   });
 
   it('fails closed when any affected process lacks an active OWNER role assignment', async () => {
@@ -153,7 +154,7 @@ describe('CbbGovernanceService', () => {
       { rows: [{ id: processId }] }, // affected process IDs
       { rows: [] }, // process ACL advisory lock
       { rows: [{ process_id: processId, process_version_id: versionId, process_name: 'Purchase workflow',
-        role_id: null, role_code: null, active_owner_members: 0 }] },
+        role_id: null, role_code: null, independent_owner_members: 0 }] },
     );
     await expect(service.createRollbackRequest(
       { tenantId, factoryId, userId },
@@ -161,6 +162,55 @@ describe('CbbGovernanceService', () => {
         reason: 'Restore the approved historical workflow snapshot' },
     )).rejects.toBeInstanceOf(ConflictException);
     expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_cbb_rollback_requests'))).toBe(false);
+  });
+
+  it('fails closed when the requester is the only active member of an affected process OWNER role', async () => {
+    const processId = 'e1000000-0000-4000-8000-000000000002';
+    queue(
+      { rows: [{ id: blueprintId, current_version_id: versionId }] },
+      { rows: [{ id: priorVersionId, version: 1 }] },
+      { rows: [] }, // blueprint ACL advisory lock
+      { rows: [] }, // caller roles
+      { rows: [] }, // blueprint ACL grants
+      { rows: [{ id: processId }] }, // affected process IDs
+      { rows: [] }, // process ACL advisory lock
+      { rows: [{
+        process_id: processId, process_version_id: versionId, process_name: 'Purchase workflow',
+        role_id: roleId, role_code: 'PURCHASE_OWNER', independent_owner_members: 0,
+      }] },
+    );
+
+    await expect(service.createRollbackRequest(
+      { tenantId, factoryId, userId },
+      { source_version_id: priorVersionId, expected_current_version_id: versionId,
+        reason: 'Restore the approved historical workflow snapshot' },
+    )).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'CBB_ROLLBACK_PROCESS_OWNER_UNASSIGNED' }),
+    });
+
+    expect(query.mock.calls[7]?.[0]).toContain('u.id IS DISTINCT FROM $4::uuid');
+    expect(query.mock.calls[7]?.[1]?.[3]).toBe(userId);
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_cbb_rollback_requests'))).toBe(false);
+  });
+
+  it('prevents the rollback requester from approving or rejecting their own request', async () => {
+    queue(
+      { rows: [{ id: blueprintId, current_version_id: versionId }] },
+      { rows: [{
+        id: rollbackRequestId, blueprint_id: blueprintId, from_version_id: versionId,
+        restore_version_id: priorVersionId, status: 'PENDING', version: 1, requested_by: userId,
+      }] },
+    );
+
+    await expect(service.decideRollbackRequest(
+      { tenantId, factoryId, userId }, rollbackRequestId,
+      { requirement_id: rollbackRequirementId, decision: 'APPROVE', expected_version: 1,
+        reason: 'Reviewed the process restoration impact and approve.' },
+    )).rejects.toBeInstanceOf(ForbiddenException);
+
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query.mock.calls[1]?.[0]).toContain('requested_by::text AS requested_by');
+    expect(recordWithClient).not.toHaveBeenCalled();
   });
 
   it('does not allow a user outside the assigned process OWNER role to approve a rollback', async () => {
