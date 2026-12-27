@@ -275,6 +275,7 @@ describe('CbbGovernanceService', () => {
       }
       if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
       if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id,field_name,access_level FROM business_acl')) return { rows: [] };
       if (sql.includes('SELECT role_id::text AS role_id FROM business_acl')) return { rows: [] };
       if (sql.includes('WITH targets AS')) {
         return { rows: [{
@@ -359,6 +360,39 @@ describe('CbbGovernanceService', () => {
     expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_cbb_staleness_reviews'))).toBe(false);
     expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_cbb_owner_reconfirmation_requests'))).toBe(false);
     expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO outbox_events'))).toBe(false);
+  });
+
+  it('does not create staleness work or notifications for a target hidden by object ACL', async () => {
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes('SELECT id::text AS id,current_version_id::text AS current_version_id')
+          && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      }
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id FROM business_acl')) return { rows: [] };
+      if (sql.includes('WITH targets AS')) {
+        return { rows: [{
+          target_type: 'ENTITY', target_id: entityId, target_state: 'STALE',
+          created_at: '2025-11-01T00:00:00Z',last_evidence_at: '2026-12-20T00:00:00Z',
+          stale_threshold_days: 90,policy_version: 0,
+          prior_review_id: aclId,prior_review_status: 'MARKED_STALE',prior_review_version: 4,
+          prior_review_evidence_at: '2026-11-01T00:00:00Z',last_reconfirmed_at: null,
+          prior_notification_event_id: null,prior_notification_status: 'NOT_REQUESTED',
+          owner_role_ids: [],
+        }] };
+      }
+      if (sql.includes('SELECT role_id::text AS role_id,field_name,access_level FROM business_acl')) {
+        return { rows: [{ role_id: 'a1000000-0000-4000-8000-000000000099',
+          field_name: null, access_level: 'OWNER' }] };
+      }
+      throw new Error('Unexpected SQL in hidden target scan test: ' + sql);
+    });
+    const result=await service.scanStaleness({tenantId,factoryId,userId});
+    expect(result.candidateCount).toBe(0);
+    expect(query.mock.calls.some(([sql])=>String(sql).includes('INSERT INTO business_cbb_staleness_reviews'))).toBe(false);
+    expect(query.mock.calls.some(([sql])=>String(sql).includes('INSERT INTO business_cbb_owner_reconfirmation_requests'))).toBe(false);
+    expect(query.mock.calls.some(([sql])=>String(sql).includes('INSERT INTO outbox_events'))).toBe(false);
   });
 
   it('allows only an explicit active Blueprint OWNER to configure a node freshness window', async () => {
