@@ -492,7 +492,7 @@ export class CbbGovernanceService {
     this.validateScope(scope);
     const scan = await this.database.transaction({ tenantId: scope.tenantId, userId: scope.userId }, async (client: PoolClient) => {
       const blueprint = await this.currentBlueprint(client, scope, true);
-      await this.assertBlueprintReadableInClient(client,scope,blueprint.id);
+      const readableRoleIds=await this.assertBlueprintReadableInClient(client,scope,blueprint.id);
       const candidates = await client.query<DbRow>(
         `WITH targets AS (
           SELECT 'ENTITY'::text target_type,id target_id,created_at,state::text AS target_state
@@ -616,6 +616,11 @@ export class CbbGovernanceService {
       let notificationRequestCount = 0;
       const visibleCandidates: DbRow[] = [];
       for (const candidate of candidates.rows) {
+        const candidateType=String(candidate.target_type) as Exclude<TargetType,'BLUEPRINT'>;
+        const targetIsVisible=await this.isTargetReadableInClient(
+          client,scope,candidateType,String(candidate.target_id),blueprint.current_version_id,readableRoleIds,
+        );
+        if(!targetIsVisible) continue;
         const reviewResult = await client.query<DbRow>(
           `INSERT INTO business_cbb_staleness_reviews
              (tenant_id,factory_id,blueprint_id,blueprint_version_id,target_type,target_id,last_evidence_at,
@@ -2983,7 +2988,9 @@ export class CbbGovernanceService {
     if(!grants.rows.length) throw new ForbiddenException('The assigned OWNER role no longer owns this CBB target');
   }
 
-  private async assertBlueprintReadableInClient(client:PoolClient,scope:Scope,blueprintId:string) {
+  private async assertBlueprintReadableInClient(
+    client:PoolClient,scope:Scope,blueprintId:string,
+  ):Promise<Set<string>> {
     await client.query(
       'SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
       [`cbb-acl-target:${scope.tenantId}:${scope.factoryId}:BLUEPRINT:${blueprintId}`],
@@ -2992,22 +2999,78 @@ export class CbbGovernanceService {
       `SELECT ur.role_id::text AS role_id
        FROM tenant_memberships tm
        JOIN user_roles ur ON ur.membership_id=tm.id
+       JOIN users u ON u.id=tm.user_id AND u.status='ACTIVE'
        JOIN roles r ON r.id=ur.role_id AND r.tenant_id=tm.tenant_id
        WHERE tm.tenant_id=$1 AND tm.user_id=$2 AND tm.status='ACTIVE'
          AND (ur.factory_id IS NULL OR ur.factory_id=$3)
-       FOR SHARE OF tm,ur,r`,
+       FOR SHARE OF tm,ur,r,u`,
       [scope.tenantId,scope.userId,scope.factoryId],
     );
-    const roleIds=[...new Set(roles.rows.map(row=>String(row.role_id)))];
+    const roleIds=new Set(roles.rows.map(row=>String(row.role_id)));
     const grants=await client.query<DbRow>(
       `SELECT role_id::text AS role_id FROM business_acl
        WHERE tenant_id=$1 AND factory_id=$2 AND target_type='BLUEPRINT'
          AND target_id=$3 AND field_name IS NULL FOR SHARE`,
       [scope.tenantId,scope.factoryId,blueprintId],
     );
-    if(grants.rows.length && !grants.rows.some(row=>roleIds.includes(String(row.role_id)))) {
+    if(grants.rows.length && !grants.rows.some(row=>roleIds.has(String(row.role_id)))) {
       throw new NotFoundException('CBB blueprint was not found or is not visible to this role');
     }
+    return roleIds;
+  }
+
+  private async isTargetReadableInClient(
+    client:PoolClient,scope:Scope,targetType:Exclude<TargetType,'BLUEPRINT'>,
+    targetId:string,blueprintVersionId:string,roleIds:ReadonlySet<string>,
+  ):Promise<boolean> {
+    await client.query(
+      'SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
+      [`cbb-acl-target:${scope.tenantId}:${scope.factoryId}:${targetType}:${targetId}`],
+    );
+    const grants=await client.query<DbRow>(
+      `SELECT role_id::text AS role_id,field_name,access_level
+       FROM business_acl
+       WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3 AND target_id=$4
+       FOR SHARE`,
+      [scope.tenantId,scope.factoryId,targetType,targetId],
+    );
+    const objectGrants=grants.rows.filter(row=>row.field_name===null||row.field_name===undefined);
+    if(objectGrants.length && !objectGrants.some(row=>roleIds.has(String(row.role_id)))) return false;
+
+    if(targetType==='RELATION') {
+      const relation=await client.query<DbRow>(
+        `SELECT from_entity_id::text AS from_entity_id,to_entity_id::text AS to_entity_id
+         FROM business_relations
+         WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 AND blueprint_version_id=$4
+         FOR SHARE`,
+        [targetId,scope.tenantId,scope.factoryId,blueprintVersionId],
+      );
+      const row=relation.rows[0];
+      if(!row) return false;
+      const fromVisible=await this.isTargetReadableInClient(
+        client,scope,'ENTITY',String(row.from_entity_id),blueprintVersionId,roleIds,
+      );
+      if(!fromVisible) return false;
+      const toVisible=await this.isTargetReadableInClient(
+        client,scope,'ENTITY',String(row.to_entity_id),blueprintVersionId,roleIds,
+      );
+      if(!toVisible) return false;
+    } else if(targetType==='PROCESS_STEP') {
+      const step=await client.query<DbRow>(
+        `SELECT process_id::text AS process_id
+         FROM business_process_steps
+         WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 AND blueprint_version_id=$4
+         FOR SHARE`,
+        [targetId,scope.tenantId,scope.factoryId,blueprintVersionId],
+      );
+      const processId=step.rows[0]?.process_id;
+      if(!processId) return false;
+      const parentVisible=await this.isTargetReadableInClient(
+        client,scope,'PROCESS',String(processId),blueprintVersionId,roleIds,
+      );
+      if(!parentVisible) return false;
+    }
+    return true;
   }
 
   private async assertBlueprintOwnerAccessInClient(client: PoolClient, scope: Scope, blueprintId: string) {
