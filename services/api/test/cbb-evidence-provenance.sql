@@ -226,6 +226,25 @@ BEGIN
     RAISE EXCEPTION 'CBB_STALENESS_HISTORY_TENANT_POLICY_MISSING';
   END IF;
   IF NOT EXISTS (
+    SELECT 1 FROM factoryos_governance.tenant_relation_inventory
+    WHERE schema_name='public' AND relation_name='business_cbb_staleness_review_history'
+      AND scope_model='DIRECT_TENANT_ID' AND data_category='UNREVIEWED'
+      AND export_disposition='EXCLUDED' AND erasure_disposition='BLOCKED_UNREVIEWED'
+      AND audit_requirement='REVIEW_REQUIRED'
+  ) THEN
+    RAISE EXCEPTION 'CBB_STALENESS_HISTORY_PRIVACY_INVENTORY_MISSING';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM factoryos_governance.tenant_relation_ownership_reviews
+    WHERE schema_name='public' AND relation_name='business_cbb_staleness_review_history'
+      AND ownership_class='DIRECT_TENANT'
+      AND evidence_type='DIRECT_TENANT_COLUMN_AND_RLS'
+      AND export_disposition='EXCLUDED' AND erasure_disposition='BLOCKED_UNREVIEWED'
+      AND review_status='VERIFIED'
+  ) THEN
+    RAISE EXCEPTION 'CBB_STALENESS_HISTORY_OWNERSHIP_REVIEW_MISSING';
+  END IF;
+  IF NOT EXISTS (
     SELECT 1 FROM pg_trigger
     WHERE tgrelid='public.business_cbb_staleness_reviews'::regclass
       AND tgname='business_cbb_staleness_review_history_record'
