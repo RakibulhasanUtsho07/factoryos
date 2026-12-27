@@ -538,17 +538,30 @@ describe('CbbGovernanceService', () => {
   });
 
   it('converts a confirmed stale finding into a versioned SET_STATE proposal, not an in-place graph mutation', async () => {
-    queue(
-      { rows: [{ id: aclId, blueprint_id: blueprintId, blueprint_version_id: versionId, target_type: 'ENTITY',
-        target_id: entityId, review_status: 'OPEN', review_version: 2, last_evidence_at: '2026-01-01T00:00:00Z' }] },
-      { rows: [] }, // target-specific advisory lock
-      { rows: [] }, // active user's roles
-      { rows: [] }, // no object/field ACL grants
-      { rows: [{ current_version_id: versionId }] },
-      { rows: [{ id: '90000000-0000-4000-8000-000000000001' }] },
-      { rows: [{ id: aclId, review_status: 'MARKED_STALE', review_version: 3, reviewed_at: '2026-10-19T00:00:00Z' }] },
-      { rows: [] }, // pending owner reconfirmation requests superseded by reviewer decision
-    );
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM business_cbb_staleness_reviews WHERE id=$1')) {
+        return { rows: [{ id: aclId, blueprint_id: blueprintId, blueprint_version_id: versionId,
+          target_type: 'ENTITY', target_id: entityId, review_status: 'OPEN',
+          review_version: 2, last_evidence_at: '2026-01-01T00:00:00Z' }] };
+      }
+      if (sql.includes('SELECT id::text AS id,current_version_id::text AS current_version_id')
+          && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      }
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('SELECT role_id::text AS role_id FROM business_acl')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id,field_name,access_level FROM business_acl')) return { rows: [] };
+      if (sql.includes('INSERT INTO business_change_proposals')) {
+        return { rows: [{ id: '90000000-0000-4000-8000-000000000001' }] };
+      }
+      if (sql.includes('UPDATE business_cbb_staleness_reviews')) {
+        return { rows: [{ id: aclId, review_status: 'MARKED_STALE', review_version: 3,
+          reviewed_at: '2026-10-19T00:00:00Z' }] };
+      }
+      if (sql.includes('UPDATE business_cbb_owner_reconfirmation_requests')) return { rows: [] };
+      throw new Error('Unexpected SQL in stale review decision test: ' + sql);
+    });
     const result = await service.decideStaleness(
       { tenantId, factoryId, userId },
       aclId,
@@ -557,10 +570,12 @@ describe('CbbGovernanceService', () => {
 
     expect(result.review_status).toBe('MARKED_STALE');
     expect(result.proposalId).toBe('90000000-0000-4000-8000-000000000001');
-    expect(query.mock.calls[5]?.[0]).toContain("'SET_STATE','STALE'");
-    expect(query.mock.calls[5]?.[1]).toContain(JSON.stringify({
+    const proposalCall = query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO business_change_proposals'));
+    expect(proposalCall?.[0]).toContain("'SET_STATE','STALE'");
+    expect(proposalCall?.[1]).toContain(JSON.stringify({
       state: 'STALE', stalenessReviewId: aclId, lastEvidenceAt: '2026-01-01T00:00:00Z',
     }));
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('owner_notification_event_id=CASE WHEN owner_notification_status='))).toBe(true);
     expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
       action: 'MARK_STALE',
       payload: expect.objectContaining({ proposalId: result.proposalId }),
