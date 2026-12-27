@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS business_cbb_staleness_review_history (
   CONSTRAINT fk_cbb_staleness_history_actor
     FOREIGN KEY (actor_user_id) REFERENCES users(id) ON DELETE RESTRICT,
   CONSTRAINT chk_cbb_staleness_history_action
-    CHECK (action IN ('OPENED','REOPENED','MARKED_STALE','RECONFIRMED','DISMISSED')),
+    CHECK (action IN ('OPENED','REOPENED','REFRESHED','MARKED_STALE','RECONFIRMED','DISMISSED')),
   CONSTRAINT chk_cbb_staleness_history_target_type
     CHECK (target_type IN ('ENTITY','RELATION','PROCESS','PROCESS_STEP','RULE','TERM','EXCEPTION')),
   CONSTRAINT chk_cbb_staleness_history_snapshot
@@ -99,16 +99,23 @@ BEGIN
     v_action := 'OPENED';
     v_from := NULL;
   ELSE
-    IF NEW.review_status IS NOT DISTINCT FROM OLD.review_status THEN RETURN NEW; END IF;
+    IF NEW.review_status IS NOT DISTINCT FROM OLD.review_status
+       AND NEW.review_version IS NOT DISTINCT FROM OLD.review_version THEN
+      RETURN NEW;
+    END IF;
     v_actor := COALESCE(NEW.reviewed_by,NULLIF(current_setting('app.user_id',true),'')::uuid);
     v_from := OLD.review_status;
-    v_action := CASE NEW.review_status
-      WHEN 'OPEN' THEN 'REOPENED'
-      WHEN 'MARKED_STALE' THEN 'MARKED_STALE'
-      WHEN 'RECONFIRMED' THEN 'RECONFIRMED'
-      WHEN 'DISMISSED' THEN 'DISMISSED'
-      ELSE 'REOPENED'
-    END;
+    IF NEW.review_status IS NOT DISTINCT FROM OLD.review_status THEN
+      v_action := 'REFRESHED';
+    ELSE
+      v_action := CASE NEW.review_status
+        WHEN 'OPEN' THEN 'REOPENED'
+        WHEN 'MARKED_STALE' THEN 'MARKED_STALE'
+        WHEN 'RECONFIRMED' THEN 'RECONFIRMED'
+        WHEN 'DISMISSED' THEN 'DISMISSED'
+        ELSE 'REOPENED'
+      END;
+    END IF;
   END IF;
   INSERT INTO public.business_cbb_staleness_review_history(
     tenant_id,factory_id,review_id,review_version,action,from_status,to_status,
@@ -124,7 +131,7 @@ $$;
 DROP TRIGGER IF EXISTS business_cbb_staleness_review_history_record
   ON business_cbb_staleness_reviews;
 CREATE TRIGGER business_cbb_staleness_review_history_record
-AFTER INSERT OR UPDATE OF review_status ON business_cbb_staleness_reviews
+AFTER INSERT OR UPDATE OF review_status,review_version ON business_cbb_staleness_reviews
 FOR EACH ROW EXECUTE FUNCTION factoryos_cbb_record_staleness_review_history();
 
 DROP TRIGGER IF EXISTS business_cbb_staleness_review_history_immutable
