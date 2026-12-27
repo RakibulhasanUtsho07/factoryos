@@ -1127,7 +1127,7 @@ export class CbbGovernanceService {
       const ownersResult = await client.query<DbRow>(
         `SELECT p.id::text AS process_id,p.blueprint_version_id::text AS process_version_id,
            p.name AS process_name,a.role_id::text AS role_id,r.code AS role_code,
-           COUNT(DISTINCT u.id)::int AS active_owner_members
+           COUNT(DISTINCT u.id) FILTER (WHERE u.id IS DISTINCT FROM $4::uuid)::int AS independent_owner_members
          FROM business_processes p
          LEFT JOIN business_acl a
            ON a.tenant_id=p.tenant_id AND a.factory_id=p.factory_id
@@ -1143,18 +1143,18 @@ export class CbbGovernanceService {
            AND p.blueprint_version_id=ANY($3::uuid[])
          GROUP BY p.id,p.blueprint_version_id,p.name,a.role_id,r.code
          ORDER BY p.blueprint_version_id,p.id,a.role_id`,
-        [scope.tenantId, scope.factoryId, [currentVersionId, dto.source_version_id]],
+        [scope.tenantId, scope.factoryId, [currentVersionId, dto.source_version_id], scope.userId],
       );
       const processOwnerCounts = new Map<string, number>();
       for (const row of ownersResult.rows) {
         const key = String(row.process_version_id) + ':' + String(row.process_id);
         processOwnerCounts.set(key, (processOwnerCounts.get(key) ?? 0) + 1);
-        if (!row.role_id || Number(row.active_owner_members) < 1) {
+        if (!row.role_id || Number(row.independent_owner_members) < 1) {
           throw new ConflictException({
             code: 'CBB_ROLLBACK_PROCESS_OWNER_UNASSIGNED',
             processId: String(row.process_id),
             processName: String(row.process_name),
-            message: 'Every affected process in both snapshots must have an OWNER ACL role with at least one active factory member',
+            message: 'Every affected process in both snapshots must have an OWNER ACL role with at least one active factory member other than the rollback requester',
           });
         }
       }
@@ -1253,6 +1253,9 @@ export class CbbGovernanceService {
            SELECT 1 FROM user_roles ur
            JOIN tenant_memberships tm ON tm.id=ur.membership_id
              AND tm.tenant_id=q.tenant_id AND tm.user_id=$3 AND tm.status='ACTIVE'
+           JOIN business_cbb_rollback_requests decision_request
+             ON decision_request.id=q.request_id AND decision_request.tenant_id=q.tenant_id
+            AND decision_request.factory_id=q.factory_id AND decision_request.requested_by<>tm.user_id
            JOIN users u ON u.id=tm.user_id AND u.status='ACTIVE'
            JOIN business_acl owner_acl ON owner_acl.tenant_id=q.tenant_id
              AND owner_acl.factory_id=q.factory_id AND owner_acl.role_id=q.role_id
@@ -1338,6 +1341,9 @@ export class CbbGovernanceService {
       }
       if (String(request.status) !== 'PENDING') {
         throw new ConflictException('Only pending rollback requests can receive owner decisions');
+      }
+      if (String(request.requested_by) === scope.userId) {
+        throw new ForbiddenException('The rollback requester cannot approve or reject their own request; an independent process OWNER must decide');
       }
       if (String(activeBlueprint.id) !== String(request.blueprint_id)
         || String(activeBlueprint.current_version_id) !== String(request.from_version_id)) {
