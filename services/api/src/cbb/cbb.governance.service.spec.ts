@@ -323,6 +323,8 @@ describe('CbbGovernanceService', () => {
     expect(candidateSql).toContain('a.last_evidence_at > COALESCE(r.last_evidence_at,t.created_at)');
     expect(candidateSql).toContain("l.link_type='SUPPORTS'");
     expect(candidateSql).toContain("rd.decision='ACCEPT'");
+    expect(candidateSql).toContain("rd.source_origin=CASE WHEN e.source_type='RESEARCH_DOCUMENT'");
+    expect(candidateSql).toContain('JOIN users active_owner ON active_owner.id=tm.user_id AND active_owner.status=\'ACTIVE\'');
     expect(candidateSql).toContain('NOT EXISTS (');
     const outboxCall = query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO outbox_events'));
     expect(outboxCall?.[0]).toContain("'CBB.STALENESS_RECONFIRM_REQUESTED'");
