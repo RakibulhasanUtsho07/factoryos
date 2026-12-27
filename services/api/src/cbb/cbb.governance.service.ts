@@ -682,18 +682,47 @@ export class CbbGovernanceService {
           [scope.tenantId,scope.factoryId,blueprint.id,blueprint.current_version_id,candidate.target_type,
             candidate.target_id,candidate.last_evidence_at,candidate.stale_threshold_days,candidate.policy_version,scope.userId],
         );
-        const review = reviewResult.rows[0];
+        let review = reviewResult.rows[0];
         if (!review) continue;
         refreshedCount += 1;
-        const reviewVersionChanged = candidate.prior_review_version !== null
-          && candidate.prior_review_version !== undefined
-          && Number(review.review_version) > Number(candidate.prior_review_version);
-        if (reviewVersionChanged) {
-          await this.supersedeOwnerReconfirmationRequests(client,scope,String(review.id),null,
-            'New accepted evidence or a changed freshness policy superseded the previous owner request.');
-        }
         const roleIds = Array.isArray(candidate.owner_role_ids) ? candidate.owner_role_ids.map(String) : [];
         const assignments: Array<string|null> = roleIds.length ? roleIds : [null];
+        const existingOwnerTasks = await client.query<DbRow>(
+          `SELECT owner_role_id::text AS owner_role_id
+           FROM business_cbb_owner_reconfirmation_requests
+           WHERE tenant_id=$1 AND factory_id=$2 AND staleness_review_id=$3
+             AND status IN ('PENDING','UNASSIGNED')
+           ORDER BY owner_role_id NULLS FIRST FOR UPDATE`,
+          [scope.tenantId,scope.factoryId,review.id],
+        );
+        const expectedAssignments = assignments.map(roleId=>roleId??'UNASSIGNED').sort();
+        const existingAssignments = existingOwnerTasks.rows.map(row=>String(row.owner_role_id??'UNASSIGNED')).sort();
+        const ownerAssignmentsChanged = existingAssignments.length>0
+          && (expectedAssignments.length!==existingAssignments.length
+            || expectedAssignments.some((roleId,index)=>roleId!==existingAssignments[index]));
+        const reviewVersionChangedAtUpsert = candidate.prior_review_version !== null
+          && candidate.prior_review_version !== undefined
+          && Number(review.review_version) > Number(candidate.prior_review_version);
+        if(ownerAssignmentsChanged && !reviewVersionChangedAtUpsert && String(review.review_status)==='OPEN') {
+          const bumped=await client.query<DbRow>(
+            `UPDATE business_cbb_staleness_reviews
+             SET review_version=review_version+1,owner_notification_event_id=NULL,
+                 owner_notification_status='PENDING',last_scanned_at=NOW()
+             WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 AND review_version=$4 AND review_status='OPEN'
+             RETURNING id::text AS id,review_status,review_version,owner_notification_event_id::text AS owner_notification_event_id,
+               owner_notification_status`,
+            [review.id,scope.tenantId,scope.factoryId,review.review_version],
+          );
+          if(!bumped.rows[0]) throw new ConflictException('CBB owner assignment changed while refreshing the staleness review');
+          review=bumped.rows[0];
+        }
+        const reviewVersionChanged = reviewVersionChangedAtUpsert || ownerAssignmentsChanged;
+        if (reviewVersionChanged) {
+          await this.supersedeOwnerReconfirmationRequests(client,scope,String(review.id),null,
+            ownerAssignmentsChanged
+              ? 'The active target OWNER assignment set changed; the previous owner tasks and notification were superseded.'
+              : 'New accepted evidence or a changed freshness policy superseded the previous owner request.');
+        }
         let targetRequestCount = 0;
         if (String(review.review_status)==='OPEN') {
           for (const roleId of assignments) {
