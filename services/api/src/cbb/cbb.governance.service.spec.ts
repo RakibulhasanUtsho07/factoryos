@@ -223,6 +223,7 @@ describe('CbbGovernanceService', () => {
       { rows: [{ current_version_id: versionId }] },
       { rows: [{ id: '90000000-0000-4000-8000-000000000001' }] },
       { rows: [{ id: aclId, review_status: 'MARKED_STALE', review_version: 3, reviewed_at: '2026-10-19T00:00:00Z' }] },
+      { rows: [] }, // pending owner reconfirmation requests superseded by reviewer decision
     );
     const result = await service.decideStaleness(
       { tenantId, factoryId, userId },
