@@ -212,6 +212,10 @@ export function createCbbGovernanceClient({ request }) {
       ]));
     },
 
+    async listStaleness() {
+      return sessionRequest(root + "/staleness");
+    },
+
     async listStalenessPolicies() {
       return sessionRequest(root + "/staleness/policies");
     },
