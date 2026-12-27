@@ -114,6 +114,79 @@ CREATE TABLE IF NOT EXISTS business_cbb_rollback_approvals (
 CREATE INDEX IF NOT EXISTS idx_cbb_rollback_approvals_request
   ON business_cbb_rollback_approvals (tenant_id,factory_id,request_id,decided_at);
 
+CREATE OR REPLACE FUNCTION factoryos_cbb_guard_rollback_approval_insert()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $
+DECLARE
+  v_actor UUID;
+  v_requester UUID;
+  v_role_id UUID;
+  v_process_id UUID;
+  v_request_status VARCHAR(20);
+BEGIN
+  v_actor := factoryos_current_user_id();
+  IF v_actor IS NULL OR NEW.approver_user_id IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_APPROVAL_ACTOR_MISMATCH'
+      USING ERRCODE='42501';
+  END IF;
+
+  SELECT r.requested_by,r.status,q.role_id,q.process_id
+    INTO v_requester,v_request_status,v_role_id,v_process_id
+  FROM business_cbb_rollback_owner_requirements q
+  JOIN business_cbb_rollback_requests r
+    ON r.id=q.request_id AND r.tenant_id=q.tenant_id AND r.factory_id=q.factory_id
+  WHERE q.id=NEW.requirement_id
+    AND q.request_id=NEW.request_id
+    AND q.tenant_id=NEW.tenant_id
+    AND q.factory_id=NEW.factory_id
+  FOR KEY SHARE OF r,q;
+
+  IF NOT FOUND OR v_request_status IS DISTINCT FROM 'PENDING' THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_APPROVAL_REQUEST_NOT_PENDING'
+      USING ERRCODE='23514';
+  END IF;
+
+  IF v_requester IS NOT DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_REQUESTER_CANNOT_APPROVE'
+      USING ERRCODE='42501';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM business_acl a
+    JOIN user_roles ur
+      ON ur.role_id=a.role_id
+     AND (ur.factory_id IS NULL OR ur.factory_id=NEW.factory_id)
+    JOIN tenant_memberships tm
+      ON tm.id=ur.membership_id
+     AND tm.tenant_id=NEW.tenant_id
+     AND tm.user_id=v_actor
+     AND tm.status='ACTIVE'
+    JOIN users u
+      ON u.id=tm.user_id AND u.status='ACTIVE'
+    WHERE a.tenant_id=NEW.tenant_id
+      AND a.factory_id=NEW.factory_id
+      AND a.role_id=v_role_id
+      AND a.target_type='PROCESS'
+      AND a.target_id=v_process_id
+      AND a.field_name IS NULL
+      AND a.access_level='OWNER'
+  ) THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_APPROVER_NOT_ACTIVE_PROCESS_OWNER'
+      USING ERRCODE='42501';
+  END IF;
+
+  RETURN NEW;
+END;
+$;
+
+DROP TRIGGER IF EXISTS business_cbb_rollback_approvals_actor_guard
+  ON business_cbb_rollback_approvals;
+CREATE TRIGGER business_cbb_rollback_approvals_actor_guard
+BEFORE INSERT ON business_cbb_rollback_approvals
+FOR EACH ROW EXECUTE FUNCTION factoryos_cbb_guard_rollback_approval_insert();
+
 CREATE OR REPLACE FUNCTION factoryos_cbb_guard_rollback_request_update()
 RETURNS TRIGGER
 LANGUAGE plpgsql
