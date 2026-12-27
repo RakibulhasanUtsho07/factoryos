@@ -142,6 +142,49 @@ BEGIN
 END;
 $$;
 
+-- Register this governance history relation explicitly. Migration 235 may
+-- already have added a generic fail-closed row when it ran earlier in the
+-- canonical manifest; replace only that generated placeholder, never a
+-- separately reviewed ownership/export decision.
+INSERT INTO factoryos_governance.tenant_relation_inventory (
+  schema_name,relation_name,scope_model,data_category,export_disposition,
+  erasure_disposition,audit_requirement,rationale
+) VALUES (
+  'public','business_cbb_staleness_review_history','DIRECT_TENANT_ID','UNREVIEWED',
+  'EXCLUDED','BLOCKED_UNREVIEWED','REVIEW_REQUIRED',
+  'Append-only CBB freshness review history records decision actors and immutable snapshots; it remains excluded from generic export and erasure pending a dedicated category policy.'
+)
+ON CONFLICT (schema_name,relation_name) DO UPDATE SET
+  scope_model=EXCLUDED.scope_model,
+  data_category=EXCLUDED.data_category,
+  export_disposition=EXCLUDED.export_disposition,
+  erasure_disposition=EXCLUDED.erasure_disposition,
+  audit_requirement=EXCLUDED.audit_requirement,
+  rationale=EXCLUDED.rationale
+WHERE factoryos_governance.tenant_relation_inventory.data_category='UNREVIEWED'
+  AND factoryos_governance.tenant_relation_inventory.export_disposition='EXCLUDED'
+  AND factoryos_governance.tenant_relation_inventory.erasure_disposition='BLOCKED_UNREVIEWED';
+
+INSERT INTO factoryos_governance.tenant_relation_ownership_reviews (
+  schema_name,relation_name,ownership_class,evidence_type,evidence_detail,
+  scope_predicate,export_disposition,erasure_disposition,review_status
+) VALUES (
+  'public','business_cbb_staleness_review_history','DIRECT_TENANT','DIRECT_TENANT_COLUMN_AND_RLS',
+  'Migration 247 installs direct tenant RLS, an immutable review-history trigger and a dedicated read-only application-role grant.',
+  'tenant_id=public.factoryos_current_tenant_id()','EXCLUDED','BLOCKED_UNREVIEWED','VERIFIED'
+)
+ON CONFLICT (schema_name,relation_name) DO UPDATE SET
+  ownership_class=EXCLUDED.ownership_class,
+  evidence_type=EXCLUDED.evidence_type,
+  evidence_detail=EXCLUDED.evidence_detail,
+  scope_predicate=EXCLUDED.scope_predicate,
+  export_disposition=EXCLUDED.export_disposition,
+  erasure_disposition=EXCLUDED.erasure_disposition,
+  review_status=EXCLUDED.review_status,
+  reviewed_at=clock_timestamp()
+WHERE factoryos_governance.tenant_relation_ownership_reviews.evidence_detail
+  LIKE 'Migration 235 discovered%';
+
 ALTER TABLE operational_notifications
   DROP CONSTRAINT IF EXISTS chk_operational_notification_category;
 ALTER TABLE operational_notifications
