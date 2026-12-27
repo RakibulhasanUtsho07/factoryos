@@ -275,7 +275,7 @@ describe('CbbGovernanceService', () => {
       }
       if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
       if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
-      if (sql.includes('SELECT role_id::text AS role_id,field_name,access_level FROM business_acl')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id,field_name,access_level')) return { rows: [] };
       if (sql.includes('SELECT role_id::text AS role_id FROM business_acl')) return { rows: [] };
       if (sql.includes('WITH targets AS')) {
         return { rows: [{
@@ -334,8 +334,12 @@ describe('CbbGovernanceService', () => {
     expect(candidateSql).toContain('NOT EXISTS (');
     const outboxCall = query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO outbox_events'));
     expect(outboxCall?.[0]).toContain("'CBB.STALENESS_RECONFIRM_REQUESTED'");
-    expect(outboxCall?.[1]).toContain(aclId);
-    expect(outboxCall?.[1]).toContain(5);
+    const outboxPayload = JSON.parse(String(outboxCall?.[1]?.[3]));
+    expect(outboxPayload).toEqual(expect.objectContaining({
+      staleness_review_id: aclId,
+      review_version: 5,
+      target_id: entityId,
+    }));
     const bindingCall = query.mock.calls.find(([sql]) => String(sql).includes('owner_notification_event_id=$1::uuid'));
     expect(bindingCall?.[1]).toEqual([eventId, aclId, tenantId, factoryId, 5]);
     expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
@@ -384,7 +388,7 @@ describe('CbbGovernanceService', () => {
           owner_role_ids: [],
         }] };
       }
-      if (sql.includes('SELECT role_id::text AS role_id,field_name,access_level FROM business_acl')) {
+      if (sql.includes('SELECT role_id::text AS role_id,field_name,access_level')) {
         return { rows: [{ role_id: 'a1000000-0000-4000-8000-000000000099',
           field_name: null, access_level: 'OWNER' }] };
       }
@@ -633,8 +637,9 @@ describe('CbbGovernanceService', () => {
       }
       if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
       if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('SELECT role_id::text AS role_id,field_name,access_level')) return { rows: [] };
       if (sql.includes('SELECT role_id::text AS role_id FROM business_acl')) return { rows: [] };
-      if (sql.includes('SELECT role_id::text AS role_id,field_name,access_level FROM business_acl')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id,field_name,access_level')) return { rows: [] };
       if (sql.includes('INSERT INTO business_change_proposals')) {
         return { rows: [{ id: '90000000-0000-4000-8000-000000000001' }] };
       }
