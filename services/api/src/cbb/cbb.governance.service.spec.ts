@@ -73,7 +73,7 @@ describe('CbbGovernanceService', () => {
 
   it('redacts field-restricted attributes without hiding an otherwise visible target', async () => {
     query.mockImplementation(async (sql: string) => {
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3')) {
         return { rows: [{ target_id: entityId, target_type: 'ENTITY', role_id: roleId, field_name: 'description', access_level: 'READ' }] };
       }
@@ -274,7 +274,7 @@ describe('CbbGovernanceService', () => {
         return { rows: [{ id: blueprintId, current_version_id: versionId }] };
       }
       if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('SELECT role_id::text AS role_id FROM business_acl')) return { rows: [] };
       if (sql.includes('WITH targets AS')) {
         return { rows: [{
@@ -307,7 +307,7 @@ describe('CbbGovernanceService', () => {
           && sql.includes('owner_notification_event_id=$1::uuid')) return { rows: [{ id: aclId }] };
       if (sql.includes('SELECT id::text AS id FROM business_blueprints')
           && sql.includes("status='ACTIVE'")) return { rows: [{ id: blueprintId }] };
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('SELECT role_id::text AS role_id,target_type,target_id::text AS target_id')) return { rows: [] };
       throw new Error('Unexpected SQL in stale target reopen/notification scan test: ' + sql);
     });
@@ -348,7 +348,7 @@ describe('CbbGovernanceService', () => {
         return { rows: [{ id: blueprintId, current_version_id: versionId }] };
       }
       if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('SELECT role_id::text AS role_id FROM business_acl')) {
         return { rows: [{ role_id: 'a1000000-0000-4000-8000-000000000009' }] };
       }
@@ -558,7 +558,7 @@ describe('CbbGovernanceService', () => {
         return { rows: [{ id: blueprintId, current_version_id: versionId }] };
       }
       if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [{ role_id: roleId }] };
       if (sql.includes('SELECT role_id::text AS role_id FROM business_acl')) return { rows: [] };
       if (sql.includes('SELECT role_id::text AS role_id,field_name,access_level FROM business_acl')) return { rows: [] };
       if (sql.includes('INSERT INTO business_change_proposals')) {
@@ -919,7 +919,7 @@ describe('CbbGovernanceService', () => {
       if (sql.includes('SELECT b.id::text AS blueprint_id,b.current_version_id::text AS version_id')) {
         return { rows: [{ blueprint_id: blueprintId, version_id: versionId }] };
       }
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3 AND target_id=ANY($4::uuid[])')) {
         return { rows: [] };
       }
@@ -956,7 +956,7 @@ describe('CbbGovernanceService', () => {
       if (sql.includes('SELECT b.id::text AS blueprint_id,b.current_version_id::text AS version_id')) {
         return { rows: [{ blueprint_id: blueprintId, version_id: versionId }] };
       }
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3 AND target_id=ANY($4::uuid[])')) {
         if (values[2] === 'TERM') {
           return { rows: [{
@@ -1030,7 +1030,7 @@ describe('CbbGovernanceService', () => {
       if (sql.includes('SELECT id::text AS blueprint_id,current_version_id::text AS version_id FROM business_blueprints')) {
         return { rows: [{ blueprint_id: blueprintId, version_id: versionId }] };
       }
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3 AND target_id=ANY($4::uuid[])')) {
         return { rows: [] };
       }
@@ -1074,7 +1074,7 @@ describe('CbbGovernanceService', () => {
     const exceptionId = 'e6000000-0000-4000-8000-000000000001';
     query.mockImplementation(async (sql: string) => {
       if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId, version_id: versionId }] };
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3 AND target_id=ANY($4::uuid[])')) return { rows: [] };
       if (sql.includes('FROM business_entities e')) return { rows: [
         { id: entityId, name: 'Supplier', entity_type: 'VENDOR', state: 'VERIFIED', target_type: 'ENTITY' },
@@ -1109,7 +1109,7 @@ describe('CbbGovernanceService', () => {
     const hiddenEndpointId = 'e0000000-0000-4000-8000-000000000099';
     query.mockImplementation(async (sql: string) => {
       if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId, version_id: versionId }] };
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3 AND target_id=ANY($4::uuid[])')) return { rows: [] };
       if (sql.includes('FROM business_entities e')) return { rows: [{
         id: entityId, name: 'Visible supplier', entity_type: 'VENDOR', state: 'VERIFIED',
@@ -1129,7 +1129,7 @@ describe('CbbGovernanceService', () => {
   it('does not enumerate child targets when the active blueprint is hidden by blueprint ACL', async () => {
     query.mockImplementation(async (sql: string, values?: unknown[]) => {
       if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId, version_id: versionId }] };
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3 AND target_id=ANY($4::uuid[])')) {
         return values?.[2] === 'BLUEPRINT' ? { rows: [{
           role_id: roleId, target_type: 'BLUEPRINT', target_id: blueprintId, field_name: null, access_level: 'READ',
@@ -1146,7 +1146,7 @@ describe('CbbGovernanceService', () => {
     const termId = 'e5000000-0000-4000-8000-000000000001';
     query.mockImplementation(async (sql: string, values?: unknown[]) => {
       if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId, version_id: versionId }] };
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3 AND target_id=ANY($4::uuid[])')) {
         if (values?.[2] === 'ENTITY') return { rows: [{
           role_id: roleId, target_type: 'ENTITY', target_id: entityId, field_name: null, access_level: 'READ',
@@ -1171,7 +1171,7 @@ describe('CbbGovernanceService', () => {
   it('returns allow-listed INTERNAL and reviewer-scoped RESTRICTED review events without raw payloads', async () => {
     query.mockImplementation(async (sql: string, values?: unknown[]) => {
       if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId }] };
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3')) return { rows: [] };
       if (sql.includes('FROM audit_events')) {
         expect(values?.[0]).toBe(tenantId);
@@ -1204,7 +1204,7 @@ describe('CbbGovernanceService', () => {
   it('filters target-specific audit events through active user object ACL', async () => {
     query.mockImplementation(async (sql: string, values?: unknown[]) => {
       if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId }] };
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3')) {
         return values?.[2] === 'ENTITY' ? { rows: [{
           role_id: roleId, target_type: 'ENTITY', target_id: entityId, field_name: null, access_level: 'READ',
@@ -1229,7 +1229,7 @@ describe('CbbGovernanceService', () => {
   it('projects useful access and terminology fields without returning the raw ACL payload', async () => {
     query.mockImplementation(async (sql: string, values?: unknown[]) => {
       if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId }] };
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3')) return { rows: [] };
       if (sql.includes('FROM audit_events')) return { rows: [{
         id: '85000000-0000-4000-8000-000000000001', actor_user_id: userId,
