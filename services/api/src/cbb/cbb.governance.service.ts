@@ -585,6 +585,7 @@ export class CbbGovernanceService {
                          COALESCE(r.last_reconfirmed_at,t.created_at))
                 < NOW() - (COALESCE(p.stale_after_days,90) * INTERVAL '1 day')
           )
+          OR r.review_status='OPEN'
           OR (
             t.target_state='STALE'
             AND r.review_status='MARKED_STALE'
