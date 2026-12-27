@@ -20,6 +20,7 @@ import {
   OrderCreatedConsumer,
 } from './order-created.consumer';
 import {
+  CbbStalenessNotificationConsumer,
   EhsLifecycleNotificationConsumer,
   UtilityThresholdNotificationConsumer,
 } from '../notifications/notification-outbox.consumers';
@@ -41,12 +42,14 @@ export class OutboxConsumerRegistry {
     private readonly orderCreatedConsumer: OrderCreatedConsumer,
     @Optional() private readonly utilityThresholdNotificationConsumer?: UtilityThresholdNotificationConsumer,
     @Optional() private readonly ehsLifecycleNotificationConsumer?: EhsLifecycleNotificationConsumer,
+    @Optional() private readonly cbbStalenessNotificationConsumer?: CbbStalenessNotificationConsumer,
   ) {
     this.register(this.orderCreatedConsumer);
     // Keep tests and legacy isolated consumers compatible; Nest injects these
     // providers in the full application module and registers both event types.
     if (this.utilityThresholdNotificationConsumer) this.register(this.utilityThresholdNotificationConsumer);
     if (this.ehsLifecycleNotificationConsumer) this.register(this.ehsLifecycleNotificationConsumer);
+    if (this.cbbStalenessNotificationConsumer) this.register(this.cbbStalenessNotificationConsumer);
   }
 
   private register(
