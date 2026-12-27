@@ -151,6 +151,8 @@ BEGIN
      OR position('pg_advisory_xact_lock' IN pg_get_functiondef(
        'public.factoryos_cbb_guard_rollback_approval_insert()'::regprocedure))=0
      OR position('FOR SHARE OF a,ur,tm,u' IN pg_get_functiondef(
+       'public.factoryos_cbb_guard_rollback_approval_insert()'::regprocedure))=0
+     OR position('FOR SHARE OF r,q' IN pg_get_functiondef(
        'public.factoryos_cbb_guard_rollback_approval_insert()'::regprocedure))=0 THEN
     RAISE EXCEPTION 'CBB_ROLLBACK_APPROVAL_ACTOR_AND_OWNER_GUARD_MISSING';
   END IF;
