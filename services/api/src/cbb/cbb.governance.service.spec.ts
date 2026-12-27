@@ -265,24 +265,45 @@ describe('CbbGovernanceService', () => {
     expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_blueprint_versions'))).toBe(false);
   });
 
-  it('uses per-type defaults, accepted supporting evidence and a durable owner inbox request during staleness scan', async () => {
+  it('reopens a MARKED_STALE target only after newer accepted SUPPORTS evidence and binds one versioned owner outbox event', async () => {
+    const eventId = 'd0000000-0000-4000-8000-000000000008';
+    const requestId = 'd0000000-0000-4000-8000-000000000009';
     query.mockImplementation(async (sql: string) => {
-      if (sql.includes('WITH targets AS')) return { rows: [{
-        target_type: 'ENTITY', target_id: entityId, created_at: '2026-01-01T00:00:00Z',
-        last_evidence_at: null, stale_threshold_days: 90, policy_version: 0,
-        last_reconfirmed_at: null, owner_role_ids: [],
-      }] };
+      if (sql.includes('SELECT id::text AS id,current_version_id::text AS current_version_id')
+          && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      }
+      if (sql.includes('WITH targets AS')) {
+        return { rows: [{
+          target_type: 'ENTITY', target_id: entityId, target_state: 'STALE',
+          created_at: '2025-11-01T00:00:00Z',
+          last_evidence_at: '2026-12-20T00:00:00Z',
+          stale_threshold_days: 90, policy_version: 0,
+          prior_review_id: aclId, prior_review_status: 'MARKED_STALE',
+          prior_review_version: 4, prior_review_evidence_at: '2026-11-01T00:00:00Z',
+          last_reconfirmed_at: null, prior_notification_event_id: null,
+          prior_notification_status: 'NOT_REQUESTED', owner_role_ids: [],
+        }] };
+      }
       if (sql.includes('INSERT INTO business_cbb_staleness_reviews')) {
-        return { rows: [{ id: aclId, review_status: 'OPEN', review_version: 1 }] };
+        return { rows: [{
+          id: aclId, review_status: 'OPEN', review_version: 5,
+          owner_notification_event_id: null, owner_notification_status: 'PENDING',
+        }] };
       }
+      if (sql.includes('UPDATE business_cbb_owner_reconfirmation_requests')) return { rows: [] };
       if (sql.includes('INSERT INTO business_cbb_owner_reconfirmation_requests')) {
-        return { rows: [{ id: 'd0000000-0000-4000-8000-000000000009', status: 'UNASSIGNED', request_version: 1 }] };
+        return { rows: [{ id: requestId, status: 'UNASSIGNED', request_version: 1 }] };
       }
-      if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId, current_version_id: versionId }] };
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
-      if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3')) return { rows: [] };
       if (sql.includes('INSERT INTO business_cbb_owner_reconfirmation_events')) return { rows: [] };
-      throw new Error('Unexpected SQL in staleness scan test: ' + sql);
+      if (sql.includes('INSERT INTO outbox_events')) return { rows: [{ event_id: eventId }] };
+      if (sql.includes('UPDATE business_cbb_staleness_reviews')
+          && sql.includes('owner_notification_event_id=$1::uuid')) return { rows: [{ id: aclId }] };
+      if (sql.includes('SELECT id::text AS id FROM business_blueprints')
+          && sql.includes("status='ACTIVE'")) return { rows: [{ id: blueprintId }] };
+      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id,target_type,target_id::text AS target_id')) return { rows: [] };
+      throw new Error('Unexpected SQL in stale target reopen/notification scan test: ' + sql);
     });
 
     const result = await service.scanStaleness({ tenantId, factoryId, userId });
@@ -291,12 +312,24 @@ describe('CbbGovernanceService', () => {
     expect(result.refreshedCount).toBe(1);
     expect(result.ownerRequestCount).toBe(1);
     expect(result.unassignedCount).toBe(1);
-    expect(query.mock.calls.find((call) => call[0].includes('WITH targets AS'))?.[0]).toContain('accepted_support');
-    expect(query.mock.calls.find((call) => call[0].includes('WITH targets AS'))?.[0]).toContain("l.link_type='SUPPORTS'");
-    expect(query.mock.calls.find((call) => call[0].includes('WITH targets AS'))?.[0]).toContain("rd.decision='ACCEPT'");
+    expect(result.notificationRequestCount).toBe(1);
+    const candidateSql = query.mock.calls.find(([sql]) => String(sql).includes('WITH targets AS'))?.[0] as string;
+    expect(candidateSql).toContain("state IN ('VERIFIED','INFERRED','STALE')");
+    expect(candidateSql).toContain("t.target_state='STALE'");
+    expect(candidateSql).toContain("r.review_status='MARKED_STALE'");
+    expect(candidateSql).toContain('a.last_evidence_at > COALESCE(r.last_evidence_at,t.created_at)');
+    expect(candidateSql).toContain("l.link_type='SUPPORTS'");
+    expect(candidateSql).toContain("rd.decision='ACCEPT'");
+    expect(candidateSql).toContain('NOT EXISTS (');
+    const outboxCall = query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO outbox_events'));
+    expect(outboxCall?.[0]).toContain("'CBB.STALENESS_RECONFIRM_REQUESTED'");
+    expect(outboxCall?.[1]).toContain(aclId);
+    expect(outboxCall?.[1]).toContain(5);
+    const bindingCall = query.mock.calls.find(([sql]) => String(sql).includes('owner_notification_event_id=$1::uuid'));
+    expect(bindingCall?.[1]).toEqual([eventId, aclId, tenantId, factoryId, 5]);
     expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
       action: 'SCAN_STALE_EVIDENCE',
-      payload: expect.objectContaining({ candidateCount: 1, refreshedCount: 1, ownerRequestCount: 1 }),
+      payload: expect.objectContaining({ candidateCount: 1, refreshedCount: 1, ownerRequestCount: 1, notificationRequestCount: 1 }),
     }));
   });
 
