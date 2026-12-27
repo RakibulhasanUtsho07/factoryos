@@ -273,6 +273,9 @@ describe('CbbGovernanceService', () => {
           && sql.includes("status='ACTIVE'")) {
         return { rows: [{ id: blueprintId, current_version_id: versionId }] };
       }
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id FROM business_acl')) return { rows: [] };
       if (sql.includes('WITH targets AS')) {
         return { rows: [{
           target_type: 'ENTITY', target_id: entityId, target_state: 'STALE',
