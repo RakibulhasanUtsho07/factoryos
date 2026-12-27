@@ -143,8 +143,9 @@ describe('NotificationInboxService outbox integration',()=>{
     };
     await expect(service.enqueueCbbStaleness(event)).resolves.toMatchObject({recipients:1,created:1});
     const insertCall=dbClient.query.mock.calls[2];
-    expect(String(insertCall[0])).toContain('CBB target has no active OWNER assignment');
-    expect(String(insertCall[0])).toContain('A Blueprint OWNER cannot perform the target-owner reconfirmation');
+    expect(String(insertCall[0])).toContain("'CBB_STALENESS'");
+    expect(String(insertCall[1]?.[7])).toContain('CBB target has no active OWNER assignment');
+    expect(String(insertCall[1]?.[8])).toContain('A Blueprint OWNER cannot perform the target-owner reconfirmation');
   });
 
   it('scopes inbox reads to the authenticated recipient and validates page size',async()=>{
