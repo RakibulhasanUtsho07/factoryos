@@ -476,15 +476,32 @@ export class CbbGovernanceService {
         [scope.tenantId,scope.factoryId,targetType],
       )).rows[0];
       if (!policy) throw new Error('CBB_STALENESS_POLICY_UPSERT_FAILED');
+      let supersededOpenReviewCount=0;
       if (result.rows[0]) {
+        const superseded=await client.query<DbRow>(
+          `UPDATE business_cbb_staleness_reviews
+           SET review_status='DISMISSED',review_version=review_version+1,
+               reviewed_by=$1,reviewed_at=NOW(),
+               review_reason='The freshness policy changed; this review and its owner tasks were superseded by the new policy version.',
+               owner_notification_event_id=NULL,owner_notification_status='NOT_REQUESTED'
+           WHERE tenant_id=$2 AND factory_id=$3 AND target_type=$4 AND review_status='OPEN'
+           RETURNING id::text AS id`,
+          [scope.userId,scope.tenantId,scope.factoryId,targetType],
+        );
+        for(const row of superseded.rows) {
+          await this.supersedeOwnerReconfirmationRequests(client,scope,String(row.id),null,
+            'The CBB target freshness policy changed; this owner task and any pending notification were superseded.');
+        }
+        supersededOpenReviewCount=superseded.rows.length;
         await this.auditService.recordWithClient(client, {
           tenantId:scope.tenantId,factoryId:scope.factoryId,actorUserId:scope.userId,
           eventType:'CBB_STALENESS',action:'UPDATE_STALENESS_POLICY',
           resourceType:'CBB_STALENESS_POLICY',resourceId:blueprint.id,
-          payload:{targetType,staleAfterDays:Number(policy.stale_after_days),policyVersion:Number(policy.policy_version)},
+          payload:{targetType,staleAfterDays:Number(policy.stale_after_days),policyVersion:Number(policy.policy_version),
+            supersededOpenReviewCount},
         });
       }
-      return policy;
+      return {...policy,supersededOpenReviewCount};
     });
   }
 
