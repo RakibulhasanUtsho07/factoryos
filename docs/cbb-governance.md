@@ -82,6 +82,7 @@ External links are explicit references, not a claim that the referenced order/KP
 The freshness owner notification uses an outbox event bound to the exact tenant/factory, blueprint/version, target, review version and review row. Delivery is idempotent and stale events are acknowledged without creating inbox entries. Recipients are active members of the exact target OWNER role. A Blueprint OWNER is fallback only when no target OWNER assignment exists; that notification is an assignment/escalation task and explicitly does not authorize target-owner reconfirmation. Missing active recipients leave the outbox event retryable. Delivery is in-app only; no email/SMS/push transport is claimed.
 
 The active Business Map and process/step retrieval paths suppress targets with OPEN or MARKED_STALE freshness reviews. Relations are suppressed when the relation itself or either endpoint entity is stale/open. The historic immutable graph snapshot remains unchanged until an independently reviewed and promoted versioned proposal materializes a state transition.
+AI context retrieval applies a 0.25 relevance factor before the top-100 context limit when an evidence revision has current independently ACCEPTed SUPPORTS links but every supported target has an OPEN/MARKED_STALE freshness review. Evidence with at least one current non-stale accepted target retains normal weight. The context package records the factor, stale target count and NORMAL/REDUCED freshness status so decision evidence preserves the retrieval rationale.
 
 ## Audited rollback
 
