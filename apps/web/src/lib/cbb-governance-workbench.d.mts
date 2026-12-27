@@ -67,6 +67,9 @@ export interface CbbGovernanceClient {
   listConflicts(query?: CbbConflictQuery): Promise<unknown>;
   listStaleness(): Promise<unknown>;
   listRollbackHistory(): Promise<unknown>;
+  listRollbackRequests(): Promise<unknown>;
+  createRollbackRequest(input: CbbCreateRollbackRequestInput): Promise<unknown>;
+  decideRollbackRequest(input: CbbDecideRollbackRequestInput): Promise<unknown>;
   listAuditEvents(query?: CbbAuditQuery): Promise<unknown>;
   rollbackToVersion(input: CbbRollbackInput): Promise<unknown>;
   createBusinessFeedback(input: CbbCreateBusinessFeedbackInput): Promise<unknown>;
@@ -246,7 +249,23 @@ export type CbbFeedbackSubjectType =
   | "BLUEPRINT" | "ENTITY" | "RELATION" | "PROCESS" | "PROCESS_STEP" | "RULE"
   | "TERM" | "EXCEPTION" | "CHANGE_PROPOSAL" | "CONFLICT" | "EVIDENCE";
 
+export interface CbbCreateRollbackRequestInput {
+  sourceVersionId: string;
+  expectedCurrentVersionId: string;
+  reason: string;
+  correlationId?: string;
+}
+
+export interface CbbDecideRollbackRequestInput {
+  requestId: string;
+  requirementId: string;
+  decision: "APPROVE" | "REJECT";
+  expectedVersion: number;
+  reason: string;
+}
+
 export interface CbbRollbackInput {
+  approvalRequestId: string;
   sourceVersionId: string;
   expectedCurrentVersionId: string;
   reason: string;

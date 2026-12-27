@@ -32,6 +32,7 @@ type PageData = {
   aliases: Row[];
   versions: Row[];
   rollbackHistory: Row[];
+  rollbackRequests: Row[];
   errors: string[];
 };
 type ConflictInput = { reason?: string; reference?: string; evidenceId?: string };
@@ -155,6 +156,7 @@ export default function BusinessModelGovernanceActionsPage() {
   const [rollbackReason, setRollbackReason] = useState("");
   const [rollbackCorrelation, setRollbackCorrelation] = useState("");
   const [rollbackAcknowledged, setRollbackAcknowledged] = useState(false);
+  const [rollbackApprovalReason, setRollbackApprovalReason] = useState("");
   const [feedbackSubjectType, setFeedbackSubjectType] = useState<CbbFeedbackSubjectType>("CONFLICT");
   const [feedbackSubjectId, setFeedbackSubjectId] = useState("");
   const [feedbackType, setFeedbackType] = useState("GOVERNANCE_FEEDBACK");
@@ -173,6 +175,7 @@ export default function BusinessModelGovernanceActionsPage() {
       client.listTerminology(),
       client.listVersions(),
       client.listRollbackHistory(),
+      client.listRollbackRequests(),
     ]).then((results) => {
       if (!live) return;
       const errors: string[] = [];
@@ -187,6 +190,8 @@ export default function BusinessModelGovernanceActionsPage() {
       if (results[3].status === "rejected") errors.push(errorText(results[3].reason));
       const rollbackItems = results[4].status === "fulfilled" ? records(results[4].value) : [];
       if (results[4].status === "rejected") errors.push(errorText(results[4].reason));
+      const rollbackRequestItems = results[5].status === "fulfilled" ? records(results[5].value) : [];
+      if (results[5].status === "rejected") errors.push(errorText(results[5].reason));
       setData({
         key: queryKey,
         conflicts: conflictItems,
@@ -196,6 +201,7 @@ export default function BusinessModelGovernanceActionsPage() {
         aliases: records(terminologyValue.aliases),
         versions: versionItems,
         rollbackHistory: rollbackItems,
+        rollbackRequests: rollbackRequestItems,
         errors,
       });
     });
@@ -395,22 +401,17 @@ export default function BusinessModelGovernanceActionsPage() {
   async function submitRollback(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!visibleData) {
-      setNotice({ tone: "error", message: "The current version register is not available. Refresh before attempting rollback." });
+      setNotice({ tone: "error", message: "The current version register is not available. Refresh before requesting rollback." });
       return;
     }
-    const current = visibleData.versions.find((version) =>
-      version.isCurrent === true || version.is_current === true);
+    const current = visibleData.versions.find((version) => version.isCurrent === true || version.is_current === true);
     const expectedCurrentVersionId = display(field(current ?? {}, "versionId", "version_id"), "");
-    if (!expectedCurrentVersionId) {
-      setNotice({ tone: "error", message: "The API has not identified a current blueprint version. Rollback is blocked." });
-      return;
-    }
-    if (!rollbackSourceVersion || rollbackSourceVersion === expectedCurrentVersionId) {
-      setNotice({ tone: "error", message: "Choose a historical version that is not the current version." });
+    if (!expectedCurrentVersionId || !rollbackSourceVersion || rollbackSourceVersion === expectedCurrentVersionId) {
+      setNotice({ tone: "error", message: "Choose a valid historical version; current version is unavailable or already selected." });
       return;
     }
     if (!rollbackAcknowledged) {
-      setNotice({ tone: "error", message: "Acknowledge the audited rollback effect before submitting." });
+      setNotice({ tone: "error", message: "Acknowledge the audited rollback effect before requesting owner approval." });
       return;
     }
     const reason = rollbackReason.trim();
@@ -418,26 +419,55 @@ export default function BusinessModelGovernanceActionsPage() {
       setNotice({ tone: "error", message: "Rollback reason must contain at least 10 characters." });
       return;
     }
-    const result = await runAction("rollback-version", () => client.rollbackToVersion({
-      sourceVersionId: rollbackSourceVersion,
-      expectedCurrentVersionId,
-      reason,
+    const result = await runAction("rollback-request", () => client.createRollbackRequest({
+      sourceVersionId: rollbackSourceVersion, expectedCurrentVersionId, reason,
       ...(rollbackCorrelation.trim() ? { correlationId: rollbackCorrelation.trim() } : {}),
     }), (value) => {
       const response = object(value);
-      const version = object(response.version);
-      const counts = object(response.counts);
-      return "Audited rollback completed. New active blueprint version: " + display(version.number)
-        + ". Restored " + display(counts.entities, "0") + " entities, "
-        + display(counts.relations, "0") + " relations and "
-        + display(counts.evidenceLinks, "0") + " evidence links.";
+      const required = Number(response.requirementCount ?? 0);
+      return required === 0
+        ? "Request approved automatically because neither snapshot contains a process; it is ready to execute."
+        : "Rollback request created. " + required + " process-owner approval(s) are required before execution.";
     });
     if (result !== null) {
-      setRollbackReason("");
-      setRollbackCorrelation("");
-      setRollbackAcknowledged(false);
-      setRollbackSourceVersion("");
+      setRollbackReason(""); setRollbackCorrelation(""); setRollbackAcknowledged(false); setRollbackSourceVersion("");
     }
+  }
+
+  async function decideRollbackOwnerRequest(requestRow: Row, requirement: Row, decision: "APPROVE" | "REJECT") {
+    const reason = rollbackApprovalReason.trim();
+    if (reason.length < 10) {
+      setNotice({ tone: "error", message: "Owner decision reason must contain at least 10 characters." });
+      return;
+    }
+    await runAction("rollback-owner-decision", () => client.decideRollbackRequest({
+      requestId: display(requestRow.id, ""), requirementId: display(requirement.id, ""),
+      decision, expectedVersion: Number(requestRow.version), reason,
+    }), (value) => {
+      const response = object(value);
+      return "Process-owner decision recorded. Request status: " + display(response.status) + ". ";
+    });
+    setRollbackApprovalReason("");
+  }
+
+  async function executeApprovedRollback(requestRow: Row) {
+    const requestId = display(requestRow.id, "");
+    const sourceVersionId = display(requestRow.restore_version_id, "");
+    const expectedCurrentVersionId = display(requestRow.from_version_id, "");
+    const reason = display(requestRow.reason, "");
+    if (!requestId || !sourceVersionId || !expectedCurrentVersionId || reason.length < 10) {
+      setNotice({ tone: "error", message: "The approved rollback request is incomplete. Execution is blocked." });
+      return;
+    }
+    await runAction("rollback-execute", () => client.rollbackToVersion({
+      approvalRequestId: requestId, sourceVersionId, expectedCurrentVersionId, reason,
+      ...(typeof requestRow.correlation_id === "string" && requestRow.correlation_id ? { correlationId: requestRow.correlation_id } : {}),
+    }), (value) => {
+      const response = object(value); const version = object(response.version); const counts = object(response.counts);
+      return "Owner-approved rollback executed. New active blueprint version: " + display(version.number)
+        + ". Restored " + display(counts.entities, "0") + " entities, " + display(counts.relations, "0")
+        + " relations and " + display(counts.evidenceLinks, "0") + " evidence links.";
+    });
   }
 
   async function submitFeedback(event: FormEvent<HTMLFormElement>) {
@@ -848,9 +878,9 @@ export default function BusinessModelGovernanceActionsPage() {
 
           {tab === "rollback" ? (
             <div className="space-y-5">
-              <Panel title="Audited blueprint rollback" description="Rollback creates a brand-new immutable active version cloned from a historical version. It does not delete the current version. The API checks the expected current version, blueprint target ACL and target-version membership inside one transaction.">
+              <Panel title="Audited blueprint rollback" description="Rollback is a two-step, owner-governed process. A request snapshots OWNER-role assignments across both the current and restore versions; every affected process owner must approve before a new immutable version can be created. The API rechecks the current version and owner assignments at execution.">
                 {!canReview ? (
-                  <p className="text-xs text-slate-500">Rollback requires <code>ai.business.review</code> and write access to the blueprint target.</p>
+                  <p className="text-xs text-slate-500">Requesting rollback requires <code>ai.business.review</code> and write access to the blueprint. Each affected process must have an OWNER ACL role with an active factory member who can approve.</p>
                 ) : (
                   <form className="space-y-4" onSubmit={submitRollback}>
                     <div className="grid gap-3 md:grid-cols-2">
@@ -887,10 +917,57 @@ export default function BusinessModelGovernanceActionsPage() {
                       <p className="text-xs text-slate-500">No historical version is available to restore for this factory.</p>
                     ) : null}
                     <button type="submit" className={DANGER} disabled={!currentVersionId || !rollbackSourceVersion || !rollbackAcknowledged || rollbackReason.trim().length < 10 || Boolean(busy)}>
-                      {busy === "rollback-version" ? "Creating audited rollback…" : "Create new version from history"}
+                      {busy === "rollback-request" ? "Creating owner approval request…" : "Request process-owner approval"}
                     </button>
                   </form>
                 )}
+              </Panel>
+              <Panel title="Process-owner approval queue" description="Every process in both snapshots must be covered by its assigned OWNER role. Only active members of that role can approve or reject; execution remains blocked until every requirement is approved.">
+                {visibleData?.rollbackRequests.length === 0 ? <p className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-500">No rollback approval requests are visible to this user.</p> : null}
+                <div className="space-y-3">
+                  {visibleData?.rollbackRequests.map((requestRow, requestIndex) => {
+                    const requirements = records(requestRow.requirements);
+                    const requestStatus = display(requestRow.status, "UNKNOWN");
+                    const requestKey = display(requestRow.id, String(requestIndex));
+                    const required = Number(requestRow.requirement_count ?? requirements.length);
+                    const approved = Number(requestRow.approved_count ?? requirements.filter((item) => item.decision === "APPROVE").length);
+                    return (
+                      <article key={requestKey} className="rounded-xl border border-slate-200 p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-xs font-semibold">Request {requestKey.slice(0, 8)}… · {approved}/{required} approvals</p>
+                          <span className="text-[10px] font-semibold text-slate-600">{requestStatus}</span>
+                        </div>
+                        <p className="mt-1 text-[10px] text-slate-500">Requested {dateTime(requestRow.requested_at)} · current version {display(requestRow.from_version_id, "").slice(0, 8)}…</p>
+                        <p className="mt-2 text-xs leading-5 text-slate-700">{display(requestRow.reason)}</p>
+                        {requirements.length > 0 ? <div className="mt-3 space-y-2">
+                          {requirements.map((requirement, requirementIndex) => {
+                            const decision = display(requirement.decision, "PENDING");
+                            return (
+                              <div key={display(requirement.id, String(requirementIndex))} className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div>
+                                    <p className="text-xs font-semibold">{display(requirement.processName)} · {display(requirement.roleCode, "OWNER")}</p>
+                                    <p className="text-[10px] text-slate-500">Process {display(requirement.processId, "").slice(0, 8)}… · snapshot {display(requirement.processVersionId, "").slice(0, 8)}…</p>
+                                  </div>
+                                  <span className="text-[10px] font-semibold">{decision}</span>
+                                </div>
+                                {requestStatus === "PENDING" && decision === "PENDING" && requirement.canApprove === true && canReview ? <div className="mt-2 flex flex-wrap gap-2">
+                                  <button type="button" className={PRIMARY} disabled={Boolean(busy) || rollbackApprovalReason.trim().length < 10} onClick={() => void decideRollbackOwnerRequest(requestRow, requirement, "APPROVE")}>Approve as process owner</button>
+                                  <button type="button" className={DANGER} disabled={Boolean(busy) || rollbackApprovalReason.trim().length < 10} onClick={() => void decideRollbackOwnerRequest(requestRow, requirement, "REJECT")}>Reject</button>
+                                </div> : null}
+                                {requirement.decisionReason ? <p className="mt-2 text-[10px] text-slate-500">Decision reason: {display(requirement.decisionReason)}</p> : null}
+                              </div>
+                            );
+                          })}
+                        </div> : <p className="mt-2 text-xs text-slate-500">No processes are present in either snapshot; no owner approvals were required.</p>}
+                        {requestStatus === "APPROVED" && canReview ? <button type="button" className={DANGER + " mt-3"} disabled={Boolean(busy)} onClick={() => void executeApprovedRollback(requestRow)}>{busy === "rollback-execute" ? "Executing approved rollback…" : "Execute owner-approved rollback"}</button> : null}
+                      </article>
+                    );
+                  })}
+                </div>
+                <FieldLabel label="Owner decision reason (10–2000 characters)">
+                  <textarea className={FIELD + " mt-1 min-h-20"} value={rollbackApprovalReason} onChange={(event) => setRollbackApprovalReason(event.target.value)} maxLength={2000} />
+                </FieldLabel>
               </Panel>
               <Panel title="Rollback audit history" description="Read-only history of previous rollback events. Actor identifiers are intentionally not displayed.">
                 {visibleData?.rollbackHistory.length === 0 ? <p className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-500">No rollback events recorded for this factory.</p> : null}

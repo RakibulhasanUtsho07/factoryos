@@ -394,12 +394,73 @@ export function createCbbGovernanceClient({ request }) {
       return sessionRequest(root + "/rollback-history");
     },
 
-    async rollbackToVersion({
+    async listRollbackRequests() {
+      return sessionRequest(root + "/versions/rollback-requests");
+    },
+
+    async createRollbackRequest({
       sourceVersionId: sourceVersionIdInput,
       expectedCurrentVersionId: expectedCurrentVersionIdInput,
       reason: reasonInput,
       correlationId: correlationIdInput,
     } = {}) {
+      const sourceVersionId = uuid(sourceVersionIdInput, "Rollback source version ID");
+      const expectedCurrentVersionId = uuid(expectedCurrentVersionIdInput, "Expected current version ID");
+      if (sourceVersionId === expectedCurrentVersionId) {
+        throw new Error("Rollback source version is already the current version.");
+      }
+      const reason = typeof reasonInput === "string" ? reasonInput.trim() : "";
+      if (reason.length < 10 || reason.length > 2000) {
+        throw new Error("Rollback reason must contain 10-2000 characters.");
+      }
+      const correlationId = correlationIdInput
+        ? uuid(correlationIdInput, "Rollback correlation ID")
+        : undefined;
+      return sessionRequest(root + "/versions/rollback-requests", {
+        method: "POST",
+        body: {
+          source_version_id: sourceVersionId,
+          expected_current_version_id: expectedCurrentVersionId,
+          reason,
+          ...(correlationId ? { correlation_id: correlationId } : {}),
+        },
+      });
+    },
+
+    async decideRollbackRequest({
+      requestId: requestIdInput,
+      requirementId: requirementIdInput,
+      decision: decisionInput,
+      expectedVersion: expectedVersionInput,
+      reason: reasonInput,
+    } = {}) {
+      const requestId = uuid(requestIdInput, "Rollback request ID");
+      const requirementId = uuid(requirementIdInput, "Rollback owner requirement ID");
+      const decision = enumValue(decisionInput, ["APPROVE", "REJECT"], "Rollback owner decision");
+      const expectedVersion = boundedInteger(expectedVersionInput, "Rollback request version", 1, 2147483647);
+      const reason = typeof reasonInput === "string" ? reasonInput.trim() : "";
+      if (reason.length < 10 || reason.length > 2000) {
+        throw new Error("Owner decision reason must contain 10-2000 characters.");
+      }
+      return sessionRequest(root + "/versions/rollback-requests/" + requestId + "/decision", {
+        method: "POST",
+        body: {
+          requirement_id: requirementId,
+          decision,
+          expected_version: expectedVersion,
+          reason,
+        },
+      });
+    },
+
+    async rollbackToVersion({
+      approvalRequestId: approvalRequestIdInput,
+      sourceVersionId: sourceVersionIdInput,
+      expectedCurrentVersionId: expectedCurrentVersionIdInput,
+      reason: reasonInput,
+      correlationId: correlationIdInput,
+    } = {}) {
+      const approvalRequestId = uuid(approvalRequestIdInput, "Approved rollback request ID");
       const sourceVersionId = uuid(sourceVersionIdInput, "Rollback source version ID");
       const expectedCurrentVersionId = uuid(expectedCurrentVersionIdInput, "Expected current version ID");
       if (sourceVersionId === expectedCurrentVersionId) {
@@ -413,6 +474,7 @@ export function createCbbGovernanceClient({ request }) {
       return sessionRequest(root + "/versions/rollback", {
         method: "POST",
         body: {
+          approval_request_id: approvalRequestId,
           source_version_id: sourceVersionId,
           expected_current_version_id: expectedCurrentVersionId,
           reason,
