@@ -213,23 +213,83 @@ export class NotificationInboxService {
     },{tenantId:c.tenantId,userId:null,requestId:event.id,traceId:c.correlationId});
   }
 
+  private currentCbbNotificationFence(alias:string) {
+    return `(
+      ${alias}.category <> 'CBB_STALENESS'
+      OR EXISTS (
+        SELECT 1 FROM business_cbb_staleness_reviews sr
+        WHERE sr.id=NULLIF(${alias}.payload->>'staleness_review_id','')::uuid
+          AND sr.tenant_id=${alias}.tenant_id AND sr.factory_id=${alias}.factory_id
+          AND sr.blueprint_id=NULLIF(${alias}.payload->>'blueprint_id','')::uuid
+          AND sr.blueprint_version_id=NULLIF(${alias}.payload->>'blueprint_version_id','')::uuid
+          AND sr.target_type=${alias}.payload->>'target_type'
+          AND sr.target_id=NULLIF(${alias}.payload->>'target_id','')::uuid
+          AND sr.review_version=NULLIF(${alias}.payload->>'review_version','')::integer
+          AND sr.review_status='OPEN'
+          AND sr.owner_notification_event_id=${alias}.source_event_id
+          AND sr.owner_notification_status='ENQUEUED'
+          AND (
+            (
+              COALESCE((${alias}.payload->>'is_target_owner')::boolean,FALSE)
+              AND EXISTS (
+                SELECT 1 FROM business_acl target_acl
+                JOIN roles r ON r.id=target_acl.role_id AND r.tenant_id=target_acl.tenant_id
+                JOIN user_roles ur ON ur.role_id=target_acl.role_id
+                JOIN tenant_memberships tm ON tm.id=ur.membership_id AND tm.user_id=${alias}.recipient_user_id
+                  AND tm.tenant_id=${alias}.tenant_id AND tm.status='ACTIVE'
+                JOIN users u ON u.id=tm.user_id AND u.status='ACTIVE'
+                WHERE target_acl.tenant_id=${alias}.tenant_id AND target_acl.factory_id=${alias}.factory_id
+                  AND target_acl.target_type=${alias}.payload->>'target_type'
+                  AND target_acl.target_id=NULLIF(${alias}.payload->>'target_id','')::uuid
+                  AND target_acl.field_name IS NULL AND target_acl.access_level='OWNER'
+                  AND ur.factory_id IS NULL OR ur.factory_id=${alias}.factory_id
+              )
+            )
+            OR (
+              NOT COALESCE((${alias}.payload->>'is_target_owner')::boolean,FALSE)
+              AND NOT EXISTS (
+                SELECT 1 FROM business_acl target_acl
+                WHERE target_acl.tenant_id=${alias}.tenant_id AND target_acl.factory_id=${alias}.factory_id
+                  AND target_acl.target_type=${alias}.payload->>'target_type'
+                  AND target_acl.target_id=NULLIF(${alias}.payload->>'target_id','')::uuid
+                  AND target_acl.field_name IS NULL AND target_acl.access_level='OWNER'
+              )
+              AND EXISTS (
+                SELECT 1 FROM business_acl blueprint_acl
+                JOIN roles r ON r.id=blueprint_acl.role_id AND r.tenant_id=blueprint_acl.tenant_id
+                JOIN user_roles ur ON ur.role_id=blueprint_acl.role_id
+                JOIN tenant_memberships tm ON tm.id=ur.membership_id AND tm.user_id=${alias}.recipient_user_id
+                  AND tm.tenant_id=${alias}.tenant_id AND tm.status='ACTIVE'
+                JOIN users u ON u.id=tm.user_id AND u.status='ACTIVE'
+                WHERE blueprint_acl.tenant_id=${alias}.tenant_id AND blueprint_acl.factory_id=${alias}.factory_id
+                  AND blueprint_acl.target_type='BLUEPRINT'
+                  AND blueprint_acl.target_id=NULLIF(${alias}.payload->>'blueprint_id','')::uuid
+                  AND blueprint_acl.field_name IS NULL AND blueprint_acl.access_level='OWNER'
+                  AND (ur.factory_id IS NULL OR ur.factory_id=${alias}.factory_id)
+              )
+            )
+          )
+      )
+    )`;
+  }
+
   async listInbox(c:NotificationContext,limitRaw?:number,status?:string){
     this.scope(c);
     const limit=limitRaw??50;
     if(!Number.isInteger(limit)||limit<1||limit>200)throw new BadRequestException('limit must be between 1 and 200');
     if(status&&!['UNREAD','ACKNOWLEDGED'].includes(status))throw new BadRequestException('Invalid notification status');
     const values:unknown[]=[c.tenantId,c.factoryId,c.userId];
-    const where=['tenant_id=$1::uuid','factory_id=$2::uuid','recipient_user_id=$3::uuid'];
+    const where=['n.tenant_id=$1::uuid','n.factory_id=$2::uuid','n.recipient_user_id=$3::uuid',this.currentCbbNotificationFence('n')];
     if(status){values.push(status);where.push(`status=$${values.length}`);}
     values.push(limit);
     const result=await this.database.query<Row>(
-      `SELECT id::text AS id,source_event_id::text AS source_event_id,source_event_type,aggregate_type,
-        aggregate_id::text AS aggregate_id,category,severity,title,body,action_required,status,
-        row_version::int AS row_version,payload,acknowledged_by_user_id::text AS acknowledged_by_user_id,
-        acknowledged_at::text AS acknowledged_at,last_change_reason,created_at::text AS created_at,
-        updated_at::text AS updated_at
-       FROM operational_notifications WHERE ${where.join(' AND ')}
-       ORDER BY CASE status WHEN 'UNREAD' THEN 0 ELSE 1 END,created_at DESC,id LIMIT $${values.length}`,
+      `SELECT n.id::text AS id,n.source_event_id::text AS source_event_id,n.source_event_type,n.aggregate_type,
+        n.aggregate_id::text AS aggregate_id,n.category,n.severity,n.title,n.body,n.action_required,n.status,
+        n.row_version::int AS row_version,n.payload,n.acknowledged_by_user_id::text AS acknowledged_by_user_id,
+        n.acknowledged_at::text AS acknowledged_at,n.last_change_reason,n.created_at::text AS created_at,
+        n.updated_at::text AS updated_at
+       FROM operational_notifications n WHERE ${where.join(' AND ')}
+       ORDER BY CASE n.status WHEN 'UNREAD' THEN 0 ELSE 1 END,n.created_at DESC,n.id LIMIT ${values.length}`,
       values,{tenantId:c.tenantId,userId:c.userId});
     return {items:result.rows};
   }
@@ -239,9 +299,9 @@ export class NotificationInboxService {
     const reason=this.requiredText(dto.reason,'reason',2000);
     return this.database.transaction(async client=>{
       const query=await client.query<Row>(
-        `SELECT id::text AS id,status,row_version::int AS row_version
-         FROM operational_notifications WHERE id=$1::uuid AND tenant_id=$2::uuid AND factory_id=$3::uuid
-           AND recipient_user_id=$4::uuid FOR UPDATE`,
+        `SELECT n.id::text AS id,n.status,n.row_version::int AS row_version
+         FROM operational_notifications n WHERE n.id=$1::uuid AND n.tenant_id=$2::uuid AND n.factory_id=$3::uuid
+           AND n.recipient_user_id=$4::uuid AND ${this.currentCbbNotificationFence('n')} FOR UPDATE OF n`,
         [id,c.tenantId,c.factoryId,c.userId]);
       const row=query.rows[0];
       if(!row)throw new NotFoundException('Operational notification was not found in this factory inbox');
