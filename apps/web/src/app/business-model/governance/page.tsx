@@ -28,6 +28,8 @@ type PageData = {
   conflicts: Row[];
   conflictTotal: number;
   staleness: Row[];
+  stalenessPolicies: Row[];
+  ownerInbox: Row[];
   canonicalTerms: Row[];
   aliases: Row[];
   versions: Row[];
@@ -127,9 +129,10 @@ export default function BusinessModelGovernanceActionsPage() {
   const [conflictInputs, setConflictInputs] = useState<Record<string, ConflictInput>>({});
   const [conflictHistory, setConflictHistory] = useState<HistoryState | null>(null);
   const [stalenessReasons, setStalenessReasons] = useState<Record<string, string>>({});
+  const [ownerReconfirmationReasons, setOwnerReconfirmationReasons] = useState<Record<string, string>>({});
+  const [policyDays, setPolicyDays] = useState<Record<string, string>>({});
   const [aliasReasons, setAliasReasons] = useState<Record<string, string>>({});
 
-  const [scanThreshold, setScanThreshold] = useState("90");
   const [scanSummary, setScanSummary] = useState<Row | null>(null);
   const [alias, setAlias] = useState("");
   const [canonicalTerm, setCanonicalTerm] = useState("");
@@ -176,6 +179,8 @@ export default function BusinessModelGovernanceActionsPage() {
       client.listVersions(),
       client.listRollbackHistory(),
       canReview ? client.listRollbackRequests() : Promise.resolve([]),
+      client.listStalenessPolicies(),
+      canReview ? client.listStalenessOwnerInbox() : Promise.resolve([]),
     ]).then((results) => {
       if (!live) return;
       const errors: string[] = [];
@@ -192,11 +197,17 @@ export default function BusinessModelGovernanceActionsPage() {
       if (results[4].status === "rejected") errors.push(errorText(results[4].reason));
       const rollbackRequests = results[5].status === "fulfilled" ? records(results[5].value) : [];
       if (results[5].status === "rejected") errors.push(errorText(results[5].reason));
+      const stalenessPolicies = results[6].status === "fulfilled" ? records(results[6].value) : [];
+      if (results[6].status === "rejected") errors.push(errorText(results[6].reason));
+      const ownerInbox = results[7].status === "fulfilled" ? records(results[7].value) : [];
+      if (results[7].status === "rejected") errors.push(errorText(results[7].reason));
       setData({
         key: queryKey,
         conflicts: conflictItems,
         conflictTotal: typeof conflictValue.total === "number" ? conflictValue.total : conflictItems.length,
         staleness: stalenessItems,
+        stalenessPolicies,
+        ownerInbox,
         canonicalTerms: records(terminologyValue.canonicalTerms),
         aliases: records(terminologyValue.aliases),
         versions: versionItems,
@@ -271,19 +282,50 @@ export default function BusinessModelGovernanceActionsPage() {
 
   async function runStalenessScan(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const threshold = Number(scanThreshold);
     await runAction("staleness-scan", async () => {
-      const result = await client.scanStaleness({ thresholdDays: threshold });
+      const result = await client.scanStaleness();
       setScanSummary(object(result));
       return result;
     }, (result) => {
       const value = object(result);
       return "Staleness scan completed: " + display(value.candidateCount, "0") + " visible candidate(s), "
-        + display(value.refreshedCount, "0") + " review record(s) created or refreshed.";
+        + display(value.ownerRequestCount, "0") + " owner task(s), "
+        + display(value.unassignedCount, "0") + " without an assigned OWNER role.";
     });
   }
 
-  async function decideStaleness(review: Row, action: "MARK_STALE" | "RECONFIRM" | "DISMISS") {
+  async function updateStalenessPolicy(policy: Row) {
+    const targetType = display(policy.target_type, "").toUpperCase();
+    const days = Number(policyDays[targetType] ?? policy.stale_after_days);
+    if (!Number.isInteger(days) || days < 1 || days > 3650) {
+      setNotice({ tone: "error", message: "Freshness window must be an integer from 1 to 3650 days." });
+      return;
+    }
+    await runAction("staleness-policy:" + targetType,
+      () => client.updateStalenessPolicy({ targetType: targetType as "ENTITY" | "RELATION" | "PROCESS" | "PROCESS_STEP" | "RULE" | "TERM" | "EXCEPTION", staleAfterDays: days }),
+      () => targetType + " freshness window saved as " + days + " days.");
+  }
+
+  async function decideOwnerReconfirmation(task: Row, action: "RECONFIRM" | "MARK_STALE") {
+    const id = display(task.id, "");
+    const reason = (ownerReconfirmationReasons[id] ?? "").trim();
+    if (reason.length < 10) {
+      setNotice({ tone: "error", message: "Owner decision reason must contain at least 10 characters." });
+      return;
+    }
+    await runAction(id + ":owner-reconfirmation", () => client.decideStalenessOwnerTask({
+      requestId: id,
+      action,
+      expectedRequestVersion: Number(task.request_version),
+      reason,
+    }), (result) => {
+      const value = object(result);
+      return "Owner decision recorded as " + display(value.status, action) + "."
+        + (value.proposalId ? " Pending STALE proposal " + display(value.proposalId).slice(0, 8) + "…" : "");
+    });
+  }
+
+  async function decideStaleness(review: Row, action: "MARK_STALE" | "DISMISS") {
     const id = display(review.id, "");
     const reason = (stalenessReasons[id] ?? "").trim();
     if (reason.length < 10) {
@@ -655,22 +697,86 @@ export default function BusinessModelGovernanceActionsPage() {
 
           {tab === "staleness" ? (
             <div className="space-y-5">
-              <Panel title="Evidence freshness scan" description="Scan the active blueprint for verified/inferred targets whose newest linked evidence is older than the selected threshold. This writes review records and an audit event." action={<span className="rounded-full border border-slate-200 px-2.5 py-1 text-[10px] font-semibold text-slate-600">Max 500 review rows</span>}>
+              <Panel title="Per-node evidence freshness policy" description="Each node type has its own window. The 90-day default applies until a Blueprint OWNER saves a factory-specific override. Only current, accepted SUPPORTS evidence counts toward freshness.">
+                <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  {(visibleData?.stalenessPolicies ?? []).map((policy) => {
+                    const type = display(policy.target_type, "UNKNOWN");
+                    const configured = Boolean(policy.configured);
+                    return (
+                      <div key={type} className="rounded-xl border border-slate-200 p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs font-bold text-slate-800">{type.replaceAll("_", " ")}</p>
+                          <span className="text-[10px] text-slate-500">{configured ? "Factory override" : "Default"}</span>
+                        </div>
+                        <div className="mt-2 flex items-end gap-2">
+                          <FieldLabel label="Stale after (days)">
+                            <input className={FIELD} type="number" min="1" max="3650" step="1"
+                              value={policyDays[type] ?? display(policy.stale_after_days, "90")}
+                              onChange={(event) => setPolicyDays((current) => ({ ...current, [type]: event.target.value }))}
+                              disabled={!canReview} />
+                          </FieldLabel>
+                          {canReview ? <button type="button" className={SECONDARY} disabled={Boolean(busy)}
+                            onClick={() => void updateStalenessPolicy(policy)}>Save</button> : null}
+                        </div>
+                        <p className="mt-2 text-[10px] text-slate-500">Policy version {display(policy.policy_version, "0")}</p>
+                      </div>
+                    );
+                  })}
+                </div>
+                {!canReview ? <p className="mt-3 text-xs text-slate-500">Policy changes require an exact Blueprint OWNER role.</p> : null}
+              </Panel>
+
+              <Panel title="Evidence freshness scan" description="Scan the active blueprint using each node type's configured window. Expired nodes create a durable owner-inbox task; this does not send an email or SMS.">
                 {canReview ? (
                   <form className="flex flex-wrap items-end gap-3" onSubmit={runStalenessScan}>
-                    <FieldLabel label="Stale threshold (days)">
-                      <input className={FIELD + " w-40"} type="number" min="1" max="3650" step="1" value={scanThreshold} onChange={(event) => setScanThreshold(event.target.value)} required />
-                    </FieldLabel>
                     <button type="submit" className={PRIMARY} disabled={Boolean(busy)}>{busy === "staleness-scan" ? "Scanning…" : "Run freshness scan"}</button>
                   </form>
                 ) : <p className="text-xs text-slate-500">Scanning and review decisions require <code>ai.business.review</code>.</p>}
                 {scanSummary ? (
                   <div className="mt-4 grid gap-3 sm:grid-cols-3">
                     <div className="rounded-lg border border-slate-200 p-3"><p className="text-[10px] uppercase text-slate-500">Candidates</p><p className="mt-1 text-xl font-bold">{display(scanSummary.candidateCount, "0")}</p></div>
-                    <div className="rounded-lg border border-slate-200 p-3"><p className="text-[10px] uppercase text-slate-500">Refreshed</p><p className="mt-1 text-xl font-bold">{display(scanSummary.refreshedCount, "0")}</p></div>
-                    <div className="rounded-lg border border-slate-200 p-3"><p className="text-[10px] uppercase text-slate-500">Threshold</p><p className="mt-1 text-xl font-bold">{display(scanSummary.thresholdDays)} days</p></div>
+                    <div className="rounded-lg border border-slate-200 p-3"><p className="text-[10px] uppercase text-slate-500">Owner tasks</p><p className="mt-1 text-xl font-bold">{display(scanSummary.ownerRequestCount, "0")}</p></div>
+                    <div className="rounded-lg border border-slate-200 p-3"><p className="text-[10px] uppercase text-slate-500">Unassigned nodes</p><p className="mt-1 text-xl font-bold">{display(scanSummary.unassignedCount, "0")}</p></div>
                   </div>
                 ) : null}
+              </Panel>
+
+              <Panel title="Owner reconfirmation inbox" description="Only an active member of the exact OWNER role assigned to the target can decide a pending task. Reconfirmation records a new attestation timestamp; marking stale creates a pending CBB change proposal.">
+                <div className="space-y-3">
+                  {(visibleData?.ownerInbox ?? []).length === 0 ? <p className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-500">No owner reconfirmation tasks are assigned to the current user or unassigned in this factory.</p> : null}
+                  {(visibleData?.ownerInbox ?? []).map((task) => {
+                    const id = display(task.id, "");
+                    const status = display(task.status, "UNKNOWN").toUpperCase();
+                    const canDecide = task.can_decide === true;
+                    return (
+                      <article key={id} className="rounded-xl border border-slate-200 p-4">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <p className="text-sm font-semibold">{display(task.target_type).replaceAll("_", " ")} · {display(task.target_id)}</p>
+                            <p className="mt-1 text-xs text-slate-500">Last accepted evidence {dateTime(task.last_evidence_at)} · policy window {display(task.stale_after_days)} day(s)</p>
+                            <p className="mt-1 text-[10px] text-slate-500">Requested {dateTime(task.requested_at)} · request version {display(task.request_version)}</p>
+                          </div>
+                          <Status value={status} />
+                        </div>
+                        <p className="mt-2 text-xs text-slate-600">{display(task.request_reason)}</p>
+                        {status === "UNASSIGNED" ? (
+                          <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">No active exact-target OWNER role is configured. Assign an OWNER grant in the CBB Access section, then run the freshness scan again.</p>
+                        ) : canDecide ? (
+                          <div className="mt-3 border-t border-slate-100 pt-3">
+                            <FieldLabel label="Owner decision reason (minimum 10 characters)">
+                              <textarea className={FIELD + " min-h-16"} value={ownerReconfirmationReasons[id] ?? ""} maxLength={2000}
+                                onChange={(event) => setOwnerReconfirmationReasons((current) => ({ ...current, [id]: event.target.value }))} />
+                            </FieldLabel>
+                            <div className="mt-3 flex flex-wrap gap-2">
+                              <button type="button" className={PRIMARY} onClick={() => void decideOwnerReconfirmation(task, "RECONFIRM")} disabled={Boolean(busy)}>Reconfirm as owner</button>
+                              <button type="button" className={DANGER} onClick={() => void decideOwnerReconfirmation(task, "MARK_STALE")} disabled={Boolean(busy)}>Mark stale (creates proposal)</button>
+                            </div>
+                          </div>
+                        ) : <p className="mt-3 text-xs text-slate-500">This request is not assigned to an OWNER role held by the current user.</p>}
+                      </article>
+                    );
+                  })}
+                </div>
               </Panel>
 
               <Panel title="Staleness review queue" description="OPEN reviews are version-fenced. MARK_STALE creates a pending CBB change proposal; it does not silently mutate the published blueprint.">
@@ -702,7 +808,6 @@ export default function BusinessModelGovernanceActionsPage() {
                             </FieldLabel>
                             <div className="mt-3 flex flex-wrap gap-2">
                               <button type="button" className={PRIMARY} onClick={() => void decideStaleness(review, "MARK_STALE")} disabled={Boolean(busy)}>Mark stale (creates proposal)</button>
-                              <button type="button" className={SECONDARY} onClick={() => void decideStaleness(review, "RECONFIRM")} disabled={Boolean(busy)}>Reconfirm</button>
                               <button type="button" className={DANGER} onClick={() => void decideStaleness(review, "DISMISS")} disabled={Boolean(busy)}>Dismiss review</button>
                             </div>
                           </div>

@@ -27,3 +27,17 @@ test("unreviewed major overrides remain absent", () => {
     assert.equal(Object.hasOwn(root.overrides ?? {}, name), false, `${name} must stay under explicit compatibility review`);
   }
 });
+
+test("production transitive overrides pin the patched package artifact", () => {
+  const name = "es-toolkit";
+  const version = "1.53.1";
+  const resolved = "https://registry.npmjs.org/es-toolkit/-/es-toolkit-1.53.1.tgz";
+  const integrity = "sha512-VhMc6IXmexu8iYFfL2aaAww6IvJTdHlqBLruLoEUs33YD4IcP5DdZcLOybMsMmmLsiy1c8PsiLsrM0DdIuuRUA==";
+  assert.equal(root.overrides?.[name], version, `${name} production override drifted`);
+  const entry = lock.packages?.[`node_modules/${name}`];
+  assert.ok(entry, `${name} lockfile entry missing`);
+  assert.equal(entry.version, version, `${name} locked version drifted`);
+  assert.equal(entry.resolved, resolved, `${name} resolved tarball drifted`);
+  assert.equal(entry.integrity, integrity, `${name} integrity drifted`);
+  assert.notEqual(entry.dev, true, `${name} must remain in the production dependency tree`);
+});

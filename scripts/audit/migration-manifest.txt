@@ -255,3 +255,4 @@ migrations/242_wms_reservation_traceability_allocation_remapping.sql
 migrations/243_utility_work_order_cost_allocations.sql
 migrations/244_cbb_evidence_review_decisions.sql
 migrations/245_cbb_owner_approved_rollback.sql
+migrations/246_cbb_configurable_staleness_owner_reconfirm.sql

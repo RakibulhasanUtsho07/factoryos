@@ -21,7 +21,7 @@ const EVIDENCE_LINK_TYPES = Object.freeze(["SUPPORTS", "CONTRADICTS", "SUPERSEDE
 const EVIDENCE_VISIBILITIES = Object.freeze(["INTERNAL", "RESTRICTED"]);
 const EVIDENCE_REVIEW_DECISIONS = Object.freeze(["ACCEPT", "REJECT", "REQUEST_REVISION"]);
 const CONFLICT_ACTIONS = Object.freeze(["RESOLVE", "DISMISS"]);
-const STALENESS_ACTIONS = Object.freeze(["MARK_STALE", "RECONFIRM", "DISMISS"]);
+const STALENESS_ACTIONS = Object.freeze(["MARK_STALE", "DISMISS"]);
 const TERMINOLOGY_ALIAS_ACTIONS = Object.freeze(["VERIFY", "MARK_STALE"]);
 const IMPACT_SOURCE_TYPES = Object.freeze(["ENTITY", "RELATION", "PROCESS", "PROCESS_STEP", "RULE", "TERM", "EXCEPTION"]);
 const IMPACT_TARGET_TYPES = Object.freeze(["PROCESS", "RULE", "TERM", "EXCEPTION", "KPI", "ORDER", "ANALYST_WORKFLOW", "SYSTEM", "OTHER"]);
@@ -214,6 +214,24 @@ export function createCbbGovernanceClient({ request }) {
 
     async listStaleness() {
       return sessionRequest(root + "/staleness");
+    },
+
+    async listStalenessPolicies() {
+      return sessionRequest(root + "/staleness/policies");
+    },
+
+    async updateStalenessPolicy({ targetType: targetTypeInput, staleAfterDays: staleAfterDaysInput } = {}) {
+      const targetType = enumValue(targetTypeInput, TARGET_TYPES.filter((value) => value !== "BLUEPRINT"), "Staleness target type");
+      if (!targetType) throw new Error("Staleness target type is required.");
+      const staleAfterDays = boundedInteger(staleAfterDaysInput, "Staleness policy days", 1, 3650);
+      return sessionRequest(root + "/staleness/policies/" + targetType, {
+        method: "PUT",
+        body: { stale_after_days: staleAfterDays },
+      });
+    },
+
+    async listStalenessOwnerInbox() {
+      return sessionRequest(root + "/staleness/owner-inbox");
     },
 
     async listTerminology({ search: searchInput } = {}) {
@@ -523,11 +541,25 @@ export function createCbbGovernanceClient({ request }) {
       });
     },
 
-    async scanStaleness({ thresholdDays: thresholdDaysInput } = {}) {
-      const thresholdDays = boundedInteger(thresholdDaysInput, "Staleness threshold days", 1, 3650);
-      return sessionRequest(root + "/staleness/scan", {
+    async scanStaleness() {
+      return sessionRequest(root + "/staleness/scan", { method: "POST", body: {} });
+    },
+
+    async decideStalenessOwnerTask({
+      requestId: requestIdInput,
+      action: actionInput,
+      expectedRequestVersion: expectedVersionInput,
+      reason: reasonInput,
+    } = {}) {
+      const requestId = uuid(requestIdInput, "Owner reconfirmation request ID");
+      const action = enumValue(actionInput, ["RECONFIRM", "MARK_STALE"], "Owner decision");
+      if (!action) throw new Error("Owner decision is required.");
+      const expectedRequestVersion = boundedInteger(expectedVersionInput, "Expected owner request version", 1, 2147483647);
+      const reason = typeof reasonInput === "string" ? reasonInput.trim() : "";
+      if (reason.length < 10 || reason.length > 2000) throw new Error("Owner decision reason must contain 10-2000 characters.");
+      return sessionRequest(root + "/staleness/owner-inbox/" + requestId + "/decision", {
         method: "POST",
-        body: { threshold_days: thresholdDays },
+        body: { action, expected_request_version: expectedRequestVersion, reason },
       });
     },
 
