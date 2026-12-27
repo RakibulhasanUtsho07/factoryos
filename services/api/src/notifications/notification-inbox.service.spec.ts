@@ -148,10 +148,29 @@ describe('NotificationInboxService outbox integration',()=>{
     expect(String(insertCall[1]?.[8])).toContain('A Blueprint OWNER cannot perform the target-owner reconfirmation');
   });
 
-  it('scopes inbox reads to the authenticated recipient and validates page size',async()=>{
+  it('scopes inbox reads to the authenticated recipient and fences superseded CBB owner notifications',async()=>{
     database.query.mockResolvedValueOnce({rows:[]} as never);
     await expect(service.listInbox(context,50,'UNREAD')).resolves.toEqual({items:[]});
     expect(database.query.mock.calls[0][1]).toEqual([TENANT,FACTORY,USER,'UNREAD',50]);
+    const sql=String(database.query.mock.calls[0][0]);
+    expect(sql).toContain("n.category <> 'CBB_STALENESS'");
+    expect(sql).toContain("sr.review_status='OPEN'");
+    expect(sql).toContain('sr.owner_notification_event_id=n.source_event_id');
+    expect(sql).toContain("sr.owner_notification_status='ENQUEUED'");
+    expect(sql).toContain("target_acl.access_level='OWNER'");
+    expect(sql).toContain("blueprint_acl.access_level='OWNER'");
     await expect(service.listInbox(context,201)).rejects.toThrow('limit must be between 1 and 200');
+  });
+
+  it('does not allow acknowledging a CBB notification after its review or owner assignment was superseded',async()=>{
+    dbClient.query.mockResolvedValueOnce({rows:[]} as never);
+    await expect(service.acknowledge(context,EVENT,{
+      expected_version:1,reason:'Acknowledge the notification after reviewing its assignment status.',
+    })).rejects.toThrow('Operational notification was not found in this factory inbox');
+    expect(dbClient.query).toHaveBeenCalledTimes(1);
+    const sql=String(dbClient.query.mock.calls[0][0]);
+    expect(sql).toContain("sr.review_status='OPEN'");
+    expect(sql).toContain('sr.owner_notification_event_id=n.source_event_id');
+    expect(sql).toContain("sr.owner_notification_status='ENQUEUED'");
   });
 });
