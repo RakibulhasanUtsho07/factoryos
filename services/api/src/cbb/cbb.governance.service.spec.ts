@@ -376,6 +376,10 @@ describe('CbbGovernanceService', () => {
     });
     const result = await service.updateStalenessPolicy({ tenantId, factoryId, userId }, 'PROCESS', 180);
     expect(result).toEqual(expect.objectContaining({ target_type: 'PROCESS', stale_after_days: 180, policy_version: 1 }));
+    const policyUpsert = query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO business_cbb_staleness_policies'));
+    expect(policyUpsert?.[0]).toContain('EXCLUDED.stale_after_days');
+    expect(policyUpsert?.[0]).not.toContain('EXCLUDED.stale_threshold_days');
+    expect(policyUpsert?.[1]).toEqual([tenantId, factoryId, 'PROCESS', 180, userId]);
     expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
       action: 'UPDATE_STALENESS_POLICY',
       payload: expect.objectContaining({ targetType: 'PROCESS', staleAfterDays: 180 }),
