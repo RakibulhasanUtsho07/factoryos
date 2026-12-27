@@ -675,7 +675,78 @@ export class AiRuntimeService {
         WHERE
           e.tenant_id = $1
           AND e.factory_id = $2
-          AND e.state = ANY($3::text[])
+          AND (
+            e.state = ANY($3::text[])
+            OR (
+              e.state = 'PROPOSED'
+              AND e.source_key IS NOT NULL
+              AND length(btrim(e.source_key)) > 0
+              AND NOT EXISTS (
+                SELECT 1 FROM business_evidence newer
+                WHERE newer.tenant_id=e.tenant_id AND newer.factory_id=e.factory_id
+                  AND newer.source_key=e.source_key AND newer.revision_no>e.revision_no
+              )
+              AND EXISTS (
+                SELECT 1
+                FROM business_evidence_review_decisions accepted
+                WHERE accepted.evidence_id=e.id
+                  AND accepted.tenant_id=e.tenant_id
+                  AND accepted.factory_id=e.factory_id
+                  AND accepted.revision_no=e.revision_no
+                  AND accepted.source_type=e.source_type
+                  AND accepted.visibility=e.visibility
+                  AND accepted.decision='ACCEPT'
+                  AND accepted.source_origin=CASE
+                    WHEN e.source_type='RESEARCH_DOCUMENT' OR e.metadata->>'origin'='RESEARCH_SOURCE_DOCUMENT'
+                    THEN 'RESEARCH_SOURCE_DOCUMENT' ELSE 'CBB_SOURCE' END
+                  AND (
+                    accepted.source_origin='CBB_SOURCE'
+                    OR (
+                      accepted.source_origin='RESEARCH_SOURCE_DOCUMENT'
+                      AND EXISTS (
+                        SELECT 1
+                        FROM research_sources rs
+                        JOIN research_source_documents doc
+                          ON doc.tenant_id=rs.tenant_id AND doc.source_id=rs.id
+                         AND doc.source_revision=rs.source_revision AND doc.rights_version=rs.rights_version
+                        JOIN research_source_document_content dc
+                          ON dc.tenant_id=doc.tenant_id AND dc.document_id=doc.id
+                        JOIN LATERAL (
+                          SELECT ac.id,ac.verification_status,ac.checked_by,
+                            ar.id AS review_id,ar.decision,ar.reviewed_by
+                          FROM research_source_authenticity_checks ac
+                          LEFT JOIN research_source_authenticity_reviews ar
+                            ON ar.tenant_id=ac.tenant_id AND ar.source_id=ac.source_id
+                           AND ar.authenticity_check_id=ac.id
+                          WHERE ac.tenant_id=rs.tenant_id AND ac.source_id=rs.id
+                            AND ac.source_revision=rs.source_revision AND ac.rights_version=rs.rights_version
+                          ORDER BY ac.checked_at DESC,ac.id DESC
+                          LIMIT 1
+                        ) latest_auth ON TRUE
+                        WHERE rs.id=NULLIF(e.metadata->>'researchSourceId','')::uuid
+                          AND rs.tenant_id=e.tenant_id AND rs.namespace='TENANT'
+                          AND rs.access_status='APPROVED'
+                          AND rs.license_status IN ('OPEN_ACCESS','LICENSED','USER_PROVIDED_AUTHORIZED')
+                          AND NULLIF(btrim(rs.rights_basis),'') IS NOT NULL
+                          AND rs.full_text_storage_allowed IS TRUE
+                          AND rs.source_revision=NULLIF(e.metadata->>'researchSourceRevision','')::integer
+                          AND rs.rights_version=NULLIF(e.metadata->>'researchRightsVersion','')::integer
+                          AND doc.id=NULLIF(e.metadata->>'researchDocumentId','')::uuid
+                          AND doc.storage_status='STORED'
+                          AND lower(doc.content_sha256)=lower(e.content_hash)
+                          AND lower(doc.content_sha256)=lower(e.metadata->'document'->>'contentSha256')
+                          AND lower(doc.extracted_text_sha256)=lower(e.metadata->'document'->>'extractedTextSha256')
+                          AND latest_auth.id=NULLIF(e.metadata->'authenticity'->>'checkId','')::uuid
+                          AND latest_auth.verification_status='VERIFIED'
+                          AND latest_auth.decision='ACCEPT'
+                          AND latest_auth.review_id IS NOT NULL
+                          AND latest_auth.checked_by IS DISTINCT FROM latest_auth.reviewed_by
+                      )
+                    )
+                  )
+              )
+            )
+          )
 
         ORDER BY
           retrieval_relevance_factor DESC,
