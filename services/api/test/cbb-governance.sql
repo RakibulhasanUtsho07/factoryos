@@ -67,6 +67,7 @@ BEGIN
     'business_cbb_rollback_request_insert_guard',
     'business_cbb_rollback_request_guard',
     'business_cbb_rollback_requests_no_delete',
+    'business_cbb_rollback_owner_requirement_insert_guard',
     'business_cbb_rollback_owner_requirements_immutable',
     'business_cbb_rollback_approvals_immutable',
     'business_cbb_rollback_approvals_actor_guard',
@@ -122,6 +123,15 @@ BEGIN
      OR position('CBB_ROLLBACK_APPROVED_INSERT_REQUIRES_EMPTY_OWNER_SNAPSHOT'
        IN pg_get_functiondef('public.factoryos_cbb_guard_rollback_request_insert()'::regprocedure))=0 THEN
     RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_INSERT_GUARD_MISSING';
+  END IF;
+
+  IF position('CBB_ROLLBACK_OWNER_REQUIREMENT_REQUESTER_ONLY'
+       IN pg_get_functiondef('public.factoryos_cbb_guard_rollback_owner_requirement_insert()'::regprocedure))=0
+     OR position('CBB_ROLLBACK_OWNER_REQUIREMENT_NOT_LIVE_INDEPENDENT_OWNER'
+       IN pg_get_functiondef('public.factoryos_cbb_guard_rollback_owner_requirement_insert()'::regprocedure))=0
+     OR position('cbb-acl-target:'
+       IN pg_get_functiondef('public.factoryos_cbb_guard_rollback_owner_requirement_insert()'::regprocedure))=0 THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_OWNER_REQUIREMENT_INSERT_GUARD_MISSING';
   END IF;
 
   IF position('blueprint_id' IN pg_get_constraintdef((
