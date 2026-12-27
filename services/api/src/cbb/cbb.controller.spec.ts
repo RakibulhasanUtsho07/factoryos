@@ -545,7 +545,45 @@ describe(
       expect(listAccessTargets).toHaveBeenCalledWith({ tenantId, factoryId, userId });
     });
 
-    it('lists rollback approval requests only in authenticated factory context', async () => {
+    it('exposes per-type staleness policy and owner inbox operations in the authenticated factory scope', async () => {
+      const policies = [{ target_type: 'PROCESS', stale_after_days: 180, configured: true }];
+      listStalenessPolicies.mockResolvedValue(policies);
+      await expect(controller.listCbbStalenessPolicies(request)).resolves.toBe(policies);
+      expect(listStalenessPolicies).toHaveBeenCalledWith(tenantId, factoryId, userId);
+
+      const policy = { target_type: 'PROCESS', stale_after_days: 180 };
+      updateStalenessPolicy.mockResolvedValue(policy);
+      await expect(controller.updateCbbStalenessPolicy(request, 'PROCESS', { stale_after_days: 180 })).resolves.toBe(policy);
+      expect(updateStalenessPolicy).toHaveBeenCalledWith({ tenantId, factoryId, userId }, 'PROCESS', 180);
+
+      const inbox = [{ id: 'd0000000-0000-4000-8000-000000000001', status: 'PENDING' }];
+      listStalenessOwnerInbox.mockResolvedValue(inbox);
+      await expect(controller.listCbbStalenessOwnerInbox(request)).resolves.toBe(inbox);
+      expect(listStalenessOwnerInbox).toHaveBeenCalledWith({ tenantId, factoryId, userId });
+
+      const scan = { candidateCount: 2 };
+      scanStaleness.mockResolvedValue(scan);
+      await expect(controller.scanCbbStaleness(request)).resolves.toBe(scan);
+      expect(scanStaleness).toHaveBeenCalledWith({ tenantId, factoryId, userId });
+    });
+
+    it('passes owner reconfirmation decisions through the authenticated factory scope', async () => {
+      const body = {
+        action: 'RECONFIRM',
+        expected_request_version: 1,
+        reason: 'Reviewed current operating evidence and confirm the node remains accurate.',
+      };
+      const result = { status: 'RECONFIRMED' };
+      decideOwnerReconfirmationRequest.mockResolvedValue(result);
+      await expect(controller.decideCbbOwnerReconfirmation(
+        request, 'd0000000-0000-4000-8000-000000000001', body,
+      )).resolves.toBe(result);
+      expect(decideOwnerReconfirmationRequest).toHaveBeenCalledWith(
+        { tenantId, factoryId, userId }, 'd0000000-0000-4000-8000-000000000001', body,
+      );
+    });
+
+  it('lists rollback approval requests only in authenticated factory context', async () => {
       const result = [{ id: proposalId, status: 'PENDING', requirements: [] }];
       listRollbackRequests.mockResolvedValue(result);
       await expect(controller.listCbbRollbackRequests(request)).resolves.toBe(result);
