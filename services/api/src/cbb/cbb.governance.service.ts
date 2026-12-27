@@ -492,6 +492,7 @@ export class CbbGovernanceService {
     this.validateScope(scope);
     const scan = await this.database.transaction({ tenantId: scope.tenantId, userId: scope.userId }, async (client: PoolClient) => {
       const blueprint = await this.currentBlueprint(client, scope, true);
+      await this.assertBlueprintReadableInClient(client,scope,blueprint.id);
       const candidates = await client.query<DbRow>(
         `WITH targets AS (
           SELECT 'ENTITY'::text target_type,id target_id,created_at,state::text AS target_state
@@ -1034,20 +1035,17 @@ export class CbbGovernanceService {
       );
       const review=selected.rows[0];
       if(!review) throw new NotFoundException('CBB staleness review was not found in this factory');
+      const blueprint=await this.currentBlueprint(client,scope,true);
+      if(blueprint.id!==String(review.blueprint_id)||blueprint.current_version_id!==String(review.blueprint_version_id)) {
+        throw new ConflictException({code:'CBB_STALENESS_SOURCE_VERSION_ADVANCED',message:'Rescan staleness against the active CBB blueprint version before deciding this review'});
+      }
+      await this.assertBlueprintReadableInClient(client,scope,blueprint.id);
       if(Number(review.review_version)!==dto.expected_version) throw new ConflictException({code:'CBB_STALENESS_VERSION_MISMATCH',currentVersion:Number(review.review_version)});
       if(String(review.review_status)!=='OPEN') throw new ConflictException('Only open staleness reviews may be decided');
       const targetType=String(review.target_type) as TargetType;
       await this.assertTargetWriteAccessInClient(client,scope,targetType,String(review.target_id),dto.action==='MARK_STALE'?['state']:[]);
       let proposalId:string|null=null;
       if(dto.action==='MARK_STALE') {
-        const current=await client.query<DbRow>(
-          `SELECT current_version_id::text AS current_version_id FROM business_blueprints
-           WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 AND status='ACTIVE' FOR SHARE`,
-          [review.blueprint_id,scope.tenantId,scope.factoryId],
-        );
-        if(String(current.rows[0]?.current_version_id??'')!==String(review.blueprint_version_id)) {
-          throw new ConflictException({code:'CBB_STALENESS_SOURCE_VERSION_ADVANCED',message:'Rescan staleness against the current CBB version before marking an item stale'});
-        }
         const proposal=await client.query<DbRow>(
           `INSERT INTO business_change_proposals
              (tenant_id,factory_id,blueprint_id,source_version_id,target_type,target_id,proposal_type,
@@ -2953,6 +2951,33 @@ export class CbbGovernanceService {
       [scope.tenantId,scope.factoryId,targetType,targetId,ownerRoleId],
     );
     if(!grants.rows.length) throw new ForbiddenException('The assigned OWNER role no longer owns this CBB target');
+  }
+
+  private async assertBlueprintReadableInClient(client:PoolClient,scope:Scope,blueprintId:string) {
+    await client.query(
+      'SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
+      [`cbb-acl-target:${scope.tenantId}:${scope.factoryId}:BLUEPRINT:${blueprintId}`],
+    );
+    const roles=await client.query<DbRow>(
+      `SELECT DISTINCT ur.role_id::text AS role_id
+       FROM tenant_memberships tm
+       JOIN user_roles ur ON ur.membership_id=tm.id
+       JOIN roles r ON r.id=ur.role_id AND r.tenant_id=tm.tenant_id
+       WHERE tm.tenant_id=$1 AND tm.user_id=$2 AND tm.status='ACTIVE'
+         AND (ur.factory_id IS NULL OR ur.factory_id=$3)
+       FOR SHARE OF tm,ur,r`,
+      [scope.tenantId,scope.userId,scope.factoryId],
+    );
+    const roleIds=[...new Set(roles.rows.map(row=>String(row.role_id)))];
+    const grants=await client.query<DbRow>(
+      `SELECT role_id::text AS role_id FROM business_acl
+       WHERE tenant_id=$1 AND factory_id=$2 AND target_type='BLUEPRINT'
+         AND target_id=$3 AND field_name IS NULL FOR SHARE`,
+      [scope.tenantId,scope.factoryId,blueprintId],
+    );
+    if(grants.rows.length && !grants.rows.some(row=>roleIds.includes(String(row.role_id)))) {
+      throw new NotFoundException('CBB blueprint was not found or is not visible to this role');
+    }
   }
 
   private async assertBlueprintOwnerAccessInClient(client: PoolClient, scope: Scope, blueprintId: string) {
