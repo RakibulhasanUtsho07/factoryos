@@ -152,27 +152,35 @@ BEGIN
       USING ERRCODE='42501';
   END IF;
 
-  IF NOT EXISTS (
-    SELECT 1
-    FROM business_acl a
-    JOIN user_roles ur
-      ON ur.role_id=a.role_id
-     AND (ur.factory_id IS NULL OR ur.factory_id=NEW.factory_id)
-    JOIN tenant_memberships tm
-      ON tm.id=ur.membership_id
-     AND tm.tenant_id=NEW.tenant_id
-     AND tm.user_id=v_actor
-     AND tm.status='ACTIVE'
-    JOIN users u
-      ON u.id=tm.user_id AND u.status='ACTIVE'
-    WHERE a.tenant_id=NEW.tenant_id
-      AND a.factory_id=NEW.factory_id
-      AND a.role_id=v_role_id
-      AND a.target_type='PROCESS'
-      AND a.target_id=v_process_id
-      AND a.field_name IS NULL
-      AND a.access_level='OWNER'
-  ) THEN
+  -- Serialize direct SQL approvals with process ACL mutations, then hold
+  -- the matching owner/membership rows stable through the approval insert.
+  PERFORM pg_advisory_xact_lock(hashtextextended(
+    'cbb-acl-target:' || NEW.tenant_id::text || ':' || NEW.factory_id::text ||
+    ':PROCESS:' || v_process_id::text, 0
+  ));
+
+  PERFORM 1
+  FROM business_acl a
+  JOIN user_roles ur
+    ON ur.role_id=a.role_id
+   AND (ur.factory_id IS NULL OR ur.factory_id=NEW.factory_id)
+  JOIN tenant_memberships tm
+    ON tm.id=ur.membership_id
+   AND tm.tenant_id=NEW.tenant_id
+   AND tm.user_id=v_actor
+   AND tm.status='ACTIVE'
+  JOIN users u
+    ON u.id=tm.user_id AND u.status='ACTIVE'
+  WHERE a.tenant_id=NEW.tenant_id
+    AND a.factory_id=NEW.factory_id
+    AND a.role_id=v_role_id
+    AND a.target_type='PROCESS'
+    AND a.target_id=v_process_id
+    AND a.field_name IS NULL
+    AND a.access_level='OWNER'
+  FOR SHARE OF a,ur,tm,u;
+
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'CBB_ROLLBACK_APPROVER_NOT_ACTIVE_PROCESS_OWNER'
       USING ERRCODE='42501';
   END IF;
