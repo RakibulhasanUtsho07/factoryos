@@ -64,6 +64,7 @@ BEGIN
     'business_terminology_alias_history_record',
     'business_terminology_alias_history_immutable',
     'business_cbb_rollback_events_immutable',
+    'business_cbb_rollback_request_insert_guard',
     'business_cbb_rollback_request_guard',
     'business_cbb_rollback_requests_no_delete',
     'business_cbb_rollback_owner_requirements_immutable',
@@ -102,8 +103,25 @@ BEGIN
   IF position('CBB_ROLLBACK_REQUEST_INVALID_TRANSITION'
       IN pg_get_functiondef('public.factoryos_cbb_guard_rollback_request_update()'::regprocedure)) = 0
      OR position('CBB_ROLLBACK_REQUEST_VERSION_MUST_ADVANCE'
+      IN pg_get_functiondef('public.factoryos_cbb_guard_rollback_request_update()'::regprocedure)) = 0
+     OR position('CBB_ROLLBACK_APPROVALS_INCOMPLETE'
+      IN pg_get_functiondef('public.factoryos_cbb_guard_rollback_request_update()'::regprocedure)) = 0
+     OR position('CBB_ROLLBACK_REJECTION_DECISION_REQUIRED'
+      IN pg_get_functiondef('public.factoryos_cbb_guard_rollback_request_update()'::regprocedure)) = 0
+     OR position('CBB_ROLLBACK_OWNER_SNAPSHOT_MISMATCH'
+      IN pg_get_functiondef('public.factoryos_cbb_guard_rollback_request_update()'::regprocedure)) = 0
+     OR position('CBB_ROLLBACK_APPROVER_NO_LONGER_ACTIVE_PROCESS_OWNER'
       IN pg_get_functiondef('public.factoryos_cbb_guard_rollback_request_update()'::regprocedure)) = 0 THEN
     RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_STATE_GUARD_MISSING';
+  END IF;
+
+  IF position('CBB_ROLLBACK_REQUEST_CREATOR_MISMATCH'
+       IN pg_get_functiondef('public.factoryos_cbb_guard_rollback_request_insert()'::regprocedure))=0
+     OR position('CBB_ROLLBACK_REQUESTER_LACKS_BLUEPRINT_WRITE_ACCESS'
+       IN pg_get_functiondef('public.factoryos_cbb_guard_rollback_request_insert()'::regprocedure))=0
+     OR position('CBB_ROLLBACK_APPROVED_INSERT_REQUIRES_EMPTY_OWNER_SNAPSHOT'
+       IN pg_get_functiondef('public.factoryos_cbb_guard_rollback_request_insert()'::regprocedure))=0 THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_INSERT_GUARD_MISSING';
   END IF;
 
   IF position('blueprint_id' IN pg_get_constraintdef((
