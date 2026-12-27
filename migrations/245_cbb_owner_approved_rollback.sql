@@ -117,7 +117,7 @@ CREATE INDEX IF NOT EXISTS idx_cbb_rollback_approvals_request
 CREATE OR REPLACE FUNCTION factoryos_cbb_guard_rollback_approval_insert()
 RETURNS TRIGGER
 LANGUAGE plpgsql
-AS $
+AS $cbb_rollback_approval_guard$
 DECLARE
   v_actor UUID;
   v_requester UUID;
@@ -187,7 +187,7 @@ BEGIN
 
   RETURN NEW;
 END;
-$;
+$cbb_rollback_approval_guard$;
 
 DROP TRIGGER IF EXISTS business_cbb_rollback_approvals_actor_guard
   ON business_cbb_rollback_approvals;
