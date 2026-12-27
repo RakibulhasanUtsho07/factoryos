@@ -309,6 +309,8 @@ describe('CbbGovernanceService', () => {
       if (sql.includes('SELECT id::text AS id FROM business_blueprints')
           && sql.includes("status='ACTIVE'")) return { rows: [{ id: blueprintId }] };
       if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id,field_name,access_level')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id,field_name,access_level')) return { rows: [] };
       if (sql.includes('SELECT role_id::text AS role_id,target_type,target_id::text AS target_id')) return { rows: [] };
       throw new Error('Unexpected SQL in stale target reopen/notification scan test: ' + sql);
     });
@@ -386,6 +388,7 @@ describe('CbbGovernanceService', () => {
         return { rows: [{ role_id: 'a1000000-0000-4000-8000-000000000099',
           field_name: null, access_level: 'OWNER' }] };
       }
+      if (sql.includes('SELECT role_id::text AS role_id FROM business_acl')) return { rows: [] };
       throw new Error('Unexpected SQL in hidden target scan test: ' + sql);
     });
     const result=await service.scanStaleness({tenantId,factoryId,userId});
@@ -406,6 +409,7 @@ describe('CbbGovernanceService', () => {
       if (sql.includes('INSERT INTO business_cbb_staleness_policies')) {
         return { rows: [{ target_type: 'PROCESS', stale_after_days: 180, policy_version: 1, updated_at: '2026-12-21T00:00:00Z' }] };
       }
+      if (sql.includes("UPDATE business_cbb_staleness_reviews") && sql.includes("review_status='DISMISSED'")) return { rows: [] };
       throw new Error('Unexpected SQL in policy update test: ' + sql);
     });
     const result = await service.updateStalenessPolicy({ tenantId, factoryId, userId }, 'PROCESS', 180);
