@@ -195,10 +195,133 @@ CREATE TRIGGER business_cbb_rollback_approvals_actor_guard
 BEFORE INSERT ON business_cbb_rollback_approvals
 FOR EACH ROW EXECUTE FUNCTION factoryos_cbb_guard_rollback_approval_insert();
 
+CREATE OR REPLACE FUNCTION factoryos_cbb_guard_rollback_request_insert()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $cbb_rollback_request_insert_guard$
+DECLARE
+  v_actor UUID;
+  v_has_blueprint_acl BOOLEAN;
+BEGIN
+  v_actor := factoryos_current_user_id();
+  IF v_actor IS NULL OR NEW.requested_by IS DISTINCT FROM v_actor THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_CREATOR_MISMATCH'
+      USING ERRCODE='42501';
+  END IF;
+
+  IF NEW.tenant_id IS DISTINCT FROM factoryos_current_tenant_id() THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_TENANT_CONTEXT_MISMATCH'
+      USING ERRCODE='42501';
+  END IF;
+
+  IF NEW.version IS DISTINCT FROM 1
+     OR NEW.status NOT IN ('PENDING','APPROVED')
+     OR NEW.executed_by IS NOT NULL
+     OR NEW.executed_at IS NOT NULL
+     OR NEW.to_version_id IS NOT NULL THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_INITIAL_STATE_INVALID'
+      USING ERRCODE='23514';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM tenant_memberships tm
+    JOIN users u ON u.id=tm.user_id AND u.status='ACTIVE'
+    WHERE tm.tenant_id=NEW.tenant_id
+      AND tm.user_id=v_actor
+      AND tm.status='ACTIVE'
+  ) THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_CREATOR_NOT_ACTIVE_TENANT_MEMBER'
+      USING ERRCODE='42501';
+  END IF;
+
+  -- The request must originate from the active blueprint's current version.
+  PERFORM 1
+  FROM business_blueprints b
+  WHERE b.id=NEW.blueprint_id
+    AND b.tenant_id=NEW.tenant_id
+    AND b.factory_id=NEW.factory_id
+    AND b.status='ACTIVE'
+    AND b.current_version_id=NEW.from_version_id
+  FOR SHARE OF b;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_REQUEST_BLUEPRINT_NOT_CURRENT'
+      USING ERRCODE='23514';
+  END IF;
+
+  -- Match the API's explicit-ACL rule: if blueprint object grants exist,
+  -- the requester must hold EDIT/OWNER; an ACL-free target keeps baseline IAM.
+  PERFORM pg_advisory_xact_lock(hashtextextended(
+    'cbb-acl-target:' || NEW.tenant_id::text || ':' || NEW.factory_id::text ||
+    ':BLUEPRINT:' || NEW.blueprint_id::text, 0
+  ));
+
+  SELECT EXISTS (
+    SELECT 1
+    FROM business_acl a
+    WHERE a.tenant_id=NEW.tenant_id
+      AND a.factory_id=NEW.factory_id
+      AND a.target_type='BLUEPRINT'
+      AND a.target_id=NEW.blueprint_id
+      AND a.field_name IS NULL
+  ) INTO v_has_blueprint_acl;
+
+  IF v_has_blueprint_acl AND NOT EXISTS (
+    SELECT 1
+    FROM business_acl a
+    JOIN user_roles ur
+      ON ur.role_id=a.role_id
+     AND (ur.factory_id IS NULL OR ur.factory_id=NEW.factory_id)
+    JOIN roles r
+      ON r.id=ur.role_id AND r.tenant_id=NEW.tenant_id
+    JOIN tenant_memberships tm
+      ON tm.id=ur.membership_id
+     AND tm.tenant_id=NEW.tenant_id
+     AND tm.user_id=v_actor
+     AND tm.status='ACTIVE'
+    JOIN users u
+      ON u.id=tm.user_id AND u.status='ACTIVE'
+    WHERE a.tenant_id=NEW.tenant_id
+      AND a.factory_id=NEW.factory_id
+      AND a.target_type='BLUEPRINT'
+      AND a.target_id=NEW.blueprint_id
+      AND a.field_name IS NULL
+      AND a.access_level IN ('EDIT','OWNER')
+  ) THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_REQUESTER_LACKS_BLUEPRINT_WRITE_ACCESS'
+      USING ERRCODE='42501';
+  END IF;
+
+  -- The no-owner fast path is legal only for truly empty process snapshots.
+  IF NEW.status='APPROVED' AND EXISTS (
+    SELECT 1
+    FROM business_processes p
+    WHERE p.tenant_id=NEW.tenant_id
+      AND p.factory_id=NEW.factory_id
+      AND p.blueprint_version_id IN (NEW.from_version_id,NEW.restore_version_id)
+  ) THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_APPROVED_INSERT_REQUIRES_EMPTY_OWNER_SNAPSHOT'
+      USING ERRCODE='42501';
+  END IF;
+
+  RETURN NEW;
+END;
+$cbb_rollback_request_insert_guard$;
+
+DROP TRIGGER IF EXISTS business_cbb_rollback_request_insert_guard
+  ON business_cbb_rollback_requests;
+CREATE TRIGGER business_cbb_rollback_request_insert_guard
+BEFORE INSERT ON business_cbb_rollback_requests
+FOR EACH ROW EXECUTE FUNCTION factoryos_cbb_guard_rollback_request_insert();
+
 CREATE OR REPLACE FUNCTION factoryos_cbb_guard_rollback_request_update()
 RETURNS TRIGGER
 LANGUAGE plpgsql
-AS $$
+AS $cbb_rollback_request_update_guard$
+DECLARE
+  v_process_id UUID;
+  v_approval RECORD;
 BEGIN
   IF ROW(
     NEW.tenant_id,NEW.factory_id,NEW.blueprint_id,NEW.from_version_id,NEW.restore_version_id,
@@ -228,9 +351,164 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'CBB_ROLLBACK_EXECUTION_FIELDS_FORBIDDEN';
   END IF;
+
+  IF OLD.status='PENDING' AND NEW.status IN ('APPROVED','REJECTED') THEN
+    -- Hold the same process-target advisory locks used by ACL changes and
+    -- the application decision path, in a deterministic order.
+    FOR v_process_id IN
+      SELECT DISTINCT p.id
+      FROM business_processes p
+      WHERE p.tenant_id=OLD.tenant_id
+        AND p.factory_id=OLD.factory_id
+        AND p.blueprint_version_id IN (OLD.from_version_id,OLD.restore_version_id)
+      ORDER BY p.id
+    LOOP
+      PERFORM pg_advisory_xact_lock(hashtextextended(
+        'cbb-acl-target:' || OLD.tenant_id::text || ':' || OLD.factory_id::text ||
+        ':PROCESS:' || v_process_id::text, 0
+      ));
+    END LOOP;
+
+    IF EXISTS (
+      SELECT 1
+      FROM business_processes p
+      WHERE p.tenant_id=OLD.tenant_id
+        AND p.factory_id=OLD.factory_id
+        AND p.blueprint_version_id IN (OLD.from_version_id,OLD.restore_version_id)
+        AND NOT EXISTS (
+          SELECT 1
+          FROM business_acl acl
+          WHERE acl.tenant_id=p.tenant_id
+            AND acl.factory_id=p.factory_id
+            AND acl.target_type='PROCESS'
+            AND acl.target_id=p.id
+            AND acl.field_name IS NULL
+            AND acl.access_level='OWNER'
+        )
+    ) THEN
+      RAISE EXCEPTION 'CBB_ROLLBACK_PROCESS_OWNER_REQUIRED'
+        USING ERRCODE='23514';
+    END IF;
+
+    -- The live OWNER assignment set must exactly match the immutable
+    -- request snapshot. Either kind of drift blocks approval/rejection.
+    IF EXISTS (
+      WITH live_owner_assignments AS (
+        SELECT DISTINCT p.id AS process_id,p.blueprint_version_id AS process_version_id,acl.role_id
+        FROM business_processes p
+        JOIN business_acl acl
+          ON acl.tenant_id=p.tenant_id
+         AND acl.factory_id=p.factory_id
+         AND acl.target_type='PROCESS'
+         AND acl.target_id=p.id
+         AND acl.field_name IS NULL
+         AND acl.access_level='OWNER'
+        WHERE p.tenant_id=OLD.tenant_id
+          AND p.factory_id=OLD.factory_id
+          AND p.blueprint_version_id IN (OLD.from_version_id,OLD.restore_version_id)
+      ),
+      captured_owner_assignments AS (
+        SELECT q.process_id,q.process_version_id,q.role_id
+        FROM business_cbb_rollback_owner_requirements q
+        WHERE q.request_id=OLD.id
+          AND q.tenant_id=OLD.tenant_id
+          AND q.factory_id=OLD.factory_id
+      )
+      SELECT 1 FROM (
+        SELECT process_id,process_version_id,role_id
+        FROM live_owner_assignments
+        EXCEPT
+        SELECT process_id,process_version_id,role_id
+        FROM captured_owner_assignments
+      ) missing_from_snapshot
+      UNION ALL
+      SELECT 1 FROM (
+        SELECT process_id,process_version_id,role_id
+        FROM captured_owner_assignments
+        EXCEPT
+        SELECT process_id,process_version_id,role_id
+        FROM live_owner_assignments
+      ) no_longer_live
+    ) THEN
+      RAISE EXCEPTION 'CBB_ROLLBACK_OWNER_SNAPSHOT_MISMATCH'
+        USING ERRCODE='23514';
+    END IF;
+
+    -- Recorded decisions remain valid only while each approver is an
+    -- active member of the exact OWNER role for that affected process.
+    FOR v_approval IN
+      SELECT q.process_id,q.role_id,a.approver_user_id
+      FROM business_cbb_rollback_approvals a
+      JOIN business_cbb_rollback_owner_requirements q
+        ON q.id=a.requirement_id
+       AND q.request_id=a.request_id
+       AND q.tenant_id=a.tenant_id
+       AND q.factory_id=a.factory_id
+      WHERE a.request_id=OLD.id
+        AND a.tenant_id=OLD.tenant_id
+        AND a.factory_id=OLD.factory_id
+      ORDER BY q.process_id,q.role_id
+    LOOP
+      PERFORM 1
+      FROM business_acl acl
+      JOIN user_roles ur
+        ON ur.role_id=acl.role_id
+       AND (ur.factory_id IS NULL OR ur.factory_id=OLD.factory_id)
+      JOIN tenant_memberships tm
+        ON tm.id=ur.membership_id
+       AND tm.tenant_id=OLD.tenant_id
+       AND tm.user_id=v_approval.approver_user_id
+       AND tm.status='ACTIVE'
+      JOIN users u
+        ON u.id=tm.user_id AND u.status='ACTIVE'
+      WHERE acl.tenant_id=OLD.tenant_id
+        AND acl.factory_id=OLD.factory_id
+        AND acl.role_id=v_approval.role_id
+        AND acl.target_type='PROCESS'
+        AND acl.target_id=v_approval.process_id
+        AND acl.field_name IS NULL
+        AND acl.access_level='OWNER'
+      FOR SHARE OF acl,ur,tm,u;
+
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'CBB_ROLLBACK_APPROVER_NO_LONGER_ACTIVE_PROCESS_OWNER'
+          USING ERRCODE='42501';
+      END IF;
+    END LOOP;
+
+    IF NEW.status='APPROVED' AND EXISTS (
+      SELECT 1
+      FROM business_cbb_rollback_owner_requirements q
+      LEFT JOIN business_cbb_rollback_approvals a
+        ON a.request_id=q.request_id
+       AND a.requirement_id=q.id
+       AND a.tenant_id=q.tenant_id
+       AND a.factory_id=q.factory_id
+      WHERE q.request_id=OLD.id
+        AND q.tenant_id=OLD.tenant_id
+        AND q.factory_id=OLD.factory_id
+        AND (a.id IS NULL OR a.decision IS DISTINCT FROM 'APPROVE')
+    ) THEN
+      RAISE EXCEPTION 'CBB_ROLLBACK_APPROVALS_INCOMPLETE'
+        USING ERRCODE='23514';
+    END IF;
+
+    IF NEW.status='REJECTED' AND NOT EXISTS (
+      SELECT 1
+      FROM business_cbb_rollback_approvals a
+      WHERE a.request_id=OLD.id
+        AND a.tenant_id=OLD.tenant_id
+        AND a.factory_id=OLD.factory_id
+        AND a.decision='REJECT'
+    ) THEN
+      RAISE EXCEPTION 'CBB_ROLLBACK_REJECTION_DECISION_REQUIRED'
+        USING ERRCODE='23514';
+    END IF;
+  END IF;
+
   RETURN NEW;
 END;
-$$;
+$cbb_rollback_request_update_guard$;
 
 DROP TRIGGER IF EXISTS business_cbb_rollback_request_guard ON business_cbb_rollback_requests;
 CREATE TRIGGER business_cbb_rollback_request_guard
