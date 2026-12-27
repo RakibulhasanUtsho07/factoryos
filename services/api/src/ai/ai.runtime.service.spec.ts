@@ -559,6 +559,8 @@ describe(
         expect(evidenceSelection?.[0]).toContain('retrieval_relevance_factor');
         expect(evidenceSelection?.[0]).toContain("l.link_type='SUPPORTS'");
         expect(evidenceSelection?.[0]).toContain("sr.review_status IN ('OPEN','MARKED_STALE')");
+        expect(evidenceSelection?.[0]).toContain("rd.source_origin=CASE WHEN e.source_type='RESEARCH_DOCUMENT'");
+        expect(evidenceSelection?.[0]).toContain('length(btrim(e.source_key))>0');
         expect(evidenceSelection?.[0]).toContain('ORDER BY');
       },
     );
