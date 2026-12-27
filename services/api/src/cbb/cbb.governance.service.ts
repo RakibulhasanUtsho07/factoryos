@@ -2937,6 +2937,7 @@ export class CbbGovernanceService {
     const roleRows=await client.query<DbRow>(
       `SELECT ur.role_id::text AS role_id
        FROM tenant_memberships tm JOIN user_roles ur ON ur.membership_id=tm.id
+       JOIN users u ON u.id=tm.user_id AND u.status='ACTIVE'
        JOIN roles r ON r.id=ur.role_id AND r.tenant_id=tm.tenant_id
        WHERE tm.tenant_id=$1 AND tm.user_id=$2 AND tm.status='ACTIVE'
          AND ur.role_id=$3 AND (ur.factory_id IS NULL OR ur.factory_id=$4)
@@ -2988,6 +2989,7 @@ export class CbbGovernanceService {
     const roles = await client.query<DbRow>(
       `SELECT ur.role_id::text AS role_id
        FROM tenant_memberships tm JOIN user_roles ur ON ur.membership_id=tm.id
+       JOIN users u ON u.id=tm.user_id AND u.status='ACTIVE'
        JOIN roles r ON r.id=ur.role_id AND r.tenant_id=tm.tenant_id
        WHERE tm.tenant_id=$1 AND tm.user_id=$2 AND tm.status='ACTIVE'
          AND (ur.factory_id IS NULL OR ur.factory_id=$3)
