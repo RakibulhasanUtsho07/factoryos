@@ -242,7 +242,7 @@ export class NotificationInboxService {
                   AND target_acl.target_type=${alias}.payload->>'target_type'
                   AND target_acl.target_id=NULLIF(${alias}.payload->>'target_id','')::uuid
                   AND target_acl.field_name IS NULL AND target_acl.access_level='OWNER'
-                  AND ur.factory_id IS NULL OR ur.factory_id=${alias}.factory_id
+                  AND (ur.factory_id IS NULL OR ur.factory_id=${alias}.factory_id)
               )
             )
             OR (
