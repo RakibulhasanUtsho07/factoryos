@@ -5,10 +5,12 @@ import type { PoolClient, QueryResultRow } from 'pg';
 import { isUUID } from 'class-validator';
 import { AuditService } from '../audit/audit.service';
 import { DatabaseService } from '../database/database.service';
+import { CbbEvidenceAdmissibilityService } from './cbb-evidence-admissibility.service';
 import type {
   CreateCbbImpactLinkDto, CreateCbbTerminologyAliasDto, DecideCbbStalenessDto,
   CreateCbbRollbackRequestDto, DecideCbbRollbackRequestDto,
   DecideCbbTerminologyAliasDto, GrantCbbAccessDto, RollbackCbbVersionDto,
+  DecideCbbOwnerReconfirmationDto,
 } from './dto/cbb-governance.dto';
 
 type DbRow = QueryResultRow & Record<string, unknown>;
@@ -30,6 +32,7 @@ export class CbbGovernanceService {
   constructor(
     private readonly database: DatabaseService,
     private readonly auditService: AuditService,
+    private readonly evidenceAdmissibilityService: CbbEvidenceAdmissibilityService,
   ) {}
 
 
@@ -419,6 +422,70 @@ export class CbbGovernanceService {
       return filtered[0] ?? null;
     }
     return value;
+  }
+
+  async listStalenessPolicies(tenantId: string, factoryId: string, userId: string) {
+    this.validateReadScope(tenantId, factoryId);
+    this.uuid(userId, 'userId');
+    if (!(await this.canReadActiveBlueprint(tenantId, factoryId, userId))) return [];
+    const result = await this.database.query<DbRow>(
+      `WITH target_types(target_type,sort_order) AS (
+         VALUES ('ENTITY',1),('RELATION',2),('PROCESS',3),('PROCESS_STEP',4),
+                ('RULE',5),('TERM',6),('EXCEPTION',7)
+       )
+       SELECT t.target_type,
+         COALESCE(p.stale_after_days,90) AS stale_after_days,
+         COALESCE(p.policy_version,0) AS policy_version,
+         (p.id IS NOT NULL) AS configured,
+         p.updated_at::text AS updated_at,
+         p.updated_by::text AS updated_by
+       FROM target_types t
+       LEFT JOIN business_cbb_staleness_policies p
+         ON p.tenant_id=$1 AND p.factory_id=$2 AND p.target_type=t.target_type
+       ORDER BY t.sort_order`,
+      [tenantId,factoryId], { tenantId },
+    );
+    return result.rows;
+  }
+
+  async updateStalenessPolicy(scope: Scope, targetType: string, staleAfterDays: number) {
+    this.validateScope(scope);
+    this.validateStalenessTargetType(targetType);
+    if (!Number.isInteger(staleAfterDays) || staleAfterDays < 1 || staleAfterDays > 3650) {
+      throw new BadRequestException('stale_after_days must be between 1 and 3650');
+    }
+    return this.database.transaction({ tenantId: scope.tenantId, userId: scope.userId }, async (client: PoolClient) => {
+      const blueprint = await this.currentBlueprint(client, scope, true);
+      await this.assertBlueprintOwnerAccessInClient(client, scope, blueprint.id);
+      const result = await client.query<DbRow>(
+        `INSERT INTO business_cbb_staleness_policies
+           (tenant_id,factory_id,target_type,stale_after_days,policy_version,created_by,updated_by)
+         VALUES ($1,$2,$3,$4,1,$5,$5)
+         ON CONFLICT (tenant_id,factory_id,target_type)
+         DO UPDATE SET stale_after_days=EXCLUDED.stale_after_days,
+           policy_version=business_cbb_staleness_policies.policy_version+1,
+           updated_by=EXCLUDED.updated_by
+         WHERE business_cbb_staleness_policies.stale_after_days IS DISTINCT FROM EXCLUDED.stale_after_days
+         RETURNING target_type,stale_after_days,policy_version,updated_at::text AS updated_at`,
+        [scope.tenantId,scope.factoryId,targetType,staleAfterDays,scope.userId],
+      );
+      const policy = result.rows[0] ?? (await client.query<DbRow>(
+        `SELECT target_type,stale_after_days,policy_version,updated_at::text AS updated_at
+         FROM business_cbb_staleness_policies
+         WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3`,
+        [scope.tenantId,scope.factoryId,targetType],
+      )).rows[0];
+      if (!policy) throw new Error('CBB_STALENESS_POLICY_UPSERT_FAILED');
+      if (result.rows[0]) {
+        await this.auditService.recordWithClient(client, {
+          tenantId:scope.tenantId,factoryId:scope.factoryId,actorUserId:scope.userId,
+          eventType:'CBB_STALENESS',action:'UPDATE_STALENESS_POLICY',
+          resourceType:'CBB_STALENESS_POLICY',resourceId:blueprint.id,
+          payload:{targetType,staleAfterDays:Number(policy.stale_after_days),policyVersion:Number(policy.policy_version)},
+        });
+      }
+      return policy;
+    });
   }
 
   async scanStaleness(scope: Scope) {
@@ -2696,6 +2763,34 @@ export class CbbGovernanceService {
       [scope.tenantId,scope.factoryId,targetType,targetId,ownerRoleId],
     );
     if(!grants.rows.length) throw new ForbiddenException('The assigned OWNER role no longer owns this CBB target');
+  }
+
+  private async assertBlueprintOwnerAccessInClient(client: PoolClient, scope: Scope, blueprintId: string) {
+    await client.query(
+      'SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
+      [`cbb-acl-target:${scope.tenantId}:${scope.factoryId}:BLUEPRINT:${blueprintId}`],
+    );
+    const roles = await client.query<DbRow>(
+      `SELECT ur.role_id::text AS role_id
+       FROM tenant_memberships tm JOIN user_roles ur ON ur.membership_id=tm.id
+       JOIN roles r ON r.id=ur.role_id AND r.tenant_id=tm.tenant_id
+       WHERE tm.tenant_id=$1 AND tm.user_id=$2 AND tm.status='ACTIVE'
+         AND (ur.factory_id IS NULL OR ur.factory_id=$3)
+       FOR SHARE OF tm,ur,r`,
+      [scope.tenantId, scope.userId, scope.factoryId],
+    );
+    const roleIds = [...new Set(roles.rows.map((row) => String(row.role_id)))];
+    if (!roleIds.length) throw new ForbiddenException('An active tenant role with explicit CBB Blueprint OWNER access is required');
+    const grants = await client.query<DbRow>(
+      `SELECT role_id::text AS role_id FROM business_acl
+       WHERE tenant_id=$1 AND factory_id=$2 AND target_type='BLUEPRINT'
+         AND target_id=$3 AND field_name IS NULL AND access_level='OWNER'
+         AND role_id=ANY($4::uuid[]) FOR SHARE`,
+      [scope.tenantId, scope.factoryId, blueprintId, roleIds],
+    );
+    if (!grants.rows.length) {
+      throw new ForbiddenException('CBB rollback approval requires an explicit OWNER grant on the active Blueprint');
+    }
   }
 
   private async assertTargetWriteAccessInClient(
