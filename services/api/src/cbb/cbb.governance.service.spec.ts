@@ -420,6 +420,42 @@ describe('CbbGovernanceService', () => {
     }));
   });
 
+  it('supersedes open owner tasks and notification bindings when a freshness policy version changes', async () => {
+    const reviewId='93000000-0000-4000-8000-000000000001';
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM business_blueprints") && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      }
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('FROM tenant_memberships tm JOIN user_roles ur')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('FROM business_acl') && sql.includes("target_type='BLUEPRINT'")) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('INSERT INTO business_cbb_staleness_policies')) {
+        return { rows: [{ target_type: 'PROCESS', stale_after_days: 365, policy_version: 2, updated_at: '2026-12-27T00:00:00Z' }] };
+      }
+      if (sql.includes("UPDATE business_cbb_staleness_reviews") && sql.includes("review_status='DISMISSED'")) {
+        return { rows: [{ id: reviewId }] };
+      }
+      if (sql.includes('UPDATE business_cbb_owner_reconfirmation_requests') && sql.includes("status IN ('PENDING','UNASSIGNED')")) {
+        return { rows: [{ id: aclId }] };
+      }
+      if (sql.includes('INSERT INTO business_cbb_owner_reconfirmation_events')) return { rows: [] };
+      throw new Error('Unexpected SQL in policy supersession test: ' + sql);
+    });
+    const result=await service.updateStalenessPolicy({tenantId,factoryId,userId},'PROCESS',365);
+    expect(result).toEqual(expect.objectContaining({
+      target_type:'PROCESS',stale_after_days:365,policy_version:2,supersededOpenReviewCount:1,
+    }));
+    const closeReview=query.mock.calls.find(([sql])=>String(sql).includes("review_status='DISMISSED'"));
+    expect(closeReview?.[0]).toContain('review_version=review_version+1');
+    expect(closeReview?.[0]).toContain('owner_notification_event_id=NULL');
+    expect(closeReview?.[0]).toContain("owner_notification_status='NOT_REQUESTED'");
+    expect(query.mock.calls.some(([sql])=>String(sql).includes("status IN ('PENDING','UNASSIGNED')"))).toBe(true);
+    expect(recordWithClient).toHaveBeenCalledWith(client,expect.objectContaining({
+      action:'UPDATE_STALENESS_POLICY',
+      payload:expect.objectContaining({supersededOpenReviewCount:1}),
+    }));
+  });
+
   it('rejects policy changes when the caller has no active explicit Blueprint OWNER grant', async () => {
     query.mockImplementation(async (sql: string) => {
       if (sql.includes("FROM business_blueprints") && sql.includes("status='ACTIVE'")) {
