@@ -488,7 +488,7 @@ describe(
                 source_timestamp: '2026-10-07T00:00:00.000Z',
                 evidence_grade: 'A',
                 confidence: '0.99',
-                state: 'VERIFIED',
+                state: 'PROPOSED',
                 content_hash: 'hash',
                 visibility: 'INTERNAL',
                 retrieval_relevance_factor: 0.25,
@@ -561,7 +561,18 @@ describe(
         expect(evidenceSelection?.[0]).toContain("sr.review_status IN ('OPEN','MARKED_STALE')");
         expect(evidenceSelection?.[0]).toContain("rd.source_origin=CASE WHEN e.source_type='RESEARCH_DOCUMENT'");
         expect(evidenceSelection?.[0]).toContain('length(btrim(e.source_key))>0');
+        expect(evidenceSelection?.[0]).toContain("e.state = 'PROPOSED'");
+        expect(evidenceSelection?.[0]).toContain("accepted.decision='ACCEPT'");
+        expect(evidenceSelection?.[0]).toContain("accepted.source_origin='RESEARCH_SOURCE_DOCUMENT'");
+        expect(evidenceSelection?.[0]).toContain("rs.access_status='APPROVED'");
+        expect(evidenceSelection?.[0]).toContain("rs.full_text_storage_allowed IS TRUE");
+        expect(evidenceSelection?.[0]).toContain("doc.storage_status='STORED'");
+        expect(evidenceSelection?.[0]).toContain("latest_auth.verification_status='VERIFIED'");
+        expect(evidenceSelection?.[0]).toContain('latest_auth.reviewed_by');
         expect(evidenceSelection?.[0]).toContain('ORDER BY');
+        expect(evidenceSelection?.[1]).toEqual([
+          tenantId,factoryId,['VERIFIED','INFERRED'],'blueprint-id','cbb-version-1',
+        ]);
       },
     );
 
