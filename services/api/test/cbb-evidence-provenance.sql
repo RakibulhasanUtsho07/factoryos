@@ -259,6 +259,14 @@ BEGIN
   END IF;
   IF position('RECONFIRMED' IN pg_get_functiondef(
        'public.factoryos_cbb_record_staleness_review_history()'::regprocedure))=0
+     OR position('REFRESHED' IN pg_get_functiondef(
+       'public.factoryos_cbb_record_staleness_review_history()'::regprocedure))=0
+     OR position('review_version' IN pg_get_triggerdef((
+       SELECT oid FROM pg_trigger
+       WHERE tgrelid='public.business_cbb_staleness_reviews'::regclass
+         AND tgname='business_cbb_staleness_review_history_record'
+         AND NOT tgisinternal
+     )))=0
      OR position('CBB_GOVERNANCE_HISTORY_IS_APPEND_ONLY' IN pg_get_functiondef(
        'public.factoryos_cbb_reject_governance_history_mutation()'::regprocedure))=0 THEN
     RAISE EXCEPTION 'CBB_STALENESS_HISTORY_FUNCTIONS_INCOMPLETE';
