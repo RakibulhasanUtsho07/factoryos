@@ -294,6 +294,9 @@ describe('CbbGovernanceService', () => {
           owner_notification_event_id: null, owner_notification_status: 'PENDING',
         }] };
       }
+      if (sql.includes('SELECT owner_role_id::text AS owner_role_id')) {
+        return { rows: [{ owner_role_id: null }] };
+      }
       if (sql.includes('UPDATE business_cbb_owner_reconfirmation_requests')) return { rows: [] };
       if (sql.includes('INSERT INTO business_cbb_owner_reconfirmation_requests')) {
         return { rows: [{ id: requestId, status: 'UNASSIGNED', request_version: 1 }] };
