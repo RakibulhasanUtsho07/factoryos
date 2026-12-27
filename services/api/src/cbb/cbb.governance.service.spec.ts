@@ -393,6 +393,15 @@ describe('CbbGovernanceService', () => {
           field_name: null, access_level: 'OWNER' }] };
       }
       if (sql.includes('SELECT role_id::text AS role_id FROM business_acl')) return { rows: [] };
+      if (sql.includes('SELECT id::text AS id FROM business_blueprints') && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId }] };
+      }
+      if (sql.includes('SELECT ur.role_id::text AS role_id') && sql.includes('FROM tenant_memberships tm')) {
+        return { rows: [{ role_id: roleId }] };
+      }
+      if (sql.includes('SELECT role_id::text AS role_id,target_type,target_id::text AS target_id')) {
+        return { rows: [] };
+      }
       throw new Error('Unexpected SQL in hidden target scan test: ' + sql);
     });
     const result=await service.scanStaleness({tenantId,factoryId,userId});
