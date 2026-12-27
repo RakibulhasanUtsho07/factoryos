@@ -462,10 +462,10 @@ export class CbbGovernanceService {
            (tenant_id,factory_id,target_type,stale_after_days,policy_version,created_by,updated_by)
          VALUES ($1,$2,$3,$4,1,$5,$5)
          ON CONFLICT (tenant_id,factory_id,target_type)
-         DO UPDATE SET stale_after_days=EXCLUDED.stale_threshold_days,
+         DO UPDATE SET stale_after_days=EXCLUDED.stale_after_days,
            policy_version=business_cbb_staleness_policies.policy_version+1,
            updated_by=EXCLUDED.updated_by
-         WHERE business_cbb_staleness_policies.stale_after_days IS DISTINCT FROM EXCLUDED.stale_threshold_days
+         WHERE business_cbb_staleness_policies.stale_after_days IS DISTINCT FROM EXCLUDED.stale_after_days
          RETURNING target_type,stale_after_days,policy_version,updated_at::text AS updated_at`,
         [scope.tenantId,scope.factoryId,targetType,staleAfterDays,scope.userId],
       );
