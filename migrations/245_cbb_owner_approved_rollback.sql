@@ -140,7 +140,7 @@ BEGIN
     AND q.request_id=NEW.request_id
     AND q.tenant_id=NEW.tenant_id
     AND q.factory_id=NEW.factory_id
-  FOR KEY SHARE OF r,q;
+  FOR SHARE OF r,q;
 
   IF NOT FOUND OR v_request_status IS DISTINCT FROM 'PENDING' THEN
     RAISE EXCEPTION 'CBB_ROLLBACK_APPROVAL_REQUEST_NOT_PENDING'
