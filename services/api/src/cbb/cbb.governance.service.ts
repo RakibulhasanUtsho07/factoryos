@@ -962,7 +962,7 @@ export class CbbGovernanceService {
           targetType,targetId,
         });
         const supporting=await client.query<DbRow>(
-          `SELECT e.id::text AS evidence_id,e.source_timestamp::text AS source_timestamp
+          `SELECT e.id::text AS evidence_id,COALESCE(e.source_timestamp,e.created_at)::text AS evidence_at
            FROM business_evidence_links l
            JOIN business_evidence e
              ON e.id=l.evidence_id AND e.tenant_id=l.tenant_id AND e.factory_id=l.factory_id
@@ -977,15 +977,15 @@ export class CbbGovernanceService {
                THEN 'RESEARCH_SOURCE_DOCUMENT' ELSE 'CBB_SOURCE' END
              AND e.state='PROPOSED'
              AND e.source_key IS NOT NULL AND length(btrim(e.source_key))>0
-             AND e.source_timestamp>COALESCE($7::timestamptz,$8::timestamptz)
-             AND e.source_timestamp>=NOW()-($9::integer*INTERVAL '1 day')
-             AND e.source_timestamp<=NOW()+INTERVAL '5 minutes'
+             AND COALESCE(e.source_timestamp,e.created_at)>COALESCE($7::timestamptz,$8::timestamptz)
+             AND COALESCE(e.source_timestamp,e.created_at)>=NOW()-($9::integer*INTERVAL '1 day')
+             AND COALESCE(e.source_timestamp,e.created_at)<=NOW()+INTERVAL '5 minutes'
              AND NOT EXISTS (
                SELECT 1 FROM business_evidence newer
                WHERE newer.tenant_id=e.tenant_id AND newer.factory_id=e.factory_id
                  AND newer.source_key=e.source_key AND newer.revision_no>e.revision_no
              )
-           ORDER BY e.source_timestamp DESC,e.created_at DESC,e.id DESC
+           ORDER BY COALESCE(e.source_timestamp,e.created_at) DESC,e.created_at DESC,e.id DESC
            LIMIT 1 FOR SHARE OF e`,
           [scope.tenantId,scope.factoryId,blueprint.id,blueprint.current_version_id,
             targetType,targetId,request.last_evidence_at??review.rows[0]?.last_evidence_at,
@@ -998,7 +998,7 @@ export class CbbGovernanceService {
           });
         }
         reconfirmedEvidenceId=String(supporting.rows[0].evidence_id);
-        reconfirmedEvidenceAt=String(supporting.rows[0].source_timestamp);
+        reconfirmedEvidenceAt=String(supporting.rows[0].evidence_at);
         if(String(target.state)==='STALE') {
           const proposal=await client.query<DbRow>(
             `INSERT INTO business_change_proposals
