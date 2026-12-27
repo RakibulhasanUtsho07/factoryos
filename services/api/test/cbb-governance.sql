@@ -222,5 +222,41 @@ BEGIN
       IN pg_get_functiondef('public.factoryos_cbb_require_owner_reconfirmation_event()'::regprocedure)) = 0 THEN
     RAISE EXCEPTION 'CBB_OWNER_RECONFIRMATION_EVENT_COMMIT_GUARD_MISSING';
   END IF;
+  -- The restricted runtime identity needs writes only on mutable request
+  -- rows and append-only inserts on decision/event ledgers.
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='factoryos_app') THEN
+    IF NOT has_table_privilege('factoryos_app','public.business_cbb_rollback_requests','SELECT')
+       OR NOT has_table_privilege('factoryos_app','public.business_cbb_rollback_requests','INSERT')
+       OR NOT has_table_privilege('factoryos_app','public.business_cbb_rollback_requests','UPDATE')
+       OR has_table_privilege('factoryos_app','public.business_cbb_rollback_requests','DELETE')
+       OR has_table_privilege('factoryos_app','public.business_cbb_rollback_requests','TRUNCATE')
+       OR NOT has_table_privilege('factoryos_app','public.business_cbb_rollback_owner_requirements','SELECT')
+       OR NOT has_table_privilege('factoryos_app','public.business_cbb_rollback_owner_requirements','INSERT')
+       OR has_table_privilege('factoryos_app','public.business_cbb_rollback_owner_requirements','UPDATE')
+       OR has_table_privilege('factoryos_app','public.business_cbb_rollback_owner_requirements','DELETE')
+       OR has_table_privilege('factoryos_app','public.business_cbb_rollback_owner_requirements','TRUNCATE')
+       OR NOT has_table_privilege('factoryos_app','public.business_cbb_rollback_approvals','SELECT')
+       OR NOT has_table_privilege('factoryos_app','public.business_cbb_rollback_approvals','INSERT')
+       OR has_table_privilege('factoryos_app','public.business_cbb_rollback_approvals','UPDATE')
+       OR has_table_privilege('factoryos_app','public.business_cbb_rollback_approvals','DELETE')
+       OR has_table_privilege('factoryos_app','public.business_cbb_rollback_approvals','TRUNCATE')
+       OR NOT has_table_privilege('factoryos_app','public.business_cbb_staleness_policies','SELECT')
+       OR NOT has_table_privilege('factoryos_app','public.business_cbb_staleness_policies','INSERT')
+       OR NOT has_table_privilege('factoryos_app','public.business_cbb_staleness_policies','UPDATE')
+       OR has_table_privilege('factoryos_app','public.business_cbb_staleness_policies','DELETE')
+       OR has_table_privilege('factoryos_app','public.business_cbb_staleness_policies','TRUNCATE')
+       OR NOT has_table_privilege('factoryos_app','public.business_cbb_owner_reconfirmation_requests','SELECT')
+       OR NOT has_table_privilege('factoryos_app','public.business_cbb_owner_reconfirmation_requests','INSERT')
+       OR NOT has_table_privilege('factoryos_app','public.business_cbb_owner_reconfirmation_requests','UPDATE')
+       OR has_table_privilege('factoryos_app','public.business_cbb_owner_reconfirmation_requests','DELETE')
+       OR has_table_privilege('factoryos_app','public.business_cbb_owner_reconfirmation_requests','TRUNCATE')
+       OR NOT has_table_privilege('factoryos_app','public.business_cbb_owner_reconfirmation_events','SELECT')
+       OR NOT has_table_privilege('factoryos_app','public.business_cbb_owner_reconfirmation_events','INSERT')
+       OR has_table_privilege('factoryos_app','public.business_cbb_owner_reconfirmation_events','UPDATE')
+       OR has_table_privilege('factoryos_app','public.business_cbb_owner_reconfirmation_events','DELETE')
+       OR has_table_privilege('factoryos_app','public.business_cbb_owner_reconfirmation_events','TRUNCATE') THEN
+      RAISE EXCEPTION 'CBB_GOVERNANCE_RUNTIME_PRIVILEGES_INVALID';
+    END IF;
+  END IF;
   RAISE NOTICE 'CBB governance access, staleness, terminology, impact and owner-approved rollback contract passed';
 END $$;
