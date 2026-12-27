@@ -751,7 +751,8 @@ export class CbbGovernanceService {
       const selected=await client.query<DbRow>(
         `SELECT id::text AS id,blueprint_id::text AS blueprint_id,blueprint_version_id::text AS blueprint_version_id,
            staleness_review_id::text AS staleness_review_id,target_type,target_id::text AS target_id,
-           owner_role_id::text AS owner_role_id,requested_by::text AS requested_by,status,request_version
+           owner_role_id::text AS owner_role_id,requested_by::text AS requested_by,status,request_version,
+           last_evidence_at::text AS last_evidence_at,stale_after_days
          FROM business_cbb_owner_reconfirmation_requests
          WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 FOR UPDATE`,
         [requestId,scope.tenantId,scope.factoryId],
@@ -770,6 +771,77 @@ export class CbbGovernanceService {
       this.validateTargetType(targetType);
       await this.assertTarget(client,scope,targetType,targetId,blueprint.id,blueprint.current_version_id);
       await this.assertTargetOwnerAccessInClient(client,scope,targetType,targetId,String(request.owner_role_id??''));
+      const targetResult=await client.query<DbRow>(
+        `SELECT state,created_at::text AS created_at
+         FROM ${TARGET_TABLE[targetType as Exclude<TargetType,'BLUEPRINT'>]}
+         WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 AND blueprint_version_id=$4
+         LIMIT 1 FOR SHARE`,
+        [targetId,scope.tenantId,scope.factoryId,blueprint.current_version_id],
+      );
+      const target=targetResult.rows[0];
+      if(!target) throw new NotFoundException('CBB staleness target no longer exists in the active blueprint version');
+      let reconfirmedEvidenceId:string|null=null;
+      let reconfirmedEvidenceAt:string|null=null;
+      let proposalId:string|null=null;
+      if(dto.action==='RECONFIRM') {
+        await this.evidenceAdmissibilityService.assertCurrentAcceptedSupportingEvidence(client,{
+          tenantId:scope.tenantId,factoryId:scope.factoryId,
+          blueprintId:blueprint.id,blueprintVersionId:blueprint.current_version_id,
+          targetType,targetId,
+        });
+        const supporting=await client.query<DbRow>(
+          `SELECT e.id::text AS evidence_id,e.source_timestamp::text AS source_timestamp
+           FROM business_evidence_links l
+           JOIN business_evidence e
+             ON e.id=l.evidence_id AND e.tenant_id=l.tenant_id AND e.factory_id=l.factory_id
+           JOIN business_evidence_review_decisions rd
+             ON rd.evidence_id=e.id AND rd.tenant_id=e.tenant_id AND rd.factory_id=e.factory_id
+            AND rd.revision_no=e.revision_no AND rd.visibility=e.visibility AND rd.source_type=e.source_type
+           WHERE l.tenant_id=$1 AND l.factory_id=$2 AND l.blueprint_id=$3 AND l.blueprint_version_id=$4
+             AND l.target_type=$5 AND l.target_id=$6::uuid AND l.link_type='SUPPORTS'
+             AND rd.decision='ACCEPT'
+             AND rd.source_origin=CASE WHEN e.source_type='RESEARCH_DOCUMENT'
+               OR e.metadata->>'origin'='RESEARCH_SOURCE_DOCUMENT'
+               THEN 'RESEARCH_SOURCE_DOCUMENT' ELSE 'CBB_SOURCE' END
+             AND e.state='PROPOSED'
+             AND e.source_key IS NOT NULL AND length(btrim(e.source_key))>0
+             AND e.source_timestamp>COALESCE($7::timestamptz,$8::timestamptz)
+             AND e.source_timestamp>=NOW()-($9::integer*INTERVAL '1 day')
+             AND e.source_timestamp<=NOW()+INTERVAL '5 minutes'
+             AND NOT EXISTS (
+               SELECT 1 FROM business_evidence newer
+               WHERE newer.tenant_id=e.tenant_id AND newer.factory_id=e.factory_id
+                 AND newer.source_key=e.source_key AND newer.revision_no>e.revision_no
+             )
+           ORDER BY e.source_timestamp DESC,e.created_at DESC,e.id DESC
+           LIMIT 1 FOR SHARE OF e`,
+          [scope.tenantId,scope.factoryId,blueprint.id,blueprint.current_version_id,
+            targetType,targetId,request.last_evidence_at??review.rows[0]?.last_evidence_at,
+            target.created_at,Number(request.stale_after_days)],
+        );
+        if(!supporting.rows[0]) {
+          throw new ConflictException({
+            code:'CBB_STALENESS_RECONFIRM_REQUIRES_NEW_ACCEPTED_SUPPORT',
+            message:'Owner reconfirmation requires newer, latest-revision SUPPORTS evidence with an independent ACCEPT decision inside the configured freshness window',
+          });
+        }
+        reconfirmedEvidenceId=String(supporting.rows[0].evidence_id);
+        reconfirmedEvidenceAt=String(supporting.rows[0].source_timestamp);
+        if(String(target.state)==='STALE') {
+          const proposal=await client.query<DbRow>(
+            `INSERT INTO business_change_proposals
+               (tenant_id,factory_id,blueprint_id,source_version_id,target_type,target_id,proposal_type,
+                proposed_state,proposed_payload,status,reason,requested_by)
+             VALUES ($1,$2,$3,$4,$5,$6,'SET_STATE','VERIFIED',$7::jsonb,'PENDING',$8,$9)
+             RETURNING id::text AS id`,
+            [scope.tenantId,scope.factoryId,blueprint.id,blueprint.current_version_id,targetType,targetId,
+              JSON.stringify({state:'VERIFIED',stalenessReviewId:String(review.rows[0].id),
+                evidenceId:reconfirmedEvidenceId,sourceTimestamp:reconfirmedEvidenceAt}),reason,scope.userId],
+          );
+          proposalId=proposal.rows[0]?.id?String(proposal.rows[0].id):null;
+          if(!proposalId) throw new Error('CBB_STALENESS_RECONFIRM_PROPOSAL_FAILED');
+        }
+      }
       const review=await client.query<DbRow>(
         `SELECT id::text AS id,review_status,review_version,last_evidence_at::text AS last_evidence_at
          FROM business_cbb_staleness_reviews
@@ -780,8 +852,7 @@ export class CbbGovernanceService {
       if(!review.rows[0]||String(review.rows[0].review_status)!=='OPEN') {
         throw new ConflictException('The related staleness review is no longer open');
       }
-      let proposalId:string|null=null;
-      if(dto.action==='MARK_STALE') {
+      if(dto.action==='MARK_STALE' && String(target.state)!=='STALE') {
         const proposal=await client.query<DbRow>(
           `INSERT INTO business_change_proposals
              (tenant_id,factory_id,blueprint_id,source_version_id,target_type,target_id,proposal_type,
@@ -799,10 +870,16 @@ export class CbbGovernanceService {
       const updatedReview=await client.query<DbRow>(
         `UPDATE business_cbb_staleness_reviews
          SET review_status=$1,review_version=review_version+1,reviewed_by=$2,reviewed_at=NOW(),
-             review_reason=$3,last_reconfirmed_at=CASE WHEN $1='RECONFIRMED' THEN NOW() ELSE last_reconfirmed_at END
+             review_reason=$3,
+             last_reconfirmed_at=CASE WHEN $1='RECONFIRMED' THEN NOW() ELSE last_reconfirmed_at END,
+             last_evidence_at=CASE WHEN $1='RECONFIRMED' THEN $7::timestamptz ELSE last_evidence_at END,
+             reconfirmed_evidence_id=CASE WHEN $1='RECONFIRMED' THEN $8::uuid ELSE NULL END,
+             reconfirm_proposal_id=CASE WHEN $1='RECONFIRMED' THEN $9::uuid ELSE NULL END
          WHERE id=$4 AND tenant_id=$5 AND factory_id=$6 AND review_status='OPEN'
-         RETURNING id::text AS id,review_status,review_version,last_reconfirmed_at::text AS last_reconfirmed_at`,
-        [nextStatus,scope.userId,reason,review.rows[0].id,scope.tenantId,scope.factoryId],
+         RETURNING id::text AS id,review_status,review_version,last_reconfirmed_at::text AS last_reconfirmed_at,
+           reconfirmed_evidence_id::text AS reconfirmed_evidence_id,reconfirm_proposal_id::text AS reconfirm_proposal_id`,
+        [nextStatus,scope.userId,reason,review.rows[0].id,scope.tenantId,scope.factoryId,
+          reconfirmedEvidenceAt,reconfirmedEvidenceId,proposalId],
       );
       if(!updatedReview.rows[0]) throw new ConflictException('Staleness review changed before owner decision');
       const updatedRequest=await client.query<DbRow>(
@@ -818,14 +895,14 @@ export class CbbGovernanceService {
            (tenant_id,factory_id,request_id,event_type,request_version,actor_user_id,reason,metadata)
          VALUES ($1,$2,$3,$4,2,$5,$6,$7::jsonb)`,
         [scope.tenantId,scope.factoryId,requestId,nextStatus,scope.userId,reason,
-          JSON.stringify({targetType,targetId,proposalId,reviewVersion:Number(updatedReview.rows[0].review_version)})],
+          JSON.stringify({targetType,targetId,proposalId,evidenceId:reconfirmedEvidenceId,evidenceAt:reconfirmedEvidenceAt,reviewVersion:Number(updatedReview.rows[0].review_version)})],
       );
       await this.supersedeOwnerReconfirmationRequests(client,scope,String(review.rows[0].id),requestId,
         'Another active owner completed the reconfirmation decision for this CBB node.');
       await this.auditService.recordWithClient(client,{
         tenantId:scope.tenantId,factoryId:scope.factoryId,actorUserId:scope.userId,
         eventType:'CBB_STALENESS',action:'OWNER_'+nextStatus,resourceType:'CBB_OWNER_RECONFIRMATION_REQUEST',
-        resourceId:requestId,payload:{targetType,targetId,proposalId,reviewVersion:Number(updatedReview.rows[0].review_version),reason},
+        resourceId:requestId,payload:{targetType,targetId,proposalId,evidenceId:reconfirmedEvidenceId,evidenceAt:reconfirmedEvidenceAt,reviewVersion:Number(updatedReview.rows[0].review_version),reason},
       });
       return {...updatedRequest.rows[0],review:updatedReview.rows[0],proposalId};
     });
