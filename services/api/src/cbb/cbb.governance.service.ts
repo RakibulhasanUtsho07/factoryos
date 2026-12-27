@@ -2989,7 +2989,7 @@ export class CbbGovernanceService {
       [`cbb-acl-target:${scope.tenantId}:${scope.factoryId}:BLUEPRINT:${blueprintId}`],
     );
     const roles=await client.query<DbRow>(
-      `SELECT DISTINCT ur.role_id::text AS role_id
+      `SELECT ur.role_id::text AS role_id
        FROM tenant_memberships tm
        JOIN user_roles ur ON ur.membership_id=tm.id
        JOIN roles r ON r.id=ur.role_id AND r.tenant_id=tm.tenant_id
