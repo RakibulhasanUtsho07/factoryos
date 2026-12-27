@@ -771,6 +771,16 @@ export class CbbGovernanceService {
       this.validateTargetType(targetType);
       await this.assertTarget(client,scope,targetType,targetId,blueprint.id,blueprint.current_version_id);
       await this.assertTargetOwnerAccessInClient(client,scope,targetType,targetId,String(request.owner_role_id??''));
+      const review=await client.query<DbRow>(
+        `SELECT id::text AS id,review_status,review_version,last_evidence_at::text AS last_evidence_at
+         FROM business_cbb_staleness_reviews
+         WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 AND blueprint_id=$4 AND blueprint_version_id=$5
+         FOR UPDATE`,
+        [request.staleness_review_id,scope.tenantId,scope.factoryId,blueprint.id,blueprint.current_version_id],
+      );
+      if(!review.rows[0]||String(review.rows[0].review_status)!=='OPEN') {
+        throw new ConflictException('The related staleness review is no longer open');
+      }
       const targetResult=await client.query<DbRow>(
         `SELECT state,created_at::text AS created_at
          FROM ${TARGET_TABLE[targetType as Exclude<TargetType,'BLUEPRINT'>]}
@@ -841,16 +851,6 @@ export class CbbGovernanceService {
           proposalId=proposal.rows[0]?.id?String(proposal.rows[0].id):null;
           if(!proposalId) throw new Error('CBB_STALENESS_RECONFIRM_PROPOSAL_FAILED');
         }
-      }
-      const review=await client.query<DbRow>(
-        `SELECT id::text AS id,review_status,review_version,last_evidence_at::text AS last_evidence_at
-         FROM business_cbb_staleness_reviews
-         WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 AND blueprint_id=$4 AND blueprint_version_id=$5
-         FOR UPDATE`,
-        [request.staleness_review_id,scope.tenantId,scope.factoryId,blueprint.id,blueprint.current_version_id],
-      );
-      if(!review.rows[0]||String(review.rows[0].review_status)!=='OPEN') {
-        throw new ConflictException('The related staleness review is no longer open');
       }
       if(dto.action==='MARK_STALE' && String(target.state)!=='STALE') {
         const proposal=await client.query<DbRow>(
