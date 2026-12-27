@@ -68,6 +68,7 @@ BEGIN
     'business_cbb_rollback_requests_no_delete',
     'business_cbb_rollback_owner_requirements_immutable',
     'business_cbb_rollback_approvals_immutable',
+    'business_cbb_rollback_approvals_actor_guard',
     'business_cbb_impact_links_immutable'
   ] LOOP
     IF NOT EXISTS (
@@ -258,5 +259,20 @@ BEGIN
       RAISE EXCEPTION 'CBB_GOVERNANCE_RUNTIME_PRIVILEGES_INVALID';
     END IF;
   END IF;
+  IF position('factoryos_current_user_id()' IN pg_get_functiondef(
+       'public.factoryos_cbb_guard_rollback_approval_insert()'::regprocedure))=0
+     OR position('CBB_ROLLBACK_APPROVAL_ACTOR_MISMATCH' IN pg_get_functiondef(
+       'public.factoryos_cbb_guard_rollback_approval_insert()'::regprocedure))=0
+     OR position('CBB_ROLLBACK_REQUESTER_CANNOT_APPROVE' IN pg_get_functiondef(
+       'public.factoryos_cbb_guard_rollback_approval_insert()'::regprocedure))=0
+     OR position('CBB_ROLLBACK_APPROVER_NOT_ACTIVE_PROCESS_OWNER' IN pg_get_functiondef(
+       'public.factoryos_cbb_guard_rollback_approval_insert()'::regprocedure))=0
+     OR position('pg_advisory_xact_lock' IN pg_get_functiondef(
+       'public.factoryos_cbb_guard_rollback_approval_insert()'::regprocedure))=0
+     OR position('FOR SHARE OF a,ur,tm,u' IN pg_get_functiondef(
+       'public.factoryos_cbb_guard_rollback_approval_insert()'::regprocedure))=0 THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_APPROVAL_ACTOR_AND_OWNER_GUARD_MISSING';
+  END IF;
+
   RAISE NOTICE 'CBB governance access, staleness, terminology, impact and owner-approved rollback contract passed';
 END $$;
