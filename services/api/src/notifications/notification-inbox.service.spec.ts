@@ -92,7 +92,7 @@ describe('NotificationInboxService outbox integration',()=>{
     expect(String(dbClient.query.mock.calls[1][0])).toContain("access_level='OWNER'");
     expect(String(dbClient.query.mock.calls[1][0])).toContain('NOT EXISTS (SELECT 1 FROM target_owner_grants)');
     expect(String(dbClient.query.mock.calls[2][0])).toContain("'CBB_STALENESS'");
-    expect(String(dbClient.query.mock.calls[2][0])).toContain('reconfirm as the assigned target OWNER');
+    expect(String(dbClient.query.mock.calls[2][1]?.[8])).toContain('reconfirm as the assigned target OWNER');
     expect(String(dbClient.query.mock.calls[3][0])).toContain("owner_notification_status='ENQUEUED'");
   });
 
