@@ -315,6 +315,94 @@ CREATE TRIGGER business_cbb_rollback_request_insert_guard
 BEFORE INSERT ON business_cbb_rollback_requests
 FOR EACH ROW EXECUTE FUNCTION factoryos_cbb_guard_rollback_request_insert();
 
+CREATE OR REPLACE FUNCTION factoryos_cbb_guard_rollback_owner_requirement_insert()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $cbb_rollback_owner_requirement_insert_guard$
+DECLARE
+  v_requester UUID;
+  v_status VARCHAR(20);
+  v_from_version UUID;
+  v_restore_version UUID;
+BEGIN
+  IF factoryos_current_user_id() IS NULL THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_OWNER_REQUIREMENT_ACTOR_MISSING'
+      USING ERRCODE='42501';
+  END IF;
+
+  SELECT r.requested_by,r.status,r.from_version_id,r.restore_version_id
+    INTO v_requester,v_status,v_from_version,v_restore_version
+  FROM business_cbb_rollback_requests r
+  WHERE r.id=NEW.request_id
+    AND r.tenant_id=NEW.tenant_id
+    AND r.factory_id=NEW.factory_id
+  FOR SHARE OF r;
+
+  IF NOT FOUND OR v_status IS DISTINCT FROM 'PENDING' THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_OWNER_REQUIREMENT_REQUEST_NOT_PENDING'
+      USING ERRCODE='23514';
+  END IF;
+
+  IF factoryos_current_user_id() IS DISTINCT FROM v_requester THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_OWNER_REQUIREMENT_REQUESTER_ONLY'
+      USING ERRCODE='42501';
+  END IF;
+
+  IF NEW.process_version_id NOT IN (v_from_version,v_restore_version) THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_OWNER_REQUIREMENT_VERSION_OUT_OF_SCOPE'
+      USING ERRCODE='23514';
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtextextended(
+    'cbb-acl-target:' || NEW.tenant_id::text || ':' || NEW.factory_id::text ||
+    ':PROCESS:' || NEW.process_id::text, 0
+  ));
+
+  PERFORM 1
+  FROM business_processes p
+  JOIN business_acl a
+    ON a.tenant_id=p.tenant_id
+   AND a.factory_id=p.factory_id
+   AND a.target_type='PROCESS'
+   AND a.target_id=p.id
+   AND a.role_id=NEW.role_id
+   AND a.field_name IS NULL
+   AND a.access_level='OWNER'
+  JOIN roles r
+    ON r.id=a.role_id AND r.tenant_id=a.tenant_id
+  JOIN user_roles ur
+    ON ur.role_id=a.role_id
+   AND (ur.factory_id IS NULL OR ur.factory_id=NEW.factory_id)
+  JOIN tenant_memberships tm
+    ON tm.id=ur.membership_id
+   AND tm.tenant_id=NEW.tenant_id
+   AND tm.status='ACTIVE'
+   AND tm.user_id<>v_requester
+  JOIN users u
+    ON u.id=tm.user_id AND u.status='ACTIVE'
+  WHERE p.id=NEW.process_id
+    AND p.tenant_id=NEW.tenant_id
+    AND p.factory_id=NEW.factory_id
+    AND p.blueprint_version_id=NEW.process_version_id
+    AND p.name=NEW.process_name
+    AND r.code=NEW.role_code
+  FOR SHARE OF p,a,r,ur,tm,u;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'CBB_ROLLBACK_OWNER_REQUIREMENT_NOT_LIVE_INDEPENDENT_OWNER'
+      USING ERRCODE='42501';
+  END IF;
+
+  RETURN NEW;
+END;
+$cbb_rollback_owner_requirement_insert_guard$;
+
+DROP TRIGGER IF EXISTS business_cbb_rollback_owner_requirement_insert_guard
+  ON business_cbb_rollback_owner_requirements;
+CREATE TRIGGER business_cbb_rollback_owner_requirement_insert_guard
+BEFORE INSERT ON business_cbb_rollback_owner_requirements
+FOR EACH ROW EXECUTE FUNCTION factoryos_cbb_guard_rollback_owner_requirement_insert();
+
 CREATE OR REPLACE FUNCTION factoryos_cbb_guard_rollback_request_update()
 RETURNS TRIGGER
 LANGUAGE plpgsql
