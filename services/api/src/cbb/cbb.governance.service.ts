@@ -555,6 +555,7 @@ export class CbbGovernanceService {
               THEN 'RESEARCH_SOURCE_DOCUMENT' ELSE 'CBB_SOURCE' END
             AND e.state='PROPOSED'
             AND e.source_key IS NOT NULL AND length(btrim(e.source_key))>0
+            AND COALESCE(e.source_timestamp,e.created_at)<=NOW()+INTERVAL '5 minutes'
             AND NOT EXISTS (
               SELECT 1 FROM business_evidence newer
               WHERE newer.tenant_id=e.tenant_id AND newer.factory_id=e.factory_id
