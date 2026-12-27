@@ -494,26 +494,33 @@ export class CbbGovernanceService {
       const blueprint = await this.currentBlueprint(client, scope, true);
       const candidates = await client.query<DbRow>(
         `WITH targets AS (
-          SELECT 'ENTITY'::text target_type,id target_id,created_at
-            FROM business_entities WHERE tenant_id=$1 AND factory_id=$2 AND blueprint_version_id=$3 AND state IN ('VERIFIED','INFERRED')
+          SELECT 'ENTITY'::text target_type,id target_id,created_at,state::text AS target_state
+            FROM business_entities WHERE tenant_id=$1 AND factory_id=$2 AND blueprint_version_id=$3
+              AND state IN ('VERIFIED','INFERRED','STALE')
           UNION ALL
-          SELECT 'RELATION',id,created_at FROM business_relations
-            WHERE tenant_id=$1 AND factory_id=$2 AND blueprint_version_id=$3 AND state IN ('VERIFIED','INFERRED')
+          SELECT 'RELATION',id,created_at,state::text FROM business_relations
+            WHERE tenant_id=$1 AND factory_id=$2 AND blueprint_version_id=$3
+              AND state IN ('VERIFIED','INFERRED','STALE')
           UNION ALL
-          SELECT 'PROCESS',id,created_at FROM business_processes
-            WHERE tenant_id=$1 AND factory_id=$2 AND blueprint_version_id=$3 AND state IN ('VERIFIED','INFERRED')
+          SELECT 'PROCESS',id,created_at,state::text FROM business_processes
+            WHERE tenant_id=$1 AND factory_id=$2 AND blueprint_version_id=$3
+              AND state IN ('VERIFIED','INFERRED','STALE')
           UNION ALL
-          SELECT 'PROCESS_STEP',id,created_at FROM business_process_steps
-            WHERE tenant_id=$1 AND factory_id=$2 AND blueprint_version_id=$3 AND state IN ('VERIFIED','INFERRED')
+          SELECT 'PROCESS_STEP',id,created_at,state::text FROM business_process_steps
+            WHERE tenant_id=$1 AND factory_id=$2 AND blueprint_version_id=$3
+              AND state IN ('VERIFIED','INFERRED','STALE')
           UNION ALL
-          SELECT 'RULE',id,created_at FROM business_rules
-            WHERE tenant_id=$1 AND factory_id=$2 AND blueprint_version_id=$3 AND state IN ('VERIFIED','INFERRED')
+          SELECT 'RULE',id,created_at,state::text FROM business_rules
+            WHERE tenant_id=$1 AND factory_id=$2 AND blueprint_version_id=$3
+              AND state IN ('VERIFIED','INFERRED','STALE')
           UNION ALL
-          SELECT 'TERM',id,created_at FROM business_terms
-            WHERE tenant_id=$1 AND factory_id=$2 AND blueprint_version_id=$3 AND state IN ('VERIFIED','INFERRED')
+          SELECT 'TERM',id,created_at,state::text FROM business_terms
+            WHERE tenant_id=$1 AND factory_id=$2 AND blueprint_version_id=$3
+              AND state IN ('VERIFIED','INFERRED','STALE')
           UNION ALL
-          SELECT 'EXCEPTION',id,created_at FROM business_exceptions
-            WHERE tenant_id=$1 AND factory_id=$2 AND blueprint_version_id=$3 AND state IN ('VERIFIED','INFERRED')
+          SELECT 'EXCEPTION',id,created_at,state::text FROM business_exceptions
+            WHERE tenant_id=$1 AND factory_id=$2 AND blueprint_version_id=$3
+              AND state IN ('VERIFIED','INFERRED','STALE')
         ), accepted_support AS (
           SELECT l.target_type,l.target_id,
             MAX(COALESCE(e.source_timestamp,e.created_at)) AS last_evidence_at
@@ -523,9 +530,12 @@ export class CbbGovernanceService {
           JOIN business_evidence_review_decisions rd
             ON rd.evidence_id=e.id AND rd.tenant_id=e.tenant_id AND rd.factory_id=e.factory_id
            AND rd.revision_no=e.revision_no AND rd.source_type=e.source_type AND rd.visibility=e.visibility
-           AND rd.decision='ACCEPT'
           WHERE l.tenant_id=$1 AND l.factory_id=$2 AND l.blueprint_id=$4 AND l.blueprint_version_id=$3
-            AND l.link_type='SUPPORTS' AND e.state='PROPOSED'
+            AND l.link_type='SUPPORTS' AND rd.decision='ACCEPT'
+            AND rd.source_origin=CASE WHEN e.source_type='RESEARCH_DOCUMENT'
+              OR e.metadata->>'origin'='RESEARCH_SOURCE_DOCUMENT'
+              THEN 'RESEARCH_SOURCE_DOCUMENT' ELSE 'CBB_SOURCE' END
+            AND e.state='PROPOSED'
             AND e.source_key IS NOT NULL AND length(btrim(e.source_key))>0
             AND NOT EXISTS (
               SELECT 1 FROM business_evidence newer
@@ -535,10 +545,14 @@ export class CbbGovernanceService {
           GROUP BY l.target_type,l.target_id
         )
         SELECT t.target_type,t.target_id::text AS target_id,t.created_at::text AS created_at,
-          a.last_evidence_at::text AS last_evidence_at,
+          t.target_state,a.last_evidence_at::text AS last_evidence_at,
           COALESCE(p.stale_after_days,90)::integer AS stale_threshold_days,
           COALESCE(p.policy_version,0)::integer AS policy_version,
+          r.id::text AS prior_review_id,r.review_status AS prior_review_status,
+          r.review_version AS prior_review_version,r.last_evidence_at::text AS prior_review_evidence_at,
           COALESCE(r.last_reconfirmed_at::text,NULL) AS last_reconfirmed_at,
+          r.owner_notification_event_id::text AS prior_notification_event_id,
+          r.owner_notification_status AS prior_notification_status,
           COALESCE(owners.role_ids,ARRAY[]::text[]) AS owner_role_ids
         FROM targets t
         LEFT JOIN accepted_support a ON a.target_type=t.target_type AND a.target_id=t.target_id
@@ -561,18 +575,34 @@ export class CbbGovernanceService {
                 AND (ur.factory_id IS NULL OR ur.factory_id=$2)
             )
         ) owners ON TRUE
-        WHERE GREATEST(t.created_at,COALESCE(a.last_evidence_at,t.created_at),
-                       COALESCE(r.last_reconfirmed_at,t.created_at))
-              < NOW() - (COALESCE(p.stale_after_days,90) * INTERVAL '1 day')
-          AND COALESCE(r.review_status,'') <> 'MARKED_STALE'
-          AND (
-            r.id IS NULL OR r.review_status='OPEN' OR r.review_status='RECONFIRMED'
-            OR (r.review_status='DISMISSED' AND (
-              r.last_evidence_at IS DISTINCT FROM a.last_evidence_at
-              OR r.stale_threshold_days IS DISTINCT FROM COALESCE(p.stale_after_days,90)
-              OR r.last_policy_version IS DISTINCT FROM COALESCE(p.policy_version,0)
-            ))
+        WHERE (
+          (
+            t.target_state IN ('VERIFIED','INFERRED')
+            AND COALESCE(r.review_status,'') <> 'MARKED_STALE'
+            AND GREATEST(t.created_at,COALESCE(a.last_evidence_at,t.created_at),
+                         COALESCE(r.last_reconfirmed_at,t.created_at))
+                < NOW() - (COALESCE(p.stale_after_days,90) * INTERVAL '1 day')
           )
+          OR (
+            t.target_state='STALE'
+            AND r.review_status='MARKED_STALE'
+            AND a.last_evidence_at IS NOT NULL
+            AND a.last_evidence_at > COALESCE(r.last_evidence_at,t.created_at)
+            AND a.last_evidence_at >= NOW() - (COALESCE(p.stale_after_days,90) * INTERVAL '1 day')
+            AND a.last_evidence_at <= NOW() + INTERVAL '5 minutes'
+          )
+        )
+        AND (
+          r.id IS NULL OR r.review_status='OPEN' OR r.review_status='RECONFIRMED'
+          OR (r.review_status='DISMISSED' AND (
+            r.last_evidence_at IS DISTINCT FROM a.last_evidence_at
+            OR r.stale_threshold_days IS DISTINCT FROM COALESCE(p.stale_after_days,90)
+            OR r.last_policy_version IS DISTINCT FROM COALESCE(p.policy_version,0)
+          ))
+          OR (r.review_status='MARKED_STALE' AND t.target_state='STALE'
+            AND a.last_evidence_at IS NOT NULL
+            AND a.last_evidence_at > COALESCE(r.last_evidence_at,t.created_at))
+        )
         ORDER BY GREATEST(t.created_at,COALESCE(a.last_evidence_at,t.created_at),
                           COALESCE(r.last_reconfirmed_at,t.created_at)),t.target_type,t.target_id`,
         [scope.tenantId,scope.factoryId,blueprint.current_version_id,blueprint.id],
@@ -581,18 +611,22 @@ export class CbbGovernanceService {
       let refreshedCount = 0;
       let ownerRequestCount = 0;
       let unassignedCount = 0;
+      let notificationRequestCount = 0;
       const visibleCandidates: DbRow[] = [];
       for (const candidate of candidates.rows) {
         const reviewResult = await client.query<DbRow>(
           `INSERT INTO business_cbb_staleness_reviews
              (tenant_id,factory_id,blueprint_id,blueprint_version_id,target_type,target_id,last_evidence_at,
-              stale_threshold_days,last_policy_version,review_status,created_by,last_scanned_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'OPEN',$10,NOW())
+              stale_threshold_days,last_policy_version,review_status,created_by,last_scanned_at,owner_notification_status)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'OPEN',$10,NOW(),'PENDING')
            ON CONFLICT (tenant_id,factory_id,blueprint_version_id,target_type,target_id)
            DO UPDATE SET last_evidence_at=EXCLUDED.last_evidence_at,
              stale_threshold_days=EXCLUDED.stale_threshold_days,last_policy_version=EXCLUDED.last_policy_version,
              last_scanned_at=NOW(),
-             review_status=CASE WHEN business_cbb_staleness_reviews.review_status IN ('RECONFIRMED','DISMISSED')
+             review_status=CASE
+               WHEN business_cbb_staleness_reviews.review_status IN ('RECONFIRMED','DISMISSED')
+                 OR (business_cbb_staleness_reviews.review_status='MARKED_STALE'
+                   AND business_cbb_staleness_reviews.last_evidence_at IS DISTINCT FROM EXCLUDED.last_evidence_at)
                THEN 'OPEN' ELSE business_cbb_staleness_reviews.review_status END,
              review_version=CASE
                WHEN business_cbb_staleness_reviews.review_status IN ('RECONFIRMED','DISMISSED')
@@ -601,26 +635,68 @@ export class CbbGovernanceService {
                  OR business_cbb_staleness_reviews.last_policy_version IS DISTINCT FROM EXCLUDED.last_policy_version
                THEN business_cbb_staleness_reviews.review_version+1
                ELSE business_cbb_staleness_reviews.review_version END,
-             reviewed_by=CASE WHEN business_cbb_staleness_reviews.review_status IN ('RECONFIRMED','DISMISSED')
+             reviewed_by=CASE
+               WHEN business_cbb_staleness_reviews.review_status IN ('RECONFIRMED','DISMISSED')
+                 OR (business_cbb_staleness_reviews.review_status='MARKED_STALE'
+                   AND business_cbb_staleness_reviews.last_evidence_at IS DISTINCT FROM EXCLUDED.last_evidence_at)
                THEN NULL ELSE business_cbb_staleness_reviews.reviewed_by END,
-             reviewed_at=CASE WHEN business_cbb_staleness_reviews.review_status IN ('RECONFIRMED','DISMISSED')
+             reviewed_at=CASE
+               WHEN business_cbb_staleness_reviews.review_status IN ('RECONFIRMED','DISMISSED')
+                 OR (business_cbb_staleness_reviews.review_status='MARKED_STALE'
+                   AND business_cbb_staleness_reviews.last_evidence_at IS DISTINCT FROM EXCLUDED.last_evidence_at)
                THEN NULL ELSE business_cbb_staleness_reviews.reviewed_at END,
-             review_reason=CASE WHEN business_cbb_staleness_reviews.review_status IN ('RECONFIRMED','DISMISSED')
-               THEN NULL ELSE business_cbb_staleness_reviews.review_reason END
-           RETURNING id::text AS id,review_status,review_version`,
+             review_reason=CASE
+               WHEN business_cbb_staleness_reviews.review_status IN ('RECONFIRMED','DISMISSED')
+                 OR (business_cbb_staleness_reviews.review_status='MARKED_STALE'
+                   AND business_cbb_staleness_reviews.last_evidence_at IS DISTINCT FROM EXCLUDED.last_evidence_at)
+               THEN NULL ELSE business_cbb_staleness_reviews.review_reason END,
+             owner_notification_event_id=CASE
+               WHEN business_cbb_staleness_reviews.review_status IN ('RECONFIRMED','DISMISSED')
+                 OR business_cbb_staleness_reviews.last_evidence_at IS DISTINCT FROM EXCLUDED.last_evidence_at
+                 OR business_cbb_staleness_reviews.stale_threshold_days IS DISTINCT FROM EXCLUDED.stale_threshold_days
+                 OR business_cbb_staleness_reviews.last_policy_version IS DISTINCT FROM EXCLUDED.last_policy_version
+               THEN NULL ELSE business_cbb_staleness_reviews.owner_notification_event_id END,
+             owner_notification_status=CASE
+               WHEN business_cbb_staleness_reviews.review_status IN ('RECONFIRMED','DISMISSED')
+                 OR business_cbb_staleness_reviews.last_evidence_at IS DISTINCT FROM EXCLUDED.last_evidence_at
+                 OR business_cbb_staleness_reviews.stale_threshold_days IS DISTINCT FROM EXCLUDED.stale_threshold_days
+                 OR business_cbb_staleness_reviews.last_policy_version IS DISTINCT FROM EXCLUDED.last_policy_version
+               THEN 'PENDING'
+               WHEN business_cbb_staleness_reviews.owner_notification_event_id IS NULL
+                 AND business_cbb_staleness_reviews.owner_notification_status='NOT_REQUESTED'
+               THEN 'PENDING' ELSE business_cbb_staleness_reviews.owner_notification_status END,
+             reconfirmed_evidence_id=CASE
+               WHEN business_cbb_staleness_reviews.review_status IN ('RECONFIRMED','DISMISSED')
+                 OR business_cbb_staleness_reviews.last_evidence_at IS DISTINCT FROM EXCLUDED.last_evidence_at
+                 OR business_cbb_staleness_reviews.stale_after_days IS DISTINCT FROM EXCLUDED.stale_after_days
+               THEN NULL ELSE business_cbb_staleness_reviews.reconfirmed_evidence_id END,
+             reconfirm_proposal_id=CASE
+               WHEN business_cbb_staleness_reviews.review_status IN ('RECONFIRMED','DISMISSED')
+                 OR business_cbb_staleness_reviews.last_evidence_at IS DISTINCT FROM EXCLUDED.last_evidence_at
+                 OR business_cbb_staleness_reviews.stale_after_days IS DISTINCT FROM EXCLUDED.stale_after_days
+               THEN NULL ELSE business_cbb_staleness_reviews.reconfirm_proposal_id END
+           RETURNING id::text AS id,review_status,review_version,
+             owner_notification_event_id::text AS owner_notification_event_id,owner_notification_status`,
           [scope.tenantId,scope.factoryId,blueprint.id,blueprint.current_version_id,candidate.target_type,
             candidate.target_id,candidate.last_evidence_at,candidate.stale_threshold_days,candidate.policy_version,scope.userId],
         );
         const review = reviewResult.rows[0];
         if (!review) continue;
         refreshedCount += 1;
+        const reviewVersionChanged = candidate.prior_review_version !== null
+          && candidate.prior_review_version !== undefined
+          && Number(review.review_version) > Number(candidate.prior_review_version);
+        if (reviewVersionChanged) {
+          await this.supersedeOwnerReconfirmationRequests(client,scope,String(review.id),null,
+            'New accepted evidence or a changed freshness policy superseded the previous owner request.');
+        }
         const roleIds = Array.isArray(candidate.owner_role_ids) ? candidate.owner_role_ids.map(String) : [];
         const assignments: Array<string|null> = roleIds.length ? roleIds : [null];
         let targetRequestCount = 0;
         if (String(review.review_status)==='OPEN') {
           for (const roleId of assignments) {
             const status = roleId ? 'PENDING' : 'UNASSIGNED';
-            const reason = 'The configured evidence freshness window expired; an accountable owner must reconfirm this CBB node or mark it stale.';
+            const reason = 'The configured evidence freshness window expired; an accountable owner must add current accepted SUPPORTS evidence and reconfirm this CBB node, or mark it stale.';
             const request = await client.query<DbRow>(
               `INSERT INTO business_cbb_owner_reconfirmation_requests
                  (tenant_id,factory_id,blueprint_id,blueprint_version_id,staleness_review_id,target_type,target_id,
@@ -648,6 +724,38 @@ export class CbbGovernanceService {
             }
           }
         }
+        if (String(review.review_status)==='OPEN'
+            && !review.owner_notification_event_id
+            && String(review.owner_notification_status)==='PENDING') {
+          const event = await client.query<DbRow>(
+            `INSERT INTO outbox_events
+               (tenant_id,factory_id,aggregate_type,aggregate_id,event_type,event_version,payload)
+             VALUES ($1,$2,'CBB_STALENESS_REVIEW',$3,'CBB.STALENESS_RECONFIRM_REQUESTED',1,$4::jsonb)
+             RETURNING id::text AS event_id`,
+            [scope.tenantId,scope.factoryId,candidate.target_id,JSON.stringify({
+              staleness_review_id:String(review.id),
+              blueprint_id:String(blueprint.id),
+              blueprint_version_id:String(blueprint.current_version_id),
+              target_type:String(candidate.target_type),
+              target_id:String(candidate.target_id),
+              review_version:Number(review.review_version),
+              threshold_days:Number(candidate.stale_threshold_days),
+              last_evidence_at:candidate.last_evidence_at,
+            })],
+          );
+          const eventId=event.rows[0]?.event_id;
+          if(!eventId) throw new Error('CBB_STALENESS_RECONFIRM_OUTBOX_INSERT_FAILED');
+          const bound=await client.query<DbRow>(
+            `UPDATE business_cbb_staleness_reviews
+             SET owner_notification_event_id=$1::uuid,owner_notification_status='PENDING'
+             WHERE id=$2::uuid AND tenant_id=$3::uuid AND factory_id=$4::uuid
+               AND review_version=$5 AND review_status='OPEN' AND owner_notification_event_id IS NULL
+             RETURNING id::text AS id`,
+            [eventId,review.id,scope.tenantId,scope.factoryId,review.review_version],
+          );
+          if(!bound.rows[0]) throw new ConflictException('CBB staleness review changed before its notification was bound');
+          notificationRequestCount += 1;
+        }
         visibleCandidates.push({...candidate,review_id:review.id,review_status:review.review_status,
           review_version:review.review_version,owner_request_count:targetRequestCount});
       }
@@ -656,14 +764,14 @@ export class CbbGovernanceService {
         tenantId:scope.tenantId,factoryId:scope.factoryId,actorUserId:scope.userId,
         eventType:'CBB_STALENESS',action:'SCAN_STALE_EVIDENCE',
         resourceType:'CBB_BLUEPRINT_VERSION',resourceId:blueprint.current_version_id,
-        payload:{candidateCount:candidates.rows.length,refreshedCount,ownerRequestCount,unassignedCount},
+        payload:{candidateCount:candidates.rows.length,refreshedCount,ownerRequestCount,unassignedCount,notificationRequestCount},
       });
       return { blueprintVersionId:blueprint.current_version_id,candidates:visibleCandidates,
-        candidateCount:visibleCandidates.length,refreshedCount,ownerRequestCount,unassignedCount };
+        candidateCount:visibleCandidates.length,refreshedCount,ownerRequestCount,unassignedCount,notificationRequestCount };
     });
 
     if (!(await this.canReadActiveBlueprint(scope.tenantId,scope.factoryId,scope.userId))) {
-      return {...scan,candidates:[],candidateCount:0,refreshedCount:0,ownerRequestCount:0,unassignedCount:0};
+      return {...scan,candidates:[],candidateCount:0,refreshedCount:0,ownerRequestCount:0,unassignedCount:0,notificationRequestCount:0};
     }
     const visible = await this.filterTargetRowsByAcl(scope.tenantId,scope.factoryId,scope.userId,scan.candidates);
     const visibleRequests = visible.reduce((count,row)=>count+Number(row.owner_request_count??0),0);
