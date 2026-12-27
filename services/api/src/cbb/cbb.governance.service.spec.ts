@@ -562,7 +562,7 @@ describe('CbbGovernanceService', () => {
         return { rows: [{ state: 'VERIFIED', created_at: '2025-11-01T00:00:00Z' }] };
       }
       if (sql.includes('FROM business_evidence_links l')) {
-        return { rows: [{ evidence_id: evidenceId, source_timestamp: '2026-12-20T00:00:00Z' }] };
+        return { rows: [{ evidence_id: evidenceId, evidence_at: '2026-12-20T00:00:00Z' }] };
       }
       if (sql.includes('UPDATE business_cbb_staleness_reviews')) {
         return { rows: [{ id: edgeId, review_status: 'RECONFIRMED', review_version: 3,
@@ -584,13 +584,14 @@ describe('CbbGovernanceService', () => {
       tenantId, factoryId, blueprintId, blueprintVersionId: versionId, targetType: 'PROCESS', targetId: entityId,
     }));
     expect(query.mock.calls.some(([sql]) => sql.includes("rd.decision='ACCEPT'"))).toBe(true);
+    expect(query.mock.calls.some(([sql]) => sql.includes('COALESCE(e.source_timestamp,e.created_at)'))).toBe(true);
     expect(query.mock.calls.some(([sql]) => sql.includes('NOT EXISTS ('))).toBe(true);
     expect(query.mock.calls.some(([sql]) => sql.includes("access_level='OWNER'"))).toBe(true);
     expect(query.mock.calls.some(([sql]) => sql.includes('reconfirmed_evidence_id=CASE WHEN'))).toBe(true);
     expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
       action: 'OWNER_RECONFIRMED',
       resourceType: 'CBB_OWNER_RECONFIRMATION_REQUEST',
-      payload: expect.objectContaining({ evidenceId }),
+      payload: expect.objectContaining({ evidenceId, evidenceAt: '2026-12-20T00:00:00Z' }),
     }));
   });
 
