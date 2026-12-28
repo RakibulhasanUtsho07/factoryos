@@ -96,13 +96,13 @@ async function installApiMocks(page, options = {}) {
       return jsonResponse(route, { items: [], total: 0 });
     }
     if (method === 'GET' && path === API_BASE + '/v1/business-model/staleness') {
-      return jsonResponse(route, [{
+      return jsonResponse(route, options.showStalenessReview === true ? [{
         id: REVIEW_ID, target_type: 'PROCESS', target_id: PROCESS_ID,
         review_status: 'OPEN', review_version: 2,
         last_evidence_at: '2026-09-01T00:00:00.000Z', stale_threshold_days: 90,
         last_scanned_at: '2026-12-27T00:00:00.000Z',
         review_reason: 'Waiting for a current evidence owner attestation.',
-      }]);
+      }] : []);
     }
     if (method === 'GET' && path === API_BASE + '/v1/business-model/staleness/' + REVIEW_ID + '/history') {
       state.reviewHistoryRequests.push({ limit: url.searchParams.get('limit'), offset: url.searchParams.get('offset') });
@@ -212,6 +212,7 @@ async function runOwnerFlow(browser) {
   const { page, state, pageErrors } = await connectAndOpenCbb(browser, {
     taskStatus: 'PENDING',
     canDecide: true,
+    showStalenessReview: true,
   });
   try {
     await page.getByText('PROCESS · ' + PROCESS_ID).waitFor({ state: 'visible' });
