@@ -150,6 +150,7 @@ export default function NotificationInboxPage() {
   const isUnread = selected ? getStatus(selected) === "UNREAD" : false;
   const selectedVersion = selected ? getVersion(selected) : 0;
   const payload = selected?.payload ?? null;
+  const cbbPayload = selected && getCategory(selected) === 'CBB_STALENESS' ? row(payload) : null;
 
   async function acknowledge(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -180,7 +181,7 @@ export default function NotificationInboxPage() {
       <div>
         <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-blue-700">Factory operations</p>
         <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-950 sm:text-3xl">Notification Inbox</h1>
-        <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">Factory-scoped operational alerts from utilities and EHS lifecycle events, with recipient-specific acknowledgement history.</p>
+        <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">Factory-scoped operational alerts from CBB evidence freshness, utilities and EHS lifecycle events, with recipient-specific acknowledgement history.</p>
         <p className="mt-1 text-[10px] text-slate-500">{valueOf(snapshot?.tenant.name, "Tenant unavailable")} · {valueOf(factory?.name, "No active factory selected")}</p>
       </div>
       <div className="flex items-center gap-2">
@@ -241,6 +242,12 @@ export default function NotificationInboxPage() {
               <div className="flex flex-wrap items-center gap-2"><Badge value={getStatus(selected)} /><Badge value={getSeverity(selected)} kind="severity" />{actionRequired ? <span className="rounded-full bg-amber-100 px-2.5 py-1 text-[10px] font-bold text-amber-900">ACTION REQUIRED</span> : null}</div>
               <h2 className="text-base font-bold text-slate-950">{getTitle(selected)}</h2>
               <p className="whitespace-pre-wrap text-xs leading-6 text-slate-700">{getBody(selected)}</p>
+              {cbbPayload ? <div className="rounded-lg border border-blue-200 bg-blue-50 p-3">
+                <p className="text-[10px] font-bold uppercase tracking-wide text-blue-800">CBB freshness governance</p>
+                <p className="mt-1 text-xs font-semibold text-slate-900">{valueOf(cbbPayload.target_type, 'CBB target')} · {valueOf(cbbPayload.target_id)}</p>
+                <p className="mt-1 text-[10px] text-slate-600">Review {valueOf(cbbPayload.staleness_review_id)} · version {valueOf(cbbPayload.review_version)}</p>
+                <a href="/business-model/governance" className="mt-2 inline-flex text-xs font-semibold text-blue-800 underline">Open CBB Governance</a>
+              </div> : null}
               <dl className="grid gap-2 sm:grid-cols-2">
                 <div className="rounded-lg bg-slate-50 p-3"><dt className="text-[10px] uppercase text-slate-500">Category</dt><dd className="mt-1 text-xs font-semibold">{getCategory(selected)}</dd></div>
                 <div className="rounded-lg bg-slate-50 p-3"><dt className="text-[10px] uppercase text-slate-500">Source event</dt><dd className="mt-1 break-all text-xs font-semibold">{valueOf(selected.source_event_type ?? selected.sourceEventType)}</dd></div>
@@ -254,7 +261,7 @@ export default function NotificationInboxPage() {
             </div> : <Empty>Select a notification from the inbox to inspect its source and acknowledgement state.</Empty>}
           </Panel>
 
-          <Panel title="Acknowledge notification" subtitle="Acknowledgement is recipient-specific, version-checked and requires an audit reason. It does not close or resolve the underlying utility alert or EHS record.">
+          <Panel title="Acknowledge notification" subtitle="Acknowledgement is recipient-specific, version-checked and requires an audit reason. It records inbox review only; it does not close the source event or resolve a CBB governance review.">
             {selected && isUnread && canManage ? <form className="space-y-3" onSubmit={(event) => void acknowledge(event)}>
               <Field label="Acknowledgement reason"><textarea className={AREA} value={reason} onChange={(event) => setReason(event.target.value)} maxLength={2000} required placeholder="Describe what was reviewed, who owns the follow-up and any next action…" /></Field>
               <label className="flex items-start gap-2 text-xs leading-5 text-slate-700"><input className="mt-1 size-4" type="checkbox" checked={confirmAcknowledge} onChange={(event) => setConfirmAcknowledge(event.target.checked)} /><span>I have reviewed this notification and understand acknowledgement does not resolve its source event.</span></label>

@@ -151,6 +151,12 @@ export class NotificationInboxService {
            AND blueprint_id=$4::uuid AND blueprint_version_id=$5::uuid
            AND target_type=$6 AND target_id=$7::uuid AND review_version=$8
            AND review_status='OPEN' AND owner_notification_event_id=$9::uuid
+           AND EXISTS (
+             SELECT 1 FROM business_blueprints active_blueprint
+             WHERE active_blueprint.id=$4::uuid AND active_blueprint.tenant_id=$2::uuid
+               AND active_blueprint.factory_id=$3::uuid AND active_blueprint.status='ACTIVE'
+               AND active_blueprint.current_version_id=$5::uuid
+           )
          FOR UPDATE`,
         [reviewId,c.tenantId,c.factoryId,blueprintId,blueprintVersionId,targetType,targetId,reviewVersion,event.id]);
       if(!currentReview.rows.length)
@@ -228,6 +234,14 @@ export class NotificationInboxService {
           AND sr.review_status='OPEN'
           AND sr.owner_notification_event_id=${alias}.source_event_id
           AND sr.owner_notification_status='ENQUEUED'
+          AND EXISTS (
+            SELECT 1 FROM business_blueprints active_blueprint
+            WHERE active_blueprint.id=sr.blueprint_id
+              AND active_blueprint.tenant_id=sr.tenant_id
+              AND active_blueprint.factory_id=sr.factory_id
+              AND active_blueprint.status='ACTIVE'
+              AND active_blueprint.current_version_id=sr.blueprint_version_id
+          )
           AND (
             (
               COALESCE((${alias}.payload->>'is_target_owner')::boolean,FALSE)

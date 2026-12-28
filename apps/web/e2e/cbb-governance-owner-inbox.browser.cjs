@@ -13,6 +13,7 @@ const MEMBERSHIP_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 const ROLE_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
 const PROCESS_ID = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
 const REVIEW_ID = '99999999-9999-4999-8999-999999999999';
+const NOTIFICATION_ID = '77777777-7777-4777-8777-777777777777';
 const REQUEST_ID = '11111111-1111-4111-8111-111111111111';
 const ACCESS_TOKEN = 'factoryos-cbb-browser-acceptance-token';
 const EMPTY_OWNER_INBOX_MESSAGE =
@@ -50,6 +51,9 @@ async function installApiMocks(page, options = {}) {
     policyDays: 90,
     scanCount: 0,
     reviewHistoryRequests: [],
+    notificationStatus: 'UNREAD',
+    notificationAcknowledgements: [],
+    inboxRequests: 0,
   };
 
   await page.route('**/api/**', async (route) => {
@@ -73,7 +77,7 @@ async function installApiMocks(page, options = {}) {
     if (method === 'GET' && path === API_BASE + '/iam/access') {
       const permissions = options.readOnly
         ? ['ai.business.read']
-        : ['ai.business.read', 'ai.business.review'];
+        : ['ai.business.read', 'ai.business.review', 'notifications.inbox.read', 'notifications.inbox.manage'];
       return jsonResponse(route, {
         user: { id: USER_ID, displayName: 'CBB Browser OWNER', email: 'cbb-owner@example.test' },
         tenant: { id: TENANT_ID, slug: 'cbb-browser-e2e', name: 'CBB Browser E2E', timezone: 'Asia/Dhaka', defaultLocale: 'en' },
@@ -90,6 +94,40 @@ async function installApiMocks(page, options = {}) {
       return jsonResponse(route, [{
         id: FACTORY_ID, code: 'CBB-E2E', name: 'CBB Browser Factory', status: 'ACTIVE', timezone: 'Asia/Dhaka',
       }]);
+    }
+
+    if (method === 'GET' && path === API_BASE + '/notifications/inbox') {
+      state.inboxRequests += 1;
+      return jsonResponse(route, { items: options.cbbNotification === true ? [{
+        id: NOTIFICATION_ID, source_event_id: '66666666-6666-4666-8666-666666666666',
+        source_event_type: 'CBB.STALENESS_RECONFIRM_REQUESTED',
+        aggregate_type: 'CBB_STALENESS_REVIEW', aggregate_id: PROCESS_ID,
+        category: 'CBB_STALENESS', severity: 'HIGH',
+        title: 'CBB evidence requires owner reconfirmation',
+        body: 'Aging accepted support requires the assigned process OWNER to review newer evidence.',
+        action_required: true, status: state.notificationStatus, row_version: state.notificationStatus === 'UNREAD' ? 1 : 2,
+        payload: { staleness_review_id: REVIEW_ID, review_version: 2,
+          blueprint_id: '55555555-5555-4555-8555-555555555555',
+          blueprint_version_id: '44444444-4444-4444-8444-444444444444',
+          target_type: 'PROCESS', target_id: PROCESS_ID, threshold_days: 90, is_target_owner: true },
+        acknowledged_by_user_id: state.notificationStatus === 'ACKNOWLEDGED' ? USER_ID : null,
+        acknowledged_at: state.notificationStatus === 'ACKNOWLEDGED' ? '2026-12-28T12:00:00.000Z' : null,
+        last_change_reason: state.notificationAcknowledgements.at(-1)?.reason ?? null,
+        created_at: '2026-12-28T10:00:00.000Z', updated_at: '2026-12-28T12:00:00.000Z',
+      }] : [] });
+    }
+    if (method === 'POST' && path === API_BASE + '/notifications/' + NOTIFICATION_ID + '/acknowledge') {
+      assert.deepEqual(body, {
+        expected_version: 1,
+        reason: 'Reviewed CBB owner notification; governance review will continue in the CBB workbench.',
+      });
+      state.notificationAcknowledgements.push(body);
+      state.notificationStatus = 'ACKNOWLEDGED';
+      return jsonResponse(route, {
+        id: NOTIFICATION_ID, status: 'ACKNOWLEDGED', row_version: 2,
+        acknowledged_by_user_id: USER_ID, acknowledged_at: '2026-12-28T12:00:00.000Z',
+        last_change_reason: body.reason, updated_at: '2026-12-28T12:00:00.000Z',
+      });
     }
 
     if (method === 'GET' && path === API_BASE + '/v1/business-model/conflicts') {
@@ -199,7 +237,8 @@ async function connectAndOpenCbb(browser, scenario = {}) {
 function assertScopedRequests(state) {
   const governanceRequests = state.requests.filter((item) => item.path.startsWith(API_BASE + '/v1/business-model'));
   assert.ok(governanceRequests.length > 0, 'CBB page must issue scoped governance requests');
-  for (const item of governanceRequests) {
+  const inboxRequests = state.requests.filter((item) => item.path.startsWith(API_BASE + '/notifications'));
+  for (const item of [...governanceRequests, ...inboxRequests]) {
     assert.equal(item.headers.authorization, 'Bearer ' + ACCESS_TOKEN, 'every CBB API call must use the connected bearer');
     assert.equal(item.headers['x-tenant-id'], TENANT_ID, 'every CBB API call must carry the authenticated tenant');
     assert.equal(item.headers['x-factory-id'], FACTORY_ID, 'every CBB API call must carry the selected factory');
@@ -256,7 +295,42 @@ async function runOwnerFlow(browser) {
   }
 }
 
-async function runNonOwnerFlow(browser) {
+
+async function runCbbNotificationInboxFlow(browser) {
+  const { page, state, pageErrors } = await connectAndOpenCbb(browser, {
+    cbbNotification: true,
+  });
+  try {
+    await page.getByRole('link', { name: 'Notification Inbox', exact: true }).click();
+    await page.getByRole('heading', { name: 'Notification Inbox' }).waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: /CBB evidence requires owner reconfirmation/ }).click();
+    await page.getByText('PROCESS · ' + PROCESS_ID, { exact: true }).waitFor({ state: 'visible' });
+    await page.getByRole('link', { name: 'Open CBB Governance', exact: true }).waitFor({ state: 'visible' });
+
+    const reason = 'Reviewed CBB owner notification; governance review will continue in the CBB workbench.';
+    await page.getByLabel('Acknowledgement reason').fill(reason);
+    await page.getByRole('checkbox').check();
+    await page.getByRole('button', { name: 'Acknowledge notification', exact: true }).click();
+    await page.getByRole('heading', { name: 'Acknowledgement receipt' }).waitFor({ state: 'visible' });
+    await page.getByText('ACKNOWLEDGED', { exact: true }).first().waitFor({ state: 'visible' });
+
+    assert.deepEqual(state.notificationAcknowledgements, [{ expected_version: 1, reason }],
+      'CBB inbox acknowledgement must carry current row version and required audit reason');
+    assert.ok(state.inboxRequests >= 2, 'successful acknowledgement must refresh recipient inbox state');
+    const ack = state.requests.find((item) =>
+      item.method === 'POST' && item.path === API_BASE + '/notifications/' + NOTIFICATION_ID + '/acknowledge');
+    assert.ok(ack, 'CBB notification acknowledgement must call the authenticated inbox API');
+    assert.equal(ack.headers.authorization, 'Bearer ' + ACCESS_TOKEN);
+    assert.equal(ack.headers['x-tenant-id'], TENANT_ID);
+    assert.equal(ack.headers['x-factory-id'], FACTORY_ID);
+    assert.equal(state.unexpectedMutations.length, 0);
+    assert.equal(pageErrors.length, 0);
+  } finally {
+    await page.close();
+  }
+}
+
+async function runNonOwnerFlow(browser) {async function runNonOwnerFlow(browser) {
   const { page, state, pageErrors } = await connectAndOpenCbb(browser, {
     taskStatus: 'PENDING',
     canDecide: false,
@@ -319,6 +393,8 @@ async function main() {
   try {
     await runOwnerFlow(browser);
     console.log('PASS: OWNER can update freshness policy, scan, and reconfirm from the owner inbox.');
+    await runCbbNotificationInboxFlow(browser);
+    console.log('PASS: CBB owner notification is visible in the recipient inbox and can be acknowledged with an audit reason.');
     await runNonOwnerFlow(browser);
     console.log('PASS: non-OWNER task viewers receive no decision controls.');
     await runUnassignedFlow(browser);

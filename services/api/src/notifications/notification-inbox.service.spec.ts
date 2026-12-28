@@ -89,6 +89,8 @@ describe('NotificationInboxService outbox integration',()=>{
     });
     expect(String(dbClient.query.mock.calls[0][0])).toContain("review_status='OPEN'");
     expect(String(dbClient.query.mock.calls[0][0])).toContain('owner_notification_event_id=$9::uuid');
+    expect(String(dbClient.query.mock.calls[0][0])).toContain("active_blueprint.status='ACTIVE'");
+    expect(String(dbClient.query.mock.calls[0][0])).toContain('active_blueprint.current_version_id=$5::uuid');
     expect(String(dbClient.query.mock.calls[1][0])).toContain("access_level='OWNER'");
     expect(String(dbClient.query.mock.calls[1][0])).toContain('NOT EXISTS (SELECT 1 FROM target_owner_grants)');
     expect(String(dbClient.query.mock.calls[2][0])).toContain("'CBB_STALENESS'");
@@ -111,6 +113,8 @@ describe('NotificationInboxService outbox integration',()=>{
     });
     expect(dbClient.query).toHaveBeenCalledTimes(1);
     expect(String(dbClient.query.mock.calls[0][0])).toContain("review_status='OPEN'");
+    expect(String(dbClient.query.mock.calls[0][0])).toContain("active_blueprint.status='ACTIVE'");
+    expect(String(dbClient.query.mock.calls[0][0])).toContain('active_blueprint.current_version_id=$5::uuid');
   });
 
   it('fails closed and leaves CBB owner notification retryable when no target or Blueprint OWNER recipient is active',async()=>{
@@ -157,6 +161,8 @@ describe('NotificationInboxService outbox integration',()=>{
     expect(sql).toContain("sr.review_status='OPEN'");
     expect(sql).toContain('sr.owner_notification_event_id=n.source_event_id');
     expect(sql).toContain("sr.owner_notification_status='ENQUEUED'");
+    expect(sql).toContain("active_blueprint.status='ACTIVE'");
+    expect(sql).toContain('active_blueprint.current_version_id=sr.blueprint_version_id');
     expect(sql).toContain("target_acl.access_level='OWNER'");
     expect(sql).toContain("blueprint_acl.access_level='OWNER'");
     await expect(service.listInbox(context,201)).rejects.toThrow('limit must be between 1 and 200');
@@ -172,5 +178,25 @@ describe('NotificationInboxService outbox integration',()=>{
     expect(sql).toContain("sr.review_status='OPEN'");
     expect(sql).toContain('sr.owner_notification_event_id=n.source_event_id');
     expect(sql).toContain("sr.owner_notification_status='ENQUEUED'");
+    expect(sql).toContain("active_blueprint.status='ACTIVE'");
+    expect(sql).toContain('active_blueprint.current_version_id=sr.blueprint_version_id');
+  });
+
+  it('acknowledges a current CBB owner notification with recipient scope, optimistic version and reason',async()=>{
+    dbClient.query.mockResolvedValueOnce({rows:[{id:EVENT,status:'UNREAD',row_version:1}]} as never)
+      .mockResolvedValueOnce({rowCount:1} as never)
+      .mockResolvedValueOnce({rows:[{id:EVENT,status:'ACKNOWLEDGED',row_version:2,
+        acknowledged_by_user_id:USER,acknowledged_at:'2026-12-28T12:00:00.000Z',
+        last_change_reason:'Reviewed CBB target ownership and escalated the evidence task.'}]} as never);
+    const reason='Reviewed CBB target ownership and escalated the evidence task.';
+    await expect(service.acknowledge(context,EVENT,{expected_version:1,reason})).resolves.toMatchObject({
+      id:EVENT,status:'ACKNOWLEDGED',row_version:2,acknowledged_by_user_id:USER,last_change_reason:reason,
+    });
+    const readSql=String(dbClient.query.mock.calls[0][0]);
+    expect(readSql).toContain("active_blueprint.status='ACTIVE'");
+    expect(readSql).toContain('active_blueprint.current_version_id=sr.blueprint_version_id');
+    const updateCall=dbClient.query.mock.calls[1];
+    expect(String(updateCall[0])).toContain("status='ACKNOWLEDGED'");
+    expect(updateCall[1]).toEqual([EVENT,TENANT,FACTORY,USER,USER,reason,1]);
   });
 });
