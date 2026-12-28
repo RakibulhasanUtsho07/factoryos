@@ -75,9 +75,11 @@ async function installApiMocks(page, options = {}) {
       });
     }
     if (method === 'GET' && path === API_BASE + '/iam/access') {
-      const permissions = options.readOnly
-        ? ['ai.business.read']
-        : ['ai.business.read', 'ai.business.review', 'notifications.inbox.read', 'notifications.inbox.manage'];
+      const permissions = options.notificationReadOnly
+        ? ['ai.business.read', 'notifications.inbox.read']
+        : options.readOnly
+          ? ['ai.business.read']
+          : ['ai.business.read', 'ai.business.review', 'notifications.inbox.read', 'notifications.inbox.manage'];
       return jsonResponse(route, {
         user: { id: USER_ID, displayName: 'CBB Browser OWNER', email: 'cbb-owner@example.test' },
         tenant: { id: TENANT_ID, slug: 'cbb-browser-e2e', name: 'CBB Browser E2E', timezone: 'Asia/Dhaka', defaultLocale: 'en' },
@@ -330,7 +332,31 @@ async function runCbbNotificationInboxFlow(browser) {
   }
 }
 
-async function runNonOwnerFlow(browser) {async function runNonOwnerFlow(browser) {
+
+async function runCbbNotificationReadOnlyFlow(browser) {
+  const { page, state, pageErrors } = await connectAndOpenCbb(browser, {
+    cbbNotification: true,
+    notificationReadOnly: true,
+  });
+  try {
+    await page.getByRole('link', { name: 'Notification Inbox', exact: true }).click();
+    await page.getByRole('heading', { name: 'Notification Inbox' }).waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: /CBB evidence requires owner reconfirmation/ }).click();
+    await page.getByText('notifications.inbox.manage is required to acknowledge notifications.', { exact: true })
+      .waitFor({ state: 'visible' });
+    assert.equal(await page.getByRole('button', { name: 'Acknowledge notification', exact: true }).count(), 0,
+      'a read-only inbox recipient must not receive an acknowledgement control');
+    assert.equal(state.requests.some((item) => item.method === 'POST'), false,
+      'a read-only inbox recipient must not issue notification mutations');
+    assertScopedRequests(state);
+    assert.equal(state.unexpectedMutations.length, 0);
+    assert.equal(pageErrors.length, 0);
+  } finally {
+    await page.close();
+  }
+}
+
+async function runNonOwnerFlow(browser) {
   const { page, state, pageErrors } = await connectAndOpenCbb(browser, {
     taskStatus: 'PENDING',
     canDecide: false,
@@ -395,6 +421,8 @@ async function main() {
     console.log('PASS: OWNER can update freshness policy, scan, and reconfirm from the owner inbox.');
     await runCbbNotificationInboxFlow(browser);
     console.log('PASS: CBB owner notification is visible in the recipient inbox and can be acknowledged with an audit reason.');
+    await runCbbNotificationReadOnlyFlow(browser);
+    console.log('PASS: read-only notification recipients can inspect CBB events but cannot acknowledge them.');
     await runNonOwnerFlow(browser);
     console.log('PASS: non-OWNER task viewers receive no decision controls.');
     await runUnassignedFlow(browser);
