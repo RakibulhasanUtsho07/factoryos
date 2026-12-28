@@ -5,6 +5,9 @@ DECLARE
   required_column TEXT;
   missing_columns TEXT[] := ARRAY[]::TEXT[];
   required_name TEXT;
+  v_app_role oid;
+  v_app_super boolean;
+  v_app_bypass boolean;
 BEGIN
   IF to_regclass('public.business_evidence') IS NULL
      OR to_regclass('public.business_evidence_links') IS NULL
@@ -279,13 +282,52 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'CBB_STALENESS_NOTIFICATION_CATEGORY_MISSING';
   END IF;
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='factoryos_app') THEN
-    IF NOT has_table_privilege('factoryos_app','public.business_cbb_staleness_review_history','SELECT')
-       OR has_table_privilege('factoryos_app','public.business_cbb_staleness_review_history','INSERT')
-       OR has_table_privilege('factoryos_app','public.business_cbb_staleness_review_history','UPDATE')
-       OR has_table_privilege('factoryos_app','public.business_cbb_staleness_review_history','DELETE') THEN
-      RAISE EXCEPTION 'CBB_STALENESS_HISTORY_RUNTIME_PRIVILEGES_INVALID';
-    END IF;
+  SELECT oid,rolsuper,rolbypassrls
+    INTO v_app_role,v_app_super,v_app_bypass
+  FROM pg_roles
+  WHERE rolname='factoryos_app';
+  IF v_app_role IS NULL OR v_app_super OR v_app_bypass THEN
+    RAISE EXCEPTION 'CBB_RUNTIME_ROLE_MUST_EXIST_WITHOUT_SUPERUSER_OR_BYPASSRLS';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_roles elevated
+    WHERE (elevated.rolsuper OR elevated.rolbypassrls)
+      AND pg_has_role(v_app_role,elevated.oid,'MEMBER')
+  ) THEN
+    RAISE EXCEPTION 'CBB_RUNTIME_ROLE_MUST_NOT_ASSUME_AN_ELEVATED_ROLE';
+  END IF;
+  IF EXISTS (
+    SELECT 1
+    FROM pg_class c
+    WHERE c.oid IN (
+      'public.business_cbb_rollback_requests'::regclass,
+      'public.business_cbb_rollback_owner_requirements'::regclass,
+      'public.business_cbb_rollback_approvals'::regclass,
+      'public.business_cbb_staleness_policies'::regclass,
+      'public.business_cbb_owner_reconfirmation_requests'::regclass,
+      'public.business_cbb_owner_reconfirmation_events'::regclass,
+      'public.business_cbb_staleness_review_history'::regclass
+    )
+      AND (c.relowner=v_app_role OR pg_has_role(v_app_role,c.relowner,'MEMBER'))
+  ) THEN
+    RAISE EXCEPTION 'CBB_RUNTIME_ROLE_MUST_NOT_OWN_OR_ASSUME_TABLE_OWNERSHIP';
+  END IF;
+  IF NOT has_table_privilege(v_app_role,'public.business_cbb_staleness_review_history','SELECT')
+     OR has_table_privilege(v_app_role,'public.business_cbb_staleness_review_history','INSERT')
+     OR has_table_privilege(v_app_role,'public.business_cbb_staleness_review_history','UPDATE')
+     OR has_table_privilege(v_app_role,'public.business_cbb_staleness_review_history','DELETE')
+     OR has_table_privilege(v_app_role,'public.business_cbb_staleness_review_history','TRUNCATE') THEN
+    RAISE EXCEPTION 'CBB_STALENESS_HISTORY_RUNTIME_PRIVILEGES_INVALID';
+  END IF;
+  IF EXISTS (
+    SELECT 1
+    FROM pg_class c
+    CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl,acldefault('r',c.relowner))) a
+    WHERE c.oid='public.business_cbb_staleness_review_history'::regclass
+      AND a.grantee=0
+      AND a.privilege_type IN ('SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER')
+  ) THEN
+    RAISE EXCEPTION 'PUBLIC_MUST_NOT_ACCESS_CBB_STALENESS_REVIEW_HISTORY';
   END IF;
   IF NOT EXISTS (
     SELECT 1 FROM schema_migrations
@@ -296,4 +338,37 @@ BEGIN
 
   RAISE NOTICE 'CBB evidence provenance, review and freshness governance contract passed';
 END
-$$;
+$;
+
+-- Exercise the actual least-privilege runtime identity, not only catalog
+-- metadata. A random tenant context must activate RLS on every CBB governance
+-- table and must not expose rows belonging to any other tenant.
+BEGIN;
+SET LOCAL ROLE factoryos_app;
+SELECT set_config('app.tenant_id',gen_random_uuid()::text,true);
+DO $cbb_runtime_rls$
+DECLARE
+  required_table TEXT;
+  has_visible_rows BOOLEAN;
+BEGIN
+  FOREACH required_table IN ARRAY ARRAY[
+    'business_cbb_rollback_requests',
+    'business_cbb_rollback_owner_requirements',
+    'business_cbb_rollback_approvals',
+    'business_cbb_staleness_policies',
+    'business_cbb_owner_reconfirmation_requests',
+    'business_cbb_owner_reconfirmation_events',
+    'business_cbb_staleness_review_history'
+  ] LOOP
+    IF row_security_active(to_regclass('public.' || required_table)) IS DISTINCT FROM TRUE THEN
+      RAISE EXCEPTION 'CBB_RUNTIME_ROLE_RLS_NOT_ACTIVE: %',required_table;
+    END IF;
+    EXECUTE format('SELECT EXISTS (SELECT 1 FROM public.%I)',required_table)
+      INTO has_visible_rows;
+    IF has_visible_rows THEN
+      RAISE EXCEPTION 'CBB_RUNTIME_ROLE_TENANT_CONTEXT_LEAK: %',required_table;
+    END IF;
+  END LOOP;
+END
+$cbb_runtime_rls$;
+ROLLBACK;

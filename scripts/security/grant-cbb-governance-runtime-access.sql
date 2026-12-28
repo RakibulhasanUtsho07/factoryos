@@ -4,9 +4,31 @@
 -- migration. The migration files grant the same permissions when the role
 -- already exists; this script is the explicit post-provisioning equivalent.
 DO $cbb_runtime_access$
+DECLARE
+  v_app_role oid;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='factoryos_app') THEN
+  SELECT oid INTO v_app_role
+  FROM pg_roles
+  WHERE rolname='factoryos_app';
+
+  IF v_app_role IS NULL THEN
     RAISE EXCEPTION 'FACTORYOS_APP_ROLE_MUST_BE_PROVISIONED_FIRST';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM pg_roles
+    WHERE oid=v_app_role AND (rolsuper OR rolbypassrls)
+  ) THEN
+    RAISE EXCEPTION 'FACTORYOS_APP_MUST_NOT_BYPASS_ROW_LEVEL_SECURITY';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM pg_roles elevated
+    WHERE (elevated.rolsuper OR elevated.rolbypassrls)
+      AND pg_has_role(v_app_role,elevated.oid,'MEMBER')
+  ) THEN
+    RAISE EXCEPTION 'FACTORYOS_APP_MUST_NOT_INHERIT_OR_ASSUME_AN_ELEVATED_ROLE';
   END IF;
 
   IF to_regclass('public.business_cbb_rollback_requests') IS NULL
@@ -17,6 +39,23 @@ BEGIN
      OR to_regclass('public.business_cbb_owner_reconfirmation_events') IS NULL
      OR to_regclass('public.business_cbb_staleness_review_history') IS NULL THEN
     RAISE EXCEPTION 'CBB_GOVERNANCE_MIGRATIONS_245_247_MUST_BE_APPLIED_FIRST';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM pg_class c
+    WHERE c.oid IN (
+      'public.business_cbb_rollback_requests'::regclass,
+      'public.business_cbb_rollback_owner_requirements'::regclass,
+      'public.business_cbb_rollback_approvals'::regclass,
+      'public.business_cbb_staleness_policies'::regclass,
+      'public.business_cbb_owner_reconfirmation_requests'::regclass,
+      'public.business_cbb_owner_reconfirmation_events'::regclass,
+      'public.business_cbb_staleness_review_history'::regclass
+    )
+      AND (c.relowner=v_app_role OR pg_has_role(v_app_role,c.relowner,'MEMBER'))
+  ) THEN
+    RAISE EXCEPTION 'FACTORYOS_APP_MUST_NOT_OWN_OR_ASSUME_CBB_GOVERNANCE_TABLE_OWNERSHIP';
   END IF;
 
   EXECUTE 'REVOKE ALL PRIVILEGES ON TABLE public.business_cbb_rollback_requests FROM factoryos_app';
