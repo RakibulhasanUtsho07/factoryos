@@ -11,9 +11,11 @@ DECLARE
   required_table TEXT;
   v_policy_count INTEGER;
   v_policy_command TEXT;
+  v_policy_permissive TEXT;
   v_policy_roles name[];
   v_policy_qual TEXT;
   v_policy_check TEXT;
+  policy_item RECORD;
 BEGIN
   IF to_regclass('public.business_evidence') IS NULL
      OR to_regclass('public.business_evidence_links') IS NULL
@@ -368,15 +370,17 @@ BEGIN
       INTO v_policy_count
     FROM pg_policies
     WHERE schemaname='public'
-      AND tablename=required_table;
+      AND tablename=required_table
+      AND permissive='PERMISSIVE';
 
-    IF v_policy_count <> 1 THEN
-      RAISE EXCEPTION 'CBB_RUNTIME_TENANT_POLICY_COUNT_INVALID: % (% policies)',
-        required_table,v_policy_count;
+    IF v_policy_count < 1 THEN
+      RAISE EXCEPTION 'CBB_RUNTIME_TENANT_PERMISSIVE_POLICY_MISSING: %',
+        required_table;
     END IF;
 
-    SELECT cmd,roles,qual,with_check
-      INTO v_policy_command,v_policy_roles,v_policy_qual,v_policy_check
+    SELECT permissive,cmd,roles,qual,with_check
+      INTO v_policy_permissive,v_policy_command,v_policy_roles,
+           v_policy_qual,v_policy_check
     FROM pg_policies
     WHERE schemaname='public'
       AND tablename=required_table
@@ -386,30 +390,50 @@ BEGIN
       RAISE EXCEPTION 'CBB_RUNTIME_TENANT_POLICY_MISSING: %',required_table;
     END IF;
 
-    IF v_policy_command <> 'ALL'
+    IF v_policy_permissive <> 'PERMISSIVE'
+       OR v_policy_command <> 'ALL'
        OR cardinality(v_policy_roles) <> 1
        OR NOT ('public'::name = ANY(v_policy_roles)) THEN
       RAISE EXCEPTION 'CBB_RUNTIME_TENANT_POLICY_SCOPE_INVALID: %',required_table;
     END IF;
 
-    v_policy_qual := regexp_replace(
-      lower(coalesce(v_policy_qual,'')),
-      '[[:space:]]',
-      '',
-      'g'
-    );
-    v_policy_check := regexp_replace(
-      lower(coalesce(v_policy_check,'')),
-      '[[:space:]]',
-      '',
-      'g'
-    );
+    -- PostgreSQL combines permissive policies with OR. Keep the CBB-specific
+    -- policy and every additional permissive policy tenant-bound. Restrictive
+    -- governance policies are intentionally allowed because they only AND
+    -- additional conditions and cannot widen access.
+    FOR policy_item IN
+      SELECT policyname,qual,with_check
+      FROM pg_policies
+      WHERE schemaname='public'
+        AND tablename=required_table
+        AND permissive='PERMISSIVE'
+    LOOP
+      v_policy_qual := regexp_replace(
+        lower(coalesce(policy_item.qual,'')),
+        '[[:space:]]',
+        '',
+        'g'
+      );
+      v_policy_check := regexp_replace(
+        lower(coalesce(policy_item.with_check,'')),
+        '[[:space:]]',
+        '',
+        'g'
+      );
 
-    IF v_policy_qual <> '(tenant_id=factoryos_current_tenant_id())'
-       OR v_policy_check <> '(tenant_id=factoryos_current_tenant_id())' THEN
-      RAISE EXCEPTION 'CBB_RUNTIME_TENANT_POLICY_PREDICATE_INVALID: % (USING %, WITH CHECK %)',
-        required_table,v_policy_qual,v_policy_check;
-    END IF;
+      IF v_policy_qual NOT IN (
+           '(tenant_id=factoryos_current_tenant_id())',
+           '(tenant_id=public.factoryos_current_tenant_id())'
+         )
+         OR v_policy_check NOT IN (
+           '(tenant_id=factoryos_current_tenant_id())',
+           '(tenant_id=public.factoryos_current_tenant_id())'
+         ) THEN
+        RAISE EXCEPTION
+          'CBB_RUNTIME_PERMISSIVE_POLICY_NOT_TENANT_BOUND: % policy % (USING %, WITH CHECK %)',
+          required_table,policy_item.policyname,v_policy_qual,v_policy_check;
+      END IF;
+    END LOOP;
   END LOOP;
 
   RAISE NOTICE 'CBB evidence provenance, review and freshness governance contract passed';
