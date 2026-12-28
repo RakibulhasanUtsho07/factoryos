@@ -25,7 +25,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: cbb-browser-acceptance-\${{ github.workflow }}-\${{ github.ref }}
+  group: cbb-browser-acceptance-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -50,28 +50,28 @@ jobs:
 
       - name: Install pinned Playwright browser runtime
         env:
-          PLAYWRIGHT_BROWSERS_PATH: \${{ runner.temp }}/cbb-playwright-browsers
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/cbb-playwright-browsers
         run: |
-          mkdir -p "\${{ runner.temp }}/cbb-playwright"
-          printf '{"private":true}' > "\${{ runner.temp }}/cbb-playwright/package.json"
-          npm install --prefix "\${{ runner.temp }}/cbb-playwright" --no-save --package-lock=false playwright@1.66.1
-          "\${{ runner.temp }}/cbb-playwright/node_modules/.bin/playwright" install --with-deps chromium
+          mkdir -p "$RUNNER_TEMP/cbb-playwright"
+          printf '{"private":true}' > "$RUNNER_TEMP/cbb-playwright/package.json"
+          npm install --prefix "$RUNNER_TEMP/cbb-playwright" --no-save --package-lock=false playwright@1.66.1
+          "$RUNNER_TEMP/cbb-playwright/node_modules/.bin/playwright" install --with-deps chromium
 
       - name: Start production web application
         run: |
-          nohup npm --workspace apps/web run start -- --hostname 127.0.0.1 --port 3000 > "\${{ runner.temp }}/cbb-web.log" 2>&1 &
-          echo $! > "\${{ runner.temp }}/cbb-web.pid"
+          nohup npm --workspace apps/web run start -- --hostname 127.0.0.1 --port 3000 > "$RUNNER_TEMP/cbb-web.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/cbb-web.pid"
           for attempt in $(seq 1 60); do
             if curl --fail --silent http://127.0.0.1:3000/session >/dev/null; then
               exit 0
             fi
             sleep 2
           done
-          cat "\${{ runner.temp }}/cbb-web.log"
+          cat "$RUNNER_TEMP/cbb-web.log"
           exit 1
 
       - name: Exercise authenticated CBB owner and read-only browser flows
         env:
-          NODE_PATH: \${{ runner.temp }}/cbb-playwright/node_modules
-          PLAYWRIGHT_BROWSERS_PATH: \${{ runner.temp }}/cbb-playwright-browsers
+          NODE_PATH: ${{ runner.temp }}/cbb-playwright/node_modules
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/cbb-playwright-browsers
         run: node apps/web/e2e/cbb-governance-owner-inbox.browser.cjs
