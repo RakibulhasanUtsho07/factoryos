@@ -1488,12 +1488,19 @@ describe('CbbGovernanceService', () => {
   });
 
   it('fails closed and does not query owner reconfirmation requests when the active Blueprint is hidden', async () => {
-    query.mockImplementation(async (sql: string) => {
+    query.mockImplementation(async (sql: string, values?: unknown[]) => {
       if (sql.includes("SELECT id::text AS id FROM business_blueprints") && sql.includes("status='ACTIVE'")) {
         return { rows: [{ id: blueprintId }] };
       }
       if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('SELECT role_id::text AS role_id,target_type,target_id::text AS target_id,field_name,access_level')) {
+        if (values?.[2] === 'BLUEPRINT') return { rows: [{
+          role_id: 'a1000000-0000-4000-8000-000000000099',
+          target_type: 'BLUEPRINT',
+          target_id: blueprintId,
+          field_name: null,
+          access_level: 'OWNER',
+        }] };
         return { rows: [] };
       }
       throw new Error('Unexpected SQL in hidden Blueprint owner inbox test: ' + sql);
