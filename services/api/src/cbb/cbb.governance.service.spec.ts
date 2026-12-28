@@ -1512,7 +1512,7 @@ describe('CbbGovernanceService', () => {
 
 
 
-  it('lists allow-listed, paginated staleness review history for a visible current-blueprint target', async () => {
+  it('lists allow-listed, paginated staleness review history for a visible target in the active blueprint', async () => {
     const reviewId = '97000000-0000-4000-8000-000000000001';
     const historyRows = [
       {
@@ -1541,7 +1541,7 @@ describe('CbbGovernanceService', () => {
         return { rows: [] };
       }
       if (sql.includes('FROM business_cbb_staleness_reviews sr')) {
-        expect(sql).toContain('b.current_version_id=sr.blueprint_version_id');
+        expect(sql).toContain("b.status='ACTIVE'");
         return { rows: [{ id: reviewId, blueprint_id: blueprintId,
           blueprint_version_id: versionId, target_type: 'PROCESS', target_id: entityId }] };
       }

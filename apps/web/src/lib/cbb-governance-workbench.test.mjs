@@ -1129,6 +1129,8 @@ test("Research document evidence import rejects invalid source, document, target
   await assert.rejects(client.importResearchDocument({ sourceId: VERSION_ID, documentId: PROCESS_ID, targetType: "ENTITY", targetId: TARGET_ID, linkType: "SUPPORTS", reason: "x".repeat(1001) }), /1000 characters/i);
   assert.equal(calls.length, 0);
 
+});
+
 test("staleness review history uses the scoped read endpoint and rejects unbounded filters", async () => {
   const { client, calls } = createClient();
   await client.getStalenessReviewHistory({ reviewId: PROCESS_ID, limit: 25, offset: 50 });
@@ -1140,7 +1142,4 @@ test("staleness review history uses the scoped read endpoint and rejects unbound
   await assert.rejects(client.getStalenessReviewHistory({ reviewId: PROCESS_ID, limit: 101 }), /between 1 and 100/i);
   await assert.rejects(client.getStalenessReviewHistory({ reviewId: PROCESS_ID, offset: 10001 }), /between 0 and 10000/i);
   assert.equal(calls.length, 1, "invalid history filters must not issue a request");
-});
-
-
 });

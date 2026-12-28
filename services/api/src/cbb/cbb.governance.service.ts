@@ -891,7 +891,6 @@ export class CbbGovernanceService {
        INNER JOIN business_blueprints b
          ON b.id=sr.blueprint_id AND b.tenant_id=sr.tenant_id
         AND b.factory_id=sr.factory_id AND b.status='ACTIVE'
-        AND b.current_version_id=sr.blueprint_version_id
        WHERE sr.id=$1 AND sr.tenant_id=$2 AND sr.factory_id=$3
        LIMIT 1`,
       [reviewId, tenantId, factoryId],
