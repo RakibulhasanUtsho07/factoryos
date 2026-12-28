@@ -123,6 +123,7 @@ const filterChangeProposalResult = jest.fn(async (_tenantId: string, _factoryId:
 const filterConflictResult = jest.fn(async (_tenantId: string, _factoryId: string, _userId: string, result: unknown) => result);
 const filterEvidenceResult = jest.fn(async (_tenantId: string, _factoryId: string, _userId: string, result: unknown) => result);
 const listStaleness = jest.fn(async () => []);
+const listStalenessReviewHistory = jest.fn(async () => ({ items: [], limit: 50, offset: 0, has_more: false }));
 const scanStaleness = jest.fn(async () => ({}));
 const listStalenessPolicies = jest.fn(async () => []);
 const updateStalenessPolicy = jest.fn(async () => ({}));
@@ -139,7 +140,7 @@ const cbbGovernanceService = {
   filterBusinessMap, filterProcessResult,
   assertTargetWriteAccess, assertTargetReadAccess, assertProposalWriteAccess, assertConflictWriteAccess,
   assertConflictReadAccess, canReadActiveBlueprint, filterChangeProposalResult, filterConflictResult,
-  filterEvidenceResult, listStaleness, scanStaleness, listStalenessPolicies, updateStalenessPolicy,
+  filterEvidenceResult, listStaleness, listStalenessReviewHistory, scanStaleness, listStalenessPolicies, updateStalenessPolicy,
   listStalenessOwnerInbox, decideOwnerReconfirmationRequest,
   listRollbackEvents, rollbackToVersion, listRollbackRequests,
   createRollbackRequest, decideRollbackRequest, listAuditEvents, listAccessTargets,
@@ -572,6 +573,17 @@ describe(
       scanStaleness.mockResolvedValue(scan);
       await expect(controller.scanCbbStaleness(request)).resolves.toBe(scan);
       expect(scanStaleness).toHaveBeenCalledWith({ tenantId, factoryId, userId });
+    });
+
+
+    it('lists staleness review history using the authenticated tenant/factory scope and bounded query', async () => {
+      const reviewId = '97000000-0000-4000-8000-000000000001';
+      const history = { items: [{ action: 'REFRESHED', review_version: 2 }], limit: 25, offset: 10, has_more: false };
+      listStalenessReviewHistory.mockResolvedValue(history);
+      await expect(controller.listCbbStalenessReviewHistory(request, reviewId, { limit: 25, offset: 10 })).resolves.toBe(history);
+      expect(listStalenessReviewHistory).toHaveBeenCalledWith(
+        tenantId, factoryId, userId, reviewId, { limit: 25, offset: 10 },
+      );
     });
 
     it('passes owner reconfirmation decisions through the authenticated factory scope', async () => {

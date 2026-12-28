@@ -1511,4 +1511,94 @@ describe('CbbGovernanceService', () => {
   });
 
 
+
+  it('lists allow-listed, paginated staleness review history for a visible current-blueprint target', async () => {
+    const reviewId = '97000000-0000-4000-8000-000000000001';
+    const historyRows = [
+      {
+        id: '97100000-0000-4000-8000-000000000002', review_id: reviewId,
+        review_version: 2, action: 'REFRESHED', from_status: 'OPEN', to_status: 'OPEN',
+        target_type: 'PROCESS', target_id: entityId, actor_user_id: userId,
+        reason: 'Freshness policy was refreshed without changing the review status.',
+        created_at: '2026-12-28T10:00:00.000Z', last_evidence_at: '2026-12-27T10:00:00.000Z',
+        stale_threshold_days: '90', last_policy_version: '2', last_reconfirmed_at: null,
+      },
+      {
+        id: '97100000-0000-4000-8000-000000000001', review_id: reviewId,
+        review_version: 1, action: 'OPENED', from_status: null, to_status: 'OPEN',
+        target_type: 'PROCESS', target_id: entityId, actor_user_id: userId,
+        reason: 'Initial freshness review.',
+        created_at: '2026-12-27T10:00:00.000Z', last_evidence_at: null,
+        stale_threshold_days: '90', last_policy_version: '1', last_reconfirmed_at: null,
+      },
+    ];
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM business_blueprints") && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId }] };
+      }
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3')) {
+        return { rows: [] };
+      }
+      if (sql.includes('FROM business_cbb_staleness_reviews sr')) {
+        expect(sql).toContain('b.current_version_id=sr.blueprint_version_id');
+        return { rows: [{ id: reviewId, blueprint_id: blueprintId,
+          blueprint_version_id: versionId, target_type: 'PROCESS', target_id: entityId }] };
+      }
+      if (sql.includes('FROM business_cbb_staleness_review_history h')) {
+        expect(sql).toContain("h.snapshot->>'last_evidence_at'");
+        expect(sql).toContain('ORDER BY h.review_version DESC');
+        return { rows: historyRows };
+      }
+      throw new Error('Unexpected SQL in staleness review history listing test: ' + sql);
+    });
+    const result = await service.listStalenessReviewHistory(
+      tenantId, factoryId, userId, reviewId, { limit: 1, offset: 0 },
+    );
+    expect(result).toMatchObject({ limit: 1, offset: 0, has_more: true });
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]).toMatchObject({
+      action: 'REFRESHED', review_version: 2, from_status: 'OPEN', to_status: 'OPEN',
+      target_type: 'PROCESS', target_id: entityId, last_policy_version: '2',
+    });
+    expect(result.items[0]).not.toHaveProperty('snapshot');
+    const historyCall = query.mock.calls.find(([sql]) =>
+      String(sql).includes('FROM business_cbb_staleness_review_history h'));
+    expect(historyCall?.[1]).toEqual([tenantId, factoryId, reviewId, 2, 0]);
+  });
+
+  it('does not query staleness history when its target is hidden by an explicit object ACL', async () => {
+    const reviewId = '97000000-0000-4000-8000-000000000001';
+    query.mockImplementation(async (sql: string, values?: unknown[]) => {
+      if (sql.includes("FROM business_blueprints") && sql.includes("status='ACTIVE'")) return { rows: [{ id: blueprintId }] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3')) {
+        if (values?.[2] === 'PROCESS') return { rows: [{ target_id: entityId, target_type: 'PROCESS',
+          role_id: 'a0000000-0000-0000-0000-000000000099', field_name: null, access_level: 'READ' }] };
+        return { rows: [] };
+      }
+      if (sql.includes('FROM business_cbb_staleness_reviews sr')) return { rows: [{
+        id: reviewId, blueprint_id: blueprintId, blueprint_version_id: versionId,
+        target_type: 'PROCESS', target_id: entityId,
+      }] };
+      throw new Error('History must not be read for a hidden target: ' + sql);
+    });
+    await expect(service.listStalenessReviewHistory(tenantId, factoryId, userId, reviewId))
+      .rejects.toBeInstanceOf(NotFoundException);
+    expect(query.mock.calls.some(([sql]) =>
+      String(sql).includes('FROM business_cbb_staleness_review_history h'))).toBe(false);
+  });
+
+  it('validates staleness history UUID and pagination before database access', async () => {
+    const reviewId = '97000000-0000-4000-8000-000000000001';
+    await expect(service.listStalenessReviewHistory(tenantId, factoryId, userId, 'not-a-uuid'))
+      .rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.listStalenessReviewHistory(tenantId, factoryId, userId, reviewId, { limit: 101 }))
+      .rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.listStalenessReviewHistory(tenantId, factoryId, userId, reviewId, { offset: 10001 }))
+      .rejects.toBeInstanceOf(BadRequestException);
+    expect(query).not.toHaveBeenCalled();
+  });
+
+
 });

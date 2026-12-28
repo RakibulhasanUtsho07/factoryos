@@ -39,6 +39,7 @@ type PageData = {
 };
 type ConflictInput = { reason?: string; reference?: string; evidenceId?: string };
 type HistoryState = { id: string; items: Row[]; error: string };
+type StalenessHistoryState = { id: string; items: Row[]; error: string; hasMore: boolean };
 
 const PAGE_SIZE = 50;
 const FIELD = "min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50 disabled:text-slate-400";
@@ -128,6 +129,7 @@ export default function BusinessModelGovernanceActionsPage() {
   const [busy, setBusy] = useState("");
   const [conflictInputs, setConflictInputs] = useState<Record<string, ConflictInput>>({});
   const [conflictHistory, setConflictHistory] = useState<HistoryState | null>(null);
+  const [stalenessHistory, setStalenessHistory] = useState<StalenessHistoryState | null>(null);
   const [stalenessReasons, setStalenessReasons] = useState<Record<string, string>>({});
   const [policyDays, setPolicyDays] = useState<Record<string, string>>({});
   const [ownerReconfirmationReasons, setOwnerReconfirmationReasons] = useState<Record<string, string>>({});
@@ -276,6 +278,35 @@ export default function BusinessModelGovernanceActionsPage() {
       setConflictHistory({ id: conflictId, items: records(result), error: "" });
     } catch (error) {
       setConflictHistory({ id: conflictId, items: [], error: errorText(error) });
+    } finally {
+      setBusy("");
+    }
+  }
+
+
+  async function loadStalenessHistory(reviewId: string, offset = 0) {
+    setBusy(reviewId + ":history");
+    try {
+      const response = object(await client.getStalenessReviewHistory({
+        reviewId,
+        limit: PAGE_SIZE,
+        offset,
+      }));
+      const nextItems = records(response.items);
+      const previousItems = stalenessHistory?.id === reviewId ? stalenessHistory.items : [];
+      setStalenessHistory({
+        id: reviewId,
+        items: offset > 0 ? [...previousItems, ...nextItems] : nextItems,
+        error: "",
+        hasMore: response.has_more === true,
+      });
+    } catch (error) {
+      setStalenessHistory((current) => ({
+        id: reviewId,
+        items: current?.id === reviewId ? current.items : [],
+        error: errorText(error),
+        hasMore: current?.id === reviewId ? current.hasMore : false,
+      }));
     } finally {
       setBusy("");
     }
@@ -803,6 +834,49 @@ export default function BusinessModelGovernanceActionsPage() {
                           <Status value={status} />
                         </div>
                         {review.review_reason ? <p className="mt-2 text-xs text-slate-600">Prior rationale: {display(review.review_reason)}</p> : null}
+
+                        <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-100 pt-3">
+                          <button type="button" className={SECONDARY}
+                            onClick={() => void loadStalenessHistory(id, 0)} disabled={Boolean(busy)}>
+                            {busy === id + ":history" ? "Loading history…" : "Review history"}
+                          </button>
+                        </div>
+                        {stalenessHistory?.id === id ? (
+                          <div className="mt-3 rounded-lg bg-slate-50 p-3">
+                            {stalenessHistory.error ? (
+                              <p className="text-xs text-rose-700">{stalenessHistory.error}</p>
+                            ) : stalenessHistory.items.length ? (
+                              <div className="space-y-2">
+                                {stalenessHistory.items.map((entry, historyIndex) => (
+                                  <div key={display(entry.id, String(historyIndex))} className="rounded-lg border border-slate-200 bg-white p-3">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <p className="text-xs font-semibold">
+                                        {display(entry.action, "UNKNOWN").replaceAll("_", " ")} · version {display(entry.review_version, "—")}
+                                      </p>
+                                      <span className="text-[10px] text-slate-500">{dateTime(entry.created_at)}</span>
+                                    </div>
+                                    <p className="mt-1 text-[10px] text-slate-500">
+                                      {display(entry.from_status, "—")} → {display(entry.to_status, "—")}
+                                      {entry.last_policy_version ? " · policy version " + display(entry.last_policy_version) : ""}
+                                      {entry.stale_threshold_days ? " · threshold " + display(entry.stale_threshold_days) + " day(s)" : ""}
+                                    </p>
+                                    {entry.last_evidence_at ? <p className="mt-1 text-[10px] text-slate-500">Evidence timestamp {dateTime(entry.last_evidence_at)}</p> : null}
+                                    {entry.reason ? <p className="mt-2 text-xs text-slate-700">{display(entry.reason)}</p> : null}
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="text-xs text-slate-500">No history snapshots have been recorded for this review.</p>
+                            )}
+                            {stalenessHistory.hasMore ? (
+                              <button type="button" className={SECONDARY + " mt-3"}
+                                onClick={() => void loadStalenessHistory(id, stalenessHistory.items.length)}
+                                disabled={Boolean(busy)}>
+                                {busy === id + ":history" ? "Loading older history…" : "Load older history"}
+                              </button>
+                            ) : null}
+                          </div>
+                        ) : null}
                         {open && canReview ? (
                           <div className="mt-3 border-t border-slate-100 pt-3">
                             <FieldLabel label="Decision reason (minimum 10 characters)">

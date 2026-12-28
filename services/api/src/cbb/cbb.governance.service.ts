@@ -860,6 +860,79 @@ export class CbbGovernanceService {
     return this.filterTargetRowsByAcl(tenantId,factoryId,userId,rows.rows);
   }
 
+
+  async listStalenessReviewHistory(
+    tenantId: string,
+    factoryId: string,
+    userId: string,
+    reviewId: string,
+    options: { limit?: number; offset?: number } = {},
+  ) {
+    this.validateReadScope(tenantId, factoryId);
+    this.uuid(userId, 'userId');
+    this.uuid(reviewId, 'reviewId');
+    const limit = options.limit ?? 50;
+    const offset = options.offset ?? 0;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw new BadRequestException('Staleness history page limit must be between 1 and 100');
+    }
+    if (!Number.isInteger(offset) || offset < 0 || offset > 10000) {
+      throw new BadRequestException('Staleness history page offset must be between 0 and 10000');
+    }
+    if (!(await this.canReadActiveBlueprint(tenantId, factoryId, userId))) {
+      throw new NotFoundException('CBB blueprint was not found or is not visible to this role');
+    }
+
+    const reviewResult = await this.database.query<DbRow>(
+      `SELECT sr.id::text AS id,sr.blueprint_id::text AS blueprint_id,
+         sr.blueprint_version_id::text AS blueprint_version_id,
+         sr.target_type,sr.target_id::text AS target_id
+       FROM business_cbb_staleness_reviews sr
+       INNER JOIN business_blueprints b
+         ON b.id=sr.blueprint_id AND b.tenant_id=sr.tenant_id
+        AND b.factory_id=sr.factory_id AND b.status='ACTIVE'
+        AND b.current_version_id=sr.blueprint_version_id
+       WHERE sr.id=$1 AND sr.tenant_id=$2 AND sr.factory_id=$3
+       LIMIT 1`,
+      [reviewId, tenantId, factoryId],
+      { tenantId },
+    );
+    const review = reviewResult.rows[0];
+    if (!review) {
+      throw new NotFoundException('CBB staleness review was not found in this active factory blueprint');
+    }
+    const visibleReviews = await this.filterTargetRowsByAcl(
+      tenantId, factoryId, userId, [review],
+    );
+    if (!visibleReviews.length) {
+      throw new NotFoundException('CBB staleness review was not found in this active factory blueprint');
+    }
+
+    // Never expose the raw JSON snapshot: it contains the full review record.
+    // Return only the allow-listed fields required by the audit timeline.
+    const historyResult = await this.database.query<DbRow>(
+      `SELECT h.id::text AS id,h.review_id::text AS review_id,h.review_version,
+         h.action,h.from_status,h.to_status,h.target_type,h.target_id::text AS target_id,
+         h.actor_user_id::text AS actor_user_id,h.reason,h.created_at::text AS created_at,
+         h.snapshot->>'last_evidence_at' AS last_evidence_at,
+         h.snapshot->>'stale_threshold_days' AS stale_threshold_days,
+         h.snapshot->>'last_policy_version' AS last_policy_version,
+         h.snapshot->>'last_reconfirmed_at' AS last_reconfirmed_at
+       FROM business_cbb_staleness_review_history h
+       WHERE h.tenant_id=$1 AND h.factory_id=$2 AND h.review_id=$3
+       ORDER BY h.review_version DESC,h.created_at DESC,h.id DESC
+       LIMIT $4 OFFSET $5`,
+      [tenantId, factoryId, reviewId, limit + 1, offset],
+      { tenantId },
+    );
+    return {
+      items: historyResult.rows.slice(0, limit),
+      limit,
+      offset,
+      has_more: historyResult.rows.length > limit,
+    };
+  }
+
   async listStalenessOwnerInbox(scope: Scope) {
     this.validateScope(scope);
     if (!(await this.canReadActiveBlueprint(scope.tenantId,scope.factoryId,scope.userId))) return [];

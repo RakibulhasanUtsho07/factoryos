@@ -12,6 +12,7 @@ const USER_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const MEMBERSHIP_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 const ROLE_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
 const PROCESS_ID = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+const REVIEW_ID = '99999999-9999-4999-8999-999999999999';
 const REQUEST_ID = '11111111-1111-4111-8111-111111111111';
 const ACCESS_TOKEN = 'factoryos-cbb-browser-acceptance-token';
 const EMPTY_OWNER_INBOX_MESSAGE =
@@ -48,6 +49,7 @@ async function installApiMocks(page, options = {}) {
     decision: null,
     policyDays: 90,
     scanCount: 0,
+    reviewHistoryRequests: [],
   };
 
   await page.route('**/api/**', async (route) => {
@@ -94,7 +96,27 @@ async function installApiMocks(page, options = {}) {
       return jsonResponse(route, { items: [], total: 0 });
     }
     if (method === 'GET' && path === API_BASE + '/v1/business-model/staleness') {
-      return jsonResponse(route, []);
+      return jsonResponse(route, [{
+        id: REVIEW_ID, target_type: 'PROCESS', target_id: PROCESS_ID,
+        review_status: 'OPEN', review_version: 2,
+        last_evidence_at: '2026-09-01T00:00:00.000Z', stale_threshold_days: 90,
+        last_scanned_at: '2026-12-27T00:00:00.000Z',
+        review_reason: 'Waiting for a current evidence owner attestation.',
+      }]);
+    }
+    if (method === 'GET' && path === API_BASE + '/v1/business-model/staleness/' + REVIEW_ID + '/history') {
+      state.reviewHistoryRequests.push({ limit: url.searchParams.get('limit'), offset: url.searchParams.get('offset') });
+      return jsonResponse(route, {
+        items: [{
+          id: '88888888-8888-4888-8888-888888888882', review_id: REVIEW_ID,
+          review_version: 2, action: 'REFRESHED', from_status: 'OPEN', to_status: 'OPEN',
+          target_type: 'PROCESS', target_id: PROCESS_ID,
+          reason: 'Freshness policy changed and review version advanced.',
+          created_at: '2026-12-28T10:00:00.000Z', last_evidence_at: '2026-09-01T00:00:00.000Z',
+          stale_threshold_days: '180', last_policy_version: '2',
+        }],
+        limit: 50, offset: 0, has_more: false,
+      });
     }
     if (method === 'GET' && path === API_BASE + '/v1/business-model/terminology') {
       return jsonResponse(route, { canonicalTerms: [], aliases: [] });
@@ -193,6 +215,11 @@ async function runOwnerFlow(browser) {
   });
   try {
     await page.getByText('PROCESS · ' + PROCESS_ID).waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: 'Review history', exact: true }).click();
+    await page.getByText('REFRESHED · version 2', { exact: true }).waitFor({ state: 'visible' });
+    assert.deepEqual(state.reviewHistoryRequests, [{ limit: '50', offset: '0' }],
+      'history inspection must use the bounded, authenticated review-history endpoint');
+
 
     await page.getByLabel('Stale after (days)').fill('180');
     await page.getByRole('button', { name: 'Save', exact: true }).click();

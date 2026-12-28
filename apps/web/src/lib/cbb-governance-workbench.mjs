@@ -216,6 +216,21 @@ export function createCbbGovernanceClient({ request }) {
       return sessionRequest(root + "/staleness");
     },
 
+
+    async getStalenessReviewHistory({
+      reviewId: reviewIdInput,
+      limit: limitInput = 50,
+      offset: offsetInput = 0,
+    } = {}) {
+      const reviewId = uuid(reviewIdInput, "Staleness review ID");
+      const limit = boundedInteger(limitInput, "Staleness history page limit", 1, 100);
+      const offset = boundedInteger(offsetInput, "Staleness history page offset", 0, 10000);
+      return sessionRequest(root + "/staleness/" + reviewId + "/history" + queryString([
+        ["limit", limit],
+        ["offset", offset],
+      ]));
+    },
+
     async listStalenessPolicies() {
       return sessionRequest(root + "/staleness/policies");
     },

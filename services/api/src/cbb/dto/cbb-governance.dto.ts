@@ -100,3 +100,9 @@ export class ListCbbAuditQueryDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number = 50;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1000) offset?: number = 0;
 }
+
+
+export class ListCbbStalenessHistoryQueryDto {
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number = 50;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(10000) offset?: number = 0;
+}

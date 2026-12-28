@@ -68,6 +68,7 @@ import {
   ResolveCbbTerminologyQueryDto,
   RollbackCbbVersionDto,
   ListCbbAuditQueryDto,
+  ListCbbStalenessHistoryQueryDto,
 } from './dto/cbb-governance.dto';
 import {
   CreateCbbEvidenceDto,
@@ -658,6 +659,23 @@ export class CbbController {
   async listCbbStaleness(@Req() request: FactoryOsRequest) {
     const { tenantId, factoryId, userId } = this.getAuthenticatedFactoryContext(request);
     return this.cbbGovernanceService.listStaleness(tenantId, factoryId, userId);
+  }
+
+
+  @Get('staleness/:reviewId/history')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.read')
+  @RequireFactoryScope()
+  async listCbbStalenessReviewHistory(
+    @Req() request: FactoryOsRequest,
+    @Param('reviewId', new ParseUUIDPipe()) reviewId: string,
+    @Query() query: ListCbbStalenessHistoryQueryDto,
+  ) {
+    const { tenantId, factoryId, userId } = this.getAuthenticatedFactoryContext(request);
+    return this.cbbGovernanceService.listStalenessReviewHistory(
+      tenantId, factoryId, userId, reviewId,
+      { limit: query.limit, offset: query.offset },
+    );
   }
 
   @Get('staleness/policies')
