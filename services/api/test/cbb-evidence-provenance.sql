@@ -8,6 +8,12 @@ DECLARE
   v_app_role oid;
   v_app_super boolean;
   v_app_bypass boolean;
+  required_table TEXT;
+  v_policy_count INTEGER;
+  v_policy_command TEXT;
+  v_policy_roles name[];
+  v_policy_qual TEXT;
+  v_policy_check TEXT;
 BEGIN
   IF to_regclass('public.business_evidence') IS NULL
      OR to_regclass('public.business_evidence_links') IS NULL
@@ -335,6 +341,76 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'CBB_STALENESS_FRESHNESS_MIGRATION_REGISTRATION_MISSING';
   END IF;
+
+  -- Every governance table must have one and only one permissive tenant policy.
+  -- Check both read visibility (USING) and write admission (WITH CHECK) so
+  -- a broad OR policy or a missing write predicate cannot silently weaken isolation.
+  FOREACH required_table IN ARRAY ARRAY[
+    'business_cbb_rollback_requests',
+    'business_cbb_rollback_owner_requirements',
+    'business_cbb_rollback_approvals',
+    'business_cbb_staleness_policies',
+    'business_cbb_owner_reconfirmation_requests',
+    'business_cbb_owner_reconfirmation_events',
+    'business_cbb_staleness_review_history'
+  ] LOOP
+    IF NOT EXISTS (
+      SELECT 1
+      FROM pg_class c
+      WHERE c.oid=to_regclass('public.' || required_table)
+        AND c.relrowsecurity
+        AND c.relforcerowsecurity
+    ) THEN
+      RAISE EXCEPTION 'CBB_RUNTIME_RLS_NOT_ENABLED_AND_FORCED: %',required_table;
+    END IF;
+
+    SELECT count(*)
+      INTO v_policy_count
+    FROM pg_policies
+    WHERE schemaname='public'
+      AND tablename=required_table;
+
+    IF v_policy_count <> 1 THEN
+      RAISE EXCEPTION 'CBB_RUNTIME_TENANT_POLICY_COUNT_INVALID: % (% policies)',
+        required_table,v_policy_count;
+    END IF;
+
+    SELECT cmd,roles,qual,with_check
+      INTO v_policy_command,v_policy_roles,v_policy_qual,v_policy_check
+    FROM pg_policies
+    WHERE schemaname='public'
+      AND tablename=required_table
+      AND policyname=required_table || '_tenant_isolation';
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'CBB_RUNTIME_TENANT_POLICY_MISSING: %',required_table;
+    END IF;
+
+    IF v_policy_command <> 'ALL'
+       OR cardinality(v_policy_roles) <> 1
+       OR NOT ('public'::name = ANY(v_policy_roles)) THEN
+      RAISE EXCEPTION 'CBB_RUNTIME_TENANT_POLICY_SCOPE_INVALID: %',required_table;
+    END IF;
+
+    v_policy_qual := regexp_replace(
+      lower(coalesce(v_policy_qual,'')),
+      '[[:space:]()]',
+      '',
+      'g'
+    );
+    v_policy_check := regexp_replace(
+      lower(coalesce(v_policy_check,'')),
+      '[[:space:]()]',
+      '',
+      'g'
+    );
+
+    IF v_policy_qual <> 'tenant_id=factoryos_current_tenant_id()'
+       OR v_policy_check <> 'tenant_id=factoryos_current_tenant_id()' THEN
+      RAISE EXCEPTION 'CBB_RUNTIME_TENANT_POLICY_PREDICATE_INVALID: % (USING %, WITH CHECK %)',
+        required_table,v_policy_qual,v_policy_check;
+    END IF;
+  END LOOP;
 
   RAISE NOTICE 'CBB evidence provenance, review and freshness governance contract passed';
 END
