@@ -66,6 +66,7 @@ export interface CbbGovernanceClient {
   createEvidenceLink(input: CbbCreateEvidenceLinkInput): Promise<unknown>;
   listConflicts(query?: CbbConflictQuery): Promise<unknown>;
   listStaleness(): Promise<unknown>;
+  getStalenessReviewHistory(input: { reviewId: string; limit?: number; offset?: number }): Promise<unknown>;
   listStalenessPolicies(): Promise<unknown>;
   updateStalenessPolicy(input: CbbUpdateStalenessPolicyInput): Promise<unknown>;
   listStalenessOwnerInbox(): Promise<unknown>;
