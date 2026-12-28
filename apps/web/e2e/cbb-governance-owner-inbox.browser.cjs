@@ -311,10 +311,12 @@ async function runCbbNotificationInboxFlow(browser) {
 
     const reason = 'Reviewed CBB owner notification; governance review will continue in the CBB workbench.';
     await page.getByLabel('Acknowledgement reason').fill(reason);
-    await page.getByRole('checkbox').check();
+    await page.getByLabel('I have reviewed this notification and understand acknowledgement does not resolve its source event.').check();
     await page.getByRole('button', { name: 'Acknowledge notification', exact: true }).click();
     await page.getByRole('heading', { name: 'Acknowledgement receipt' }).waitFor({ state: 'visible' });
     await page.getByText('ACKNOWLEDGED', { exact: true }).first().waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: /CBB evidence requires owner reconfirmation/ })
+      .getByText('ACKNOWLEDGED', { exact: true }).waitFor({ state: 'visible' });
 
     assert.deepEqual(state.notificationAcknowledgements, [{ expected_version: 1, reason }],
       'CBB inbox acknowledgement must carry current row version and required audit reason');
