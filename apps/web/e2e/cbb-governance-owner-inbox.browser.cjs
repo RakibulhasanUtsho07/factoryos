@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-require-imports -- This .cjs CI runner intentionally uses native CommonJS to load Node built-ins and the temporary Playwright installation. */
 'use strict';
 
 const assert = require('node:assert/strict');
