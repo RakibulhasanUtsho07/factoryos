@@ -513,6 +513,19 @@ BEGIN
     'CBB RLS cross-tenant probe event'
   );
 
+  -- The review's blueprint and version parents must remain valid once we
+  -- restore origin mode and exercise the update trigger (which rechecks FKs).
+  INSERT INTO business_blueprints (
+    id,tenant_id,factory_id,current_version_id,status
+  ) VALUES (
+    v_blueprint,v_tenant,v_factory,NULL,'ACTIVE'
+  );
+  INSERT INTO business_blueprint_versions (
+    id,tenant_id,factory_id,blueprint_id,version,status
+  ) VALUES (
+    v_version,v_tenant,v_factory,v_blueprint,1,'PROPOSED'
+  );
+
   -- Seed the parent review while replica mode suppresses its domain triggers.
   -- After restoring origin mode, the version-only update below exercises the real
   -- migration-247 history trigger against a persisted review row.
