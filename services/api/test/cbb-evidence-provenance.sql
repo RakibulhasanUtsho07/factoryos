@@ -1,6 +1,6 @@
 -- PostgreSQL contract checks for CBB evidence provenance and review decisions.
 -- Run after the repository migration manifest through migration 244.
-DO $$
+DO $cbb_evidence_contract$
 DECLARE
   required_column TEXT;
   missing_columns TEXT[] := ARRAY[]::TEXT[];
@@ -338,7 +338,7 @@ BEGIN
 
   RAISE NOTICE 'CBB evidence provenance, review and freshness governance contract passed';
 END
-$;
+$cbb_evidence_contract$;
 
 -- Exercise the actual least-privilege runtime identity, not only catalog
 -- metadata. A random tenant context must activate RLS on every CBB governance
