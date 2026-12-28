@@ -513,6 +513,20 @@ BEGIN
     'CBB RLS cross-tenant probe event'
   );
 
+  -- Seed the parent review while replica mode suppresses its domain triggers.
+  -- After restoring origin mode, the version-only update below exercises the real
+  -- migration-247 history trigger against a persisted review row.
+  INSERT INTO business_cbb_staleness_reviews (
+    id,tenant_id,factory_id,blueprint_id,blueprint_version_id,target_type,target_id,
+    last_evidence_at,stale_threshold_days,review_status,review_version,
+    reviewed_by,reviewed_at,review_reason,created_by
+  ) VALUES (
+    v_review,v_tenant,v_factory,v_blueprint,v_version,'ENTITY',v_target,
+    NULL,90,'OPEN',1,NULL,NULL,NULL,NULL
+  );
+
+  -- Keep an explicit OPENED baseline so both history versions are independently
+  -- present in this isolated fixture before exercising the real REFRESHED trigger.
   INSERT INTO business_cbb_staleness_review_history (
     tenant_id,factory_id,review_id,review_version,action,to_status,
     target_type,target_id,snapshot
@@ -522,8 +536,84 @@ BEGIN
 
   PERFORM set_config('session_replication_role','origin',true);
   PERFORM set_config('app.cbb_probe_tenant_id',v_tenant::text,true);
+  PERFORM set_config('app.cbb_probe_review_id',v_review::text,true);
 END
 $cbb_runtime_fixture_seed$;
+
+-- An UPDATE statement that mentions review_version but does not change it must
+-- not create another history entry. This protects repeated scans from noisy
+-- snapshots while the trigger is declared UPDATE OF review_status,review_version.
+UPDATE business_cbb_staleness_reviews
+SET review_version=review_version,last_scanned_at=clock_timestamp()
+WHERE id=current_setting('app.cbb_probe_review_id',true)::uuid;
+
+DO $cbb_staleness_history_noop$
+DECLARE
+  v_review UUID := current_setting('app.cbb_probe_review_id',true)::uuid;
+BEGIN
+  IF (SELECT count(*) FROM business_cbb_staleness_review_history WHERE review_id=v_review) <> 1 THEN
+    RAISE EXCEPTION 'CBB_STALENESS_HISTORY_NOOP_UPDATE_CREATED_EVENT';
+  END IF;
+END
+$cbb_staleness_history_noop$;
+
+-- A review-version advance without a status transition must create exactly one
+-- REFRESHED snapshot with the new version and unchanged OPEN status.
+UPDATE business_cbb_staleness_reviews
+SET review_version=review_version+1,last_evidence_at=clock_timestamp()
+WHERE id=current_setting('app.cbb_probe_review_id',true)::uuid;
+
+DO $cbb_staleness_history_contract$
+DECLARE
+  v_review UUID := current_setting('app.cbb_probe_review_id',true)::uuid;
+BEGIN
+  IF (SELECT count(*) FROM business_cbb_staleness_review_history WHERE review_id=v_review) <> 2
+     OR NOT EXISTS (
+       SELECT 1 FROM business_cbb_staleness_review_history
+       WHERE review_id=v_review AND review_version=2 AND action='REFRESHED'
+         AND from_status='OPEN' AND to_status='OPEN'
+         AND snapshot->>'review_version'='2'
+     ) THEN
+    RAISE EXCEPTION 'CBB_STALENESS_HISTORY_REFRESHED_EVENT_MISSING_OR_INVALID';
+  END IF;
+END
+$cbb_staleness_history_contract$;
+
+-- History must reject both UPDATE and DELETE even when invoked by the migration
+-- test's privileged database role.
+DO $cbb_staleness_history_immutable$
+DECLARE
+  v_review UUID := current_setting('app.cbb_probe_review_id',true)::uuid;
+  v_update_rejected BOOLEAN := FALSE;
+  v_delete_rejected BOOLEAN := FALSE;
+BEGIN
+  BEGIN
+    UPDATE business_cbb_staleness_review_history
+    SET reason='tamper attempt'
+    WHERE review_id=v_review AND review_version=2;
+  EXCEPTION WHEN OTHERS THEN
+    IF position('CBB_GOVERNANCE_HISTORY_IS_APPEND_ONLY' IN SQLERRM)=0 THEN
+      RAISE;
+    END IF;
+    v_update_rejected := TRUE;
+  END;
+  BEGIN
+    DELETE FROM business_cbb_staleness_review_history
+    WHERE review_id=v_review AND review_version=2;
+  EXCEPTION WHEN OTHERS THEN
+    IF position('CBB_GOVERNANCE_HISTORY_IS_APPEND_ONLY' IN SQLERRM)=0 THEN
+      RAISE;
+    END IF;
+    v_delete_rejected := TRUE;
+  END;
+  IF NOT v_update_rejected OR NOT v_delete_rejected THEN
+    RAISE EXCEPTION 'CBB_STALENESS_HISTORY_MUTATION_WAS_NOT_REJECTED';
+  END IF;
+  IF (SELECT count(*) FROM business_cbb_staleness_review_history WHERE review_id=v_review) <> 2 THEN
+    RAISE EXCEPTION 'CBB_STALENESS_HISTORY_MUTATION_CHANGED_ROWS';
+  END IF;
+END
+$cbb_staleness_history_immutable$;
 
 SET LOCAL ROLE factoryos_app;
 DO $cbb_runtime_rls$
