@@ -879,10 +879,6 @@ export class CbbGovernanceService {
     if (!Number.isInteger(offset) || offset < 0 || offset > 10000) {
       throw new BadRequestException('Staleness history page offset must be between 0 and 10000');
     }
-    if (!(await this.canReadActiveBlueprint(tenantId, factoryId, userId))) {
-      throw new NotFoundException('CBB blueprint was not found or is not visible to this role');
-    }
-
     const reviewResult = await this.database.query<DbRow>(
       `SELECT sr.id::text AS id,sr.blueprint_id::text AS blueprint_id,
          sr.blueprint_version_id::text AS blueprint_version_id,
@@ -901,9 +897,12 @@ export class CbbGovernanceService {
       throw new NotFoundException('CBB staleness review was not found in this active factory blueprint');
     }
     const visibleReviews = await this.filterTargetRowsByAcl(
-      tenantId, factoryId, userId, [review],
+      tenantId, factoryId, userId, [
+        { target_type: 'BLUEPRINT', target_id: String(review.blueprint_id) },
+        review,
+      ],
     );
-    if (!visibleReviews.length) {
+    if (visibleReviews.length !== 2) {
       throw new NotFoundException('CBB staleness review was not found in this active factory blueprint');
     }
 

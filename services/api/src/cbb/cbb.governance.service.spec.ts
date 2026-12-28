@@ -1601,4 +1601,30 @@ describe('CbbGovernanceService', () => {
   });
 
 
+
+  it('does not query staleness history when its Blueprint is hidden even if its target is readable', async () => {
+    const reviewId = '97000000-0000-4000-8000-000000000001';
+    query.mockImplementation(async (sql: string, values?: unknown[]) => {
+      if (sql.includes('FROM business_cbb_staleness_reviews sr')) return { rows: [{
+        id: reviewId, blueprint_id: blueprintId, blueprint_version_id: versionId,
+        target_type: 'PROCESS', target_id: entityId,
+      }] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3')) {
+        if (values?.[2] === 'BLUEPRINT') return { rows: [{
+          target_id: blueprintId, target_type: 'BLUEPRINT',
+          role_id: 'a0000000-0000-0000-0000-000000000099',
+          field_name: null, access_level: 'READ',
+        }] };
+        return { rows: [] };
+      }
+      throw new Error('History must not be read for a hidden Blueprint: ' + sql);
+    });
+    await expect(service.listStalenessReviewHistory(tenantId, factoryId, userId, reviewId))
+      .rejects.toBeInstanceOf(NotFoundException);
+    expect(query.mock.calls.some(([sql]) =>
+      String(sql).includes('FROM business_cbb_staleness_review_history h'))).toBe(false);
+  });
+
+
 });
