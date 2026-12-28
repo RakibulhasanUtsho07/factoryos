@@ -410,24 +410,24 @@ BEGIN
     LOOP
       v_policy_qual := regexp_replace(
         lower(coalesce(policy_item.qual,'')),
-        '[[:space:]]',
+        '[[:space:]()]',
         '',
         'g'
       );
       v_policy_check := regexp_replace(
         lower(coalesce(policy_item.with_check,'')),
-        '[[:space:]]',
+        '[[:space:]()]',
         '',
         'g'
       );
 
       IF v_policy_qual NOT IN (
-           '(tenant_id=factoryos_current_tenant_id())',
-           '(tenant_id=public.factoryos_current_tenant_id())'
+           'tenant_id=factoryos_current_tenant_id',
+           'tenant_id=public.factoryos_current_tenant_id'
          )
          OR v_policy_check NOT IN (
-           '(tenant_id=factoryos_current_tenant_id())',
-           '(tenant_id=public.factoryos_current_tenant_id())'
+           'tenant_id=factoryos_current_tenant_id',
+           'tenant_id=public.factoryos_current_tenant_id'
          ) THEN
         RAISE EXCEPTION
           'CBB_RUNTIME_PERMISSIVE_POLICY_NOT_TENANT_BOUND: % policy % (USING %, WITH CHECK %)',
