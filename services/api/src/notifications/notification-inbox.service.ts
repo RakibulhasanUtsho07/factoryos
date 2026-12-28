@@ -321,12 +321,16 @@ export class NotificationInboxService {
       if(!row)throw new NotFoundException('Operational notification was not found in this factory inbox');
       if(Number(row.row_version)!==dto.expected_version)throw new ConflictException('Notification version is stale');
       if(row.status!=='UNREAD')throw new ConflictException('Only an unread notification can be acknowledged');
-      await client.query(
-        `UPDATE operational_notifications SET status='ACKNOWLEDGED',row_version=row_version+1,
+      const updated=await client.query(
+        `UPDATE operational_notifications AS n SET status='ACKNOWLEDGED',row_version=row_version+1,
           acknowledged_by_user_id=$5::uuid,acknowledged_at=clock_timestamp(),updated_by_user_id=$5::uuid,
           last_change_reason=$6,updated_at=clock_timestamp()
-         WHERE id=$1::uuid AND tenant_id=$2::uuid AND factory_id=$3::uuid AND recipient_user_id=$4::uuid AND row_version=$7`,
+         WHERE n.id=$1::uuid AND n.tenant_id=$2::uuid AND n.factory_id=$3::uuid
+           AND n.recipient_user_id=$4::uuid AND n.status='UNREAD' AND n.row_version=$7
+           AND ${this.currentCbbNotificationFence('n')}`,
         [id,c.tenantId,c.factoryId,c.userId,c.userId,reason,dto.expected_version]);
+      if((updated.rowCount??0)!==1)
+        throw new ConflictException('Notification is no longer current or cannot be acknowledged');
       const final=await client.query<Row>(
         `SELECT id::text AS id,status,row_version::int AS row_version,acknowledged_by_user_id::text AS acknowledged_by_user_id,
           acknowledged_at::text AS acknowledged_at,last_change_reason,updated_at::text AS updated_at

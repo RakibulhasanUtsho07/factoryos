@@ -196,7 +196,26 @@ describe('NotificationInboxService outbox integration',()=>{
     expect(readSql).toContain("active_blueprint.status='ACTIVE'");
     expect(readSql).toContain('active_blueprint.current_version_id=sr.blueprint_version_id');
     const updateCall=dbClient.query.mock.calls[1];
-    expect(String(updateCall[0])).toContain("status='ACKNOWLEDGED'");
+    const updateSql=String(updateCall[0]);
+    expect(updateSql).toContain("status='ACKNOWLEDGED'");
+    expect(updateSql).toContain("n.status='UNREAD'");
+    expect(updateSql).toContain("n.category <> 'CBB_STALENESS'");
+    expect(updateSql).toContain("active_blueprint.current_version_id=sr.blueprint_version_id");
+    expect(updateSql).toContain('n.row_version=$7');
     expect(updateCall[1]).toEqual([EVENT,TENANT,FACTORY,USER,USER,reason,1]);
   });
+  it('rechecks the current CBB review and owner fence in the acknowledgement UPDATE to close a supersession race',async()=>{
+    dbClient.query.mockResolvedValueOnce({rows:[{id:EVENT,status:'UNREAD',row_version:1}]} as never)
+      .mockResolvedValueOnce({rowCount:0} as never);
+    await expect(service.acknowledge(context,EVENT,{
+      expected_version:1,reason:'Reviewed the CBB owner notification and its current assignment.',
+    })).rejects.toThrow('Notification is no longer current or cannot be acknowledged');
+    expect(dbClient.query).toHaveBeenCalledTimes(2);
+    const updateSql=String(dbClient.query.mock.calls[1][0]);
+    expect(updateSql).toContain("n.status='UNREAD'");
+    expect(updateSql).toContain("n.category <> 'CBB_STALENESS'");
+    expect(updateSql).toContain("active_blueprint.current_version_id=sr.blueprint_version_id");
+    expect(updateSql).toContain('n.row_version=$7');
+  });
+
 });
