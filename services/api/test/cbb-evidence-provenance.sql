@@ -394,19 +394,19 @@ BEGIN
 
     v_policy_qual := regexp_replace(
       lower(coalesce(v_policy_qual,'')),
-      '[[:space:]()]',
+      '[[:space:]]',
       '',
       'g'
     );
     v_policy_check := regexp_replace(
       lower(coalesce(v_policy_check,'')),
-      '[[:space:]()]',
+      '[[:space:]]',
       '',
       'g'
     );
 
-    IF v_policy_qual <> 'tenant_id=factoryos_current_tenant_id()'
-       OR v_policy_check <> 'tenant_id=factoryos_current_tenant_id()' THEN
+    IF v_policy_qual <> '(tenant_id=factoryos_current_tenant_id())'
+       OR v_policy_check <> '(tenant_id=factoryos_current_tenant_id())' THEN
       RAISE EXCEPTION 'CBB_RUNTIME_TENANT_POLICY_PREDICATE_INVALID: % (USING %, WITH CHECK %)',
         required_table,v_policy_qual,v_policy_check;
     END IF;
