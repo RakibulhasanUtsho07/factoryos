@@ -1429,4 +1429,79 @@ describe('CbbGovernanceService', () => {
     expect(transaction).toHaveBeenCalledTimes(1);
   });
 
+
+  it('lists only visible current-version owner reconfirmation tasks and preserves non-actionable UNASSIGNED work', async () => {
+    const ownerRequestId = '94000000-0000-4000-8000-000000000001';
+    const unassignedRequestId = '94000000-0000-4000-8000-000000000002';
+    const requesterId = '94000000-0000-4000-8000-000000000003';
+    query.mockImplementation(async (sql: string, values?: unknown[]) => {
+      if (sql.includes("SELECT id::text AS id FROM business_blueprints") && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId }] };
+      }
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) {
+        return { rows: [{ role_id: roleId }] };
+      }
+      if (sql.includes('SELECT role_id::text AS role_id,target_type,target_id::text AS target_id,field_name,access_level')) {
+        if (values?.[2] === 'BLUEPRINT') {
+          return { rows: [{ role_id: roleId, target_type: 'BLUEPRINT', target_id: blueprintId,
+            field_name: null, access_level: 'OWNER' }] };
+        }
+        if (values?.[2] === 'PROCESS') {
+          return { rows: [
+            { role_id: roleId, target_type: 'PROCESS', target_id: entityId, field_name: null, access_level: 'OWNER' },
+            { role_id: roleId, target_type: 'PROCESS', target_id: secondEntityId, field_name: null, access_level: 'OWNER' },
+          ] };
+        }
+        return { rows: [] };
+      }
+      if (sql.includes('FROM business_cbb_owner_reconfirmation_requests req')) {
+        return { rows: [
+          {
+            id: ownerRequestId, target_type: 'PROCESS', target_id: entityId,
+            status: 'PENDING', request_version: 1, owner_role_id: roleId,
+            requested_by: requesterId, can_decide: true,
+          },
+          {
+            id: unassignedRequestId, target_type: 'PROCESS', target_id: secondEntityId,
+            status: 'UNASSIGNED', request_version: 1, owner_role_id: null,
+            requested_by: requesterId, can_decide: false,
+          },
+        ] };
+      }
+      throw new Error('Unexpected SQL in CBB owner inbox listing test: ' + sql);
+    });
+
+    const items = await service.listStalenessOwnerInbox({ tenantId, factoryId, userId });
+
+    expect(items.map((item) => ({ id: item.id, status: item.status, can_decide: item.can_decide }))).toEqual([
+      { id: ownerRequestId, status: 'PENDING', can_decide: true },
+      { id: unassignedRequestId, status: 'UNASSIGNED', can_decide: false },
+    ]);
+    const inboxSql = query.mock.calls.find(([sql]) => String(sql).includes('FROM business_cbb_owner_reconfirmation_requests req'))?.[0] as string;
+    expect(inboxSql).toContain('b.current_version_id=req.blueprint_version_id');
+    expect(inboxSql).toContain("sr.review_status='OPEN'");
+    expect(inboxSql).toContain("req.requested_by<>$3");
+    expect(inboxSql).toContain('ur.role_id=req.owner_role_id');
+    expect(inboxSql).toContain("acl.access_level='OWNER'");
+    expect(inboxSql).toContain("req.status='UNASSIGNED'");
+    expect(inboxSql).toContain('LIMIT 200');
+  });
+
+  it('fails closed and does not query owner reconfirmation requests when the active Blueprint is hidden', async () => {
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes("SELECT id::text AS id FROM business_blueprints") && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId }] };
+      }
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id,target_type,target_id::text AS target_id,field_name,access_level')) {
+        return { rows: [] };
+      }
+      throw new Error('Unexpected SQL in hidden Blueprint owner inbox test: ' + sql);
+    });
+
+    await expect(service.listStalenessOwnerInbox({ tenantId, factoryId, userId })).resolves.toEqual([]);
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('FROM business_cbb_owner_reconfirmation_requests req'))).toBe(false);
+  });
+
+
 });
