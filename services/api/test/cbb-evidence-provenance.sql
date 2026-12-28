@@ -440,15 +440,97 @@ BEGIN
 END
 $cbb_evidence_contract$;
 
--- Exercise the actual least-privilege runtime identity, not only catalog
--- metadata. A random tenant context must activate RLS on every CBB governance
--- table and must not expose rows belonging to any other tenant.
+-- Exercise the actual least-privilege runtime identity against real rows.
+-- Seed one disposable row per relation under a synthetic tenant, then prove
+-- the runtime role can read its own row and cannot read it under another
+-- tenant context. session_replication_role is changed only while the isolated
+-- CI fixture is inserted, to avoid invoking unrelated domain/FK guards for
+-- deliberately synthetic references; it is restored before SET ROLE and the
+-- entire transaction is rolled back.
 BEGIN;
+DO $cbb_runtime_fixture_seed$
+DECLARE
+  v_tenant UUID := gen_random_uuid();
+  v_factory UUID := gen_random_uuid();
+  v_blueprint UUID := gen_random_uuid();
+  v_version UUID := gen_random_uuid();
+  v_restore_version UUID := gen_random_uuid();
+  v_user UUID := gen_random_uuid();
+  v_process UUID := gen_random_uuid();
+  v_role UUID := gen_random_uuid();
+  v_review UUID := gen_random_uuid();
+  v_target UUID := gen_random_uuid();
+  v_rollback_request UUID := gen_random_uuid();
+  v_owner_requirement UUID := gen_random_uuid();
+  v_reconfirmation_request UUID := gen_random_uuid();
+BEGIN
+  PERFORM set_config('session_replication_role','replica',true);
+
+  INSERT INTO business_cbb_rollback_requests (
+    id,tenant_id,factory_id,blueprint_id,from_version_id,restore_version_id,
+    reason,requested_by,status
+  ) VALUES (
+    v_rollback_request,v_tenant,v_factory,v_blueprint,v_version,v_restore_version,
+    'CBB RLS cross-tenant probe request',v_user,'PENDING'
+  );
+
+  INSERT INTO business_cbb_rollback_owner_requirements (
+    id,tenant_id,factory_id,request_id,process_id,process_version_id,
+    process_name,role_id,role_code
+  ) VALUES (
+    v_owner_requirement,v_tenant,v_factory,v_rollback_request,v_process,
+    v_version,'RLS probe process',v_role,'PROCESS_OWNER'
+  );
+
+  INSERT INTO business_cbb_rollback_approvals (
+    tenant_id,factory_id,request_id,requirement_id,decision,reason,approver_user_id
+  ) VALUES (
+    v_tenant,v_factory,v_rollback_request,v_owner_requirement,'APPROVE',
+    'CBB RLS cross-tenant probe approval',v_user
+  );
+
+  INSERT INTO business_cbb_staleness_policies (
+    tenant_id,factory_id,target_type,stale_after_days,policy_version,
+    created_by,updated_by
+  ) VALUES (
+    v_tenant,v_factory,'ENTITY',90,1,v_user,v_user
+  );
+
+  INSERT INTO business_cbb_owner_reconfirmation_requests (
+    id,tenant_id,factory_id,blueprint_id,blueprint_version_id,staleness_review_id,
+    target_type,target_id,owner_role_id,status,request_version,request_reason,
+    stale_after_days,requested_by
+  ) VALUES (
+    v_reconfirmation_request,v_tenant,v_factory,v_blueprint,v_version,v_review,
+    'ENTITY',v_target,v_role,'PENDING',1,
+    'CBB RLS cross-tenant probe reconfirmation',90,v_user
+  );
+
+  INSERT INTO business_cbb_owner_reconfirmation_events (
+    tenant_id,factory_id,request_id,event_type,request_version,actor_user_id,reason
+  ) VALUES (
+    v_tenant,v_factory,v_reconfirmation_request,'REQUESTED',1,v_user,
+    'CBB RLS cross-tenant probe event'
+  );
+
+  INSERT INTO business_cbb_staleness_review_history (
+    tenant_id,factory_id,review_id,review_version,action,to_status,
+    target_type,target_id,snapshot
+  ) VALUES (
+    v_tenant,v_factory,v_review,1,'OPENED','OPEN','ENTITY',v_target,'{}'::jsonb
+  );
+
+  PERFORM set_config('session_replication_role','origin',true);
+  PERFORM set_config('app.cbb_probe_tenant_id',v_tenant::text,true);
+END
+$cbb_runtime_fixture_seed$;
+
 SET LOCAL ROLE factoryos_app;
-SELECT set_config('app.tenant_id',gen_random_uuid()::text,true);
 DO $cbb_runtime_rls$
 DECLARE
   required_table TEXT;
+  v_probe_tenant UUID := current_setting('app.cbb_probe_tenant_id')::uuid;
+  v_other_tenant UUID := gen_random_uuid();
   has_visible_rows BOOLEAN;
 BEGIN
   FOREACH required_table IN ARRAY ARRAY[
@@ -463,10 +545,23 @@ BEGIN
     IF row_security_active(to_regclass('public.' || required_table)) IS DISTINCT FROM TRUE THEN
       RAISE EXCEPTION 'CBB_RUNTIME_ROLE_RLS_NOT_ACTIVE: %',required_table;
     END IF;
-    EXECUTE format('SELECT EXISTS (SELECT 1 FROM public.%I)',required_table)
-      INTO has_visible_rows;
+
+    PERFORM set_config('app.tenant_id',v_probe_tenant::text,true);
+    EXECUTE format(
+      'SELECT EXISTS (SELECT 1 FROM public.%I WHERE tenant_id=$1)',
+      required_table
+    ) INTO has_visible_rows USING v_probe_tenant;
+    IF NOT has_visible_rows THEN
+      RAISE EXCEPTION 'CBB_RUNTIME_ROLE_TENANT_OWN_ROW_NOT_VISIBLE: %',required_table;
+    END IF;
+
+    PERFORM set_config('app.tenant_id',v_other_tenant::text,true);
+    EXECUTE format(
+      'SELECT EXISTS (SELECT 1 FROM public.%I WHERE tenant_id=$1)',
+      required_table
+    ) INTO has_visible_rows USING v_probe_tenant;
     IF has_visible_rows THEN
-      RAISE EXCEPTION 'CBB_RUNTIME_ROLE_TENANT_CONTEXT_LEAK: %',required_table;
+      RAISE EXCEPTION 'CBB_RUNTIME_ROLE_CROSS_TENANT_ROW_LEAK: %',required_table;
     END IF;
   END LOOP;
 END
