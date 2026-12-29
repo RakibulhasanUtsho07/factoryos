@@ -216,6 +216,31 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
     )).rejects.toThrow('Feedback review cannot transition');
   }, 30000);
 
+  it('blocks a direct audit decision when the actor has no ai.business.review permission', async () => {
+    await expect(database.transaction(async (client) => {
+      await client.query(
+        `INSERT INTO audit_events
+         (tenant_id,factory_id,actor_user_id,event_type,action,resource_type,resource_id,data_class,payload)
+         VALUES ($1,$2,$3,'BUSINESS_MODEL_FEEDBACK','ACKNOWLEDGED','BUSINESS_FEEDBACK',$4,'INTERNAL',$5::jsonb)`,
+        [tenantId, factoryId, submitterId, feedbackId, JSON.stringify({
+          factoryId,
+          subjectType: 'ENTITY',
+          subjectId: randomUUID(),
+          feedbackType: 'INCORRECT',
+          status: 'ACKNOWLEDGED',
+          reviewVersion: 1,
+          decisionReason: 'Unauthorized direct insert must fail at the database boundary.',
+          submitterResponse: 'This unauthorized acknowledgement must not be stored.',
+          idempotencyKey: `feedback-review:${feedbackId}:${submitterId}:0`,
+          requestHash: createHash('sha256').update('unauthorized-reviewer-fixture').digest('hex'),
+          result: 'REVIEWED',
+        })],
+      );
+    }, { tenantId, userId: submitterId })).rejects.toThrow(
+      'CBB_FEEDBACK_REVIEWER_REQUIRES_ACTIVE_FACTORY_REVIEW_PERMISSION',
+    );
+  }, 30000);
+
   it('blocks a direct app-role audit insert that skips the OPEN transition', async () => {
     const payload = {
       factoryId,
