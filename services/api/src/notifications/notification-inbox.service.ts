@@ -308,6 +308,57 @@ export class NotificationInboxService {
     return {items:result.rows};
   }
 
+  async listHistory(c:NotificationContext,id:string,limitRaw?:number,offsetRaw?:number){
+    this.scope(c);this.uuid(id,'notificationId');
+    const limit=limitRaw??50;
+    if(!Number.isInteger(limit)||limit<1||limit>100)
+      throw new BadRequestException('limit must be between 1 and 100');
+    const offset=offsetRaw??0;
+    if(!Number.isInteger(offset)||offset<0||offset>10000)
+      throw new BadRequestException('offset must be between 0 and 10000');
+    const result=await this.database.query<Row>(
+      `WITH authorized_notification AS (
+         SELECT n.id FROM operational_notifications n
+         WHERE n.id=$1::uuid AND n.tenant_id=$2::uuid AND n.factory_id=$3::uuid
+           AND n.recipient_user_id=$4::uuid AND ${this.currentCbbNotificationFence('n')}
+       ), history AS (
+         SELECT a.id::text AS id,a.notification_version::int AS notification_version,
+           a.action,a.from_status,a.to_status,a.actor_user_id::text AS actor_user_id,
+           a.reason,a.correlation_id::text AS correlation_id,a.created_at
+         FROM operational_notification_audit_events a
+         JOIN authorized_notification n ON n.id=a.notification_id
+         WHERE a.tenant_id=$2::uuid AND a.factory_id=$3::uuid AND a.notification_id=$1::uuid
+       ), page AS (
+         SELECT * FROM history ORDER BY created_at DESC,id DESC LIMIT $5 OFFSET $6
+       ), totals AS (
+         SELECT COUNT(*)::int AS total FROM history
+       ), authorization AS (
+         SELECT EXISTS(SELECT 1 FROM authorized_notification) AS authorized
+       )
+       SELECT authorization.authorized,totals.total,page.id,page.notification_version,page.action,
+         page.from_status,page.to_status,page.actor_user_id,page.reason,page.correlation_id,
+         page.created_at::text AS created_at
+       FROM authorization CROSS JOIN totals LEFT JOIN page ON TRUE
+       ORDER BY page.created_at DESC NULLS LAST,page.id DESC NULLS LAST`,
+      [id,c.tenantId,c.factoryId,c.userId,limit,offset],{tenantId:c.tenantId,userId:c.userId});
+    const first=result.rows[0];
+    if(!first||first.authorized!==true)
+      throw new NotFoundException('Operational notification was not found in this factory inbox');
+    const items=result.rows.filter(row=>typeof row.id==='string').map(row=>({
+      id:row.id,
+      notification_version:Number(row.notification_version),
+      action:row.action,
+      from_status:row.from_status,
+      to_status:row.to_status,
+      actor_user_id:row.actor_user_id,
+      reason:row.reason,
+      correlation_id:row.correlation_id,
+      created_at:row.created_at,
+    }));
+    const total=Math.max(0,Number(first.total)||0);
+    return {items,pagination:{limit,offset,total,has_more:offset+items.length<total}};
+  }
+
   async acknowledge(c:NotificationContext,id:string,dto:AcknowledgeOperationalNotificationDto){
     this.scope(c);this.uuid(id,'notificationId');
     const reason=this.requiredText(dto.reason,'reason',2000);

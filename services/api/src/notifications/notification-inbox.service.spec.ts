@@ -218,4 +218,63 @@ describe('NotificationInboxService outbox integration',()=>{
     expect(updateSql).toContain('n.row_version=$7');
   });
 
+  it('returns an allow-listed audit history only to the active notification recipient',async()=>{
+    database.query.mockResolvedValueOnce({rows:[{
+      authorized:true,total:2,id:'88888888-8888-4888-8888-888888888881',notification_version:2,
+      action:'ACKNOWLEDGED',from_status:'UNREAD',to_status:'ACKNOWLEDGED',actor_user_id:USER,
+      reason:'Reviewed the notification and assigned the follow-up.',correlation_id:EVENT,
+      created_at:'2026-12-28T12:00:00.000Z',
+    }]} as never);
+    const result=await service.listHistory(context,EVENT,50,0);
+    expect(result).toEqual({
+      items:[{
+        id:'88888888-8888-4888-8888-888888888881',notification_version:2,
+        action:'ACKNOWLEDGED',from_status:'UNREAD',to_status:'ACKNOWLEDGED',
+        actor_user_id:USER,reason:'Reviewed the notification and assigned the follow-up.',
+        correlation_id:EVENT,created_at:'2026-12-28T12:00:00.000Z',
+      }],
+      pagination:{limit:50,offset:0,total:2,has_more:true},
+    });
+    const sql=String(database.query.mock.calls[0][0]);
+    expect(sql).toContain('operational_notification_audit_events');
+    expect(sql).toContain('n.recipient_user_id=$4::uuid');
+    expect(sql).toContain("n.category <> 'CBB_STALENESS'");
+    expect(sql).toContain("active_blueprint.status='ACTIVE'");
+    expect(sql).toContain('active_blueprint.current_version_id=sr.blueprint_version_id');
+    expect(sql).toContain('ORDER BY created_at DESC,id DESC LIMIT $5 OFFSET $6');
+    expect(sql).not.toMatch(/\bpayload\b/i);
+    expect(database.query.mock.calls[0][1]).toEqual([EVENT,TENANT,FACTORY,USER,50,0]);
+    expect(database.query.mock.calls[0][2]).toEqual({tenantId:TENANT,userId:USER});
+  });
+
+  it('returns accurate totals when the requested history page is empty',async()=>{
+    database.query.mockResolvedValueOnce({rows:[{
+      authorized:true,total:2,id:null,notification_version:null,action:null,from_status:null,to_status:null,
+      actor_user_id:null,reason:null,correlation_id:null,created_at:null,
+    }]} as never);
+    await expect(service.listHistory(context,EVENT,50,100)).resolves.toEqual({
+      items:[],pagination:{limit:50,offset:100,total:2,has_more:false},
+    });
+  });
+
+  it('hides notification history from other recipients and superseded CBB bindings',async()=>{
+    database.query.mockResolvedValueOnce({rows:[{
+      authorized:false,total:0,id:null,notification_version:null,action:null,from_status:null,to_status:null,
+      actor_user_id:null,reason:null,correlation_id:null,created_at:null,
+    }]} as never);
+    await expect(service.listHistory(context,EVENT,50,0))
+      .rejects.toThrow('Operational notification was not found in this factory inbox');
+    const sql=String(database.query.mock.calls[0][0]);
+    expect(sql).toContain('n.recipient_user_id=$4::uuid');
+    expect(sql).toContain("active_blueprint.status='ACTIVE'");
+    expect(sql).toContain('active_blueprint.current_version_id=sr.blueprint_version_id');
+  });
+
+  it('rejects unbounded or malformed notification history pagination',async()=>{
+    await expect(service.listHistory(context,EVENT,101,0)).rejects.toThrow('limit must be between 1 and 100');
+    await expect(service.listHistory(context,EVENT,50,-1)).rejects.toThrow('offset must be between 0 and 10000');
+    await expect(service.listHistory(context,EVENT,50,10001)).rejects.toThrow('offset must be between 0 and 10000');
+    expect(database.query).not.toHaveBeenCalled();
+  });
+
 });
