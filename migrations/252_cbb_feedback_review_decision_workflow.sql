@@ -215,7 +215,7 @@ CREATE OR REPLACE FUNCTION public.factoryos_guard_cbb_feedback_review_event_muta
 RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, public
-AS $
+AS $cbb_feedback_review_mutation$
 BEGIN
   IF (OLD.event_type = 'BUSINESS_MODEL_FEEDBACK'
       AND OLD.resource_type = 'BUSINESS_FEEDBACK'
@@ -232,7 +232,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$$;
+$cbb_feedback_review_mutation$;
 
 DROP TRIGGER IF EXISTS cbb_feedback_review_event_insert_guard ON public.audit_events;
 CREATE TRIGGER cbb_feedback_review_event_insert_guard
