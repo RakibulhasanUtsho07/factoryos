@@ -14,7 +14,8 @@ BEGIN
     'business_cbb_rollback_requests',
     'business_cbb_rollback_owner_requirements',
     'business_cbb_rollback_approvals',
-    'business_acl_history'
+    'business_acl_history',
+    'business_feedback'
   ] LOOP
     IF to_regclass('public.' || required_table) IS NULL THEN
       RAISE EXCEPTION 'CBB_GOVERNANCE_REQUIRED_TABLE_MISSING: %', required_table;
@@ -51,7 +52,8 @@ BEGIN
     'idx_cbb_rollback_requests_requester',
     'idx_cbb_rollback_owner_requirements_request',
     'idx_cbb_rollback_approvals_request',
-    'idx_business_acl_history_scope'
+    'idx_business_acl_history_scope',
+    'idx_business_feedback_author_history'
   ] LOOP
     IF to_regclass('public.' || required_index) IS NULL THEN
       RAISE EXCEPTION 'CBB_GOVERNANCE_REQUIRED_INDEX_MISSING: %', required_index;
@@ -87,8 +89,16 @@ BEGIN
     SELECT 1 FROM schema_migrations WHERE version='133_cbb_terminology_context'
   ) OR NOT EXISTS (
     SELECT 1 FROM schema_migrations WHERE version='245_cbb_owner_approved_rollback'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM schema_migrations WHERE version='248_cbb_feedback_author_history'
   ) THEN
     RAISE EXCEPTION 'CBB_GOVERNANCE_MIGRATION_REGISTRATION_MISSING';
+  END IF;
+
+  IF position('created_by' IN pg_get_indexdef('public.idx_business_feedback_author_history'::regclass)) = 0
+     OR position('created_at' IN pg_get_indexdef('public.idx_business_feedback_author_history'::regclass)) = 0
+     OR position('id' IN pg_get_indexdef('public.idx_business_feedback_author_history'::regclass)) = 0 THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_AUTHOR_HISTORY_INDEX_SHAPE_MISSING';
   END IF;
 
   IF position('language_code' IN pg_get_indexdef('public.uq_cbb_terminology_alias_scope'::regclass)) = 0
