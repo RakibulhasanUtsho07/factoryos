@@ -146,7 +146,7 @@ BEGIN
   END IF;
 
   v_expected_idempotency_key := 'feedback-review:' || NEW.resource_id::text || ':'
-    || NEW.actor_user_id::text || ':' || (v_review_version - 1)::text;
+    || NEW.actor_user_id::text || ':' || (v_review_version - 1)::text || ':' || NEW.action;
   IF NEW.payload->>'idempotencyKey' IS DISTINCT FROM v_expected_idempotency_key THEN
     RAISE EXCEPTION 'CBB_FEEDBACK_REVIEW_IDEMPOTENCY_KEY_INVALID'
       USING ERRCODE = '23514';
