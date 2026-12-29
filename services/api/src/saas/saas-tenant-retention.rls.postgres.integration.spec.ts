@@ -251,7 +251,10 @@ postgresDescribe('SaaS tenant retention RLS (PostgreSQL integration)', () => {
   }, 60000);
 
 
-  async function createCbbFeedbackErasureFixture(label: string) {
+  async function createCbbFeedbackErasureFixture(
+    label: string,
+    preservationAttestorRole: 'INDEPENDENT' | 'REVIEWER' | 'EXECUTOR' = 'INDEPENDENT',
+  ) {
     const identity = await createIdentity(label);
     // business_feedback has no factory FK; keep this fixture's factory scope
     // isolated without creating additional BUSINESS_DATA rows.
@@ -290,9 +293,13 @@ postgresDescribe('SaaS tenant retention RLS (PostgreSQL integration)', () => {
       return userId;
     }
 
-    const preservationVerifier = await createPrincipal('CBB Feedback Preservation Verifier');
     const independentReviewer = await createPrincipal('CBB Feedback Erasure Reviewer');
     const independentExecutor = await createPrincipal('CBB Feedback Erasure Executor');
+    const preservationVerifier = preservationAttestorRole === 'REVIEWER'
+      ? independentReviewer
+      : preservationAttestorRole === 'EXECUTOR'
+        ? independentExecutor
+        : await createPrincipal('CBB Feedback Preservation Verifier');
     const preserved = await retention.attestExportPreservation(identity.tenantId, preservationVerifier,
       createdExport.transfer.transferId, {
         expected_version: completedExport.transfer.version,
@@ -327,6 +334,8 @@ postgresDescribe('SaaS tenant retention RLS (PostgreSQL integration)', () => {
       feedbackId,
       requestId: erasure.request.requestId,
       executorUserId: independentExecutor,
+      reviewerUserId: independentReviewer,
+      preservationVerifierUserId: preservationVerifier,
     };
   }
 
@@ -411,6 +420,67 @@ postgresDescribe('SaaS tenant retention RLS (PostgreSQL integration)', () => {
     );
     expect(BigInt(failedReceipt.rows[0]?.count ?? '0')).toBeGreaterThan(0n);
   }, 60000);
+
+  it.each(['REVIEWER', 'EXECUTOR'] as const)(
+    'rejects erasure and the database DELETE trigger when the preservation attester is the %s',
+    async (overlappingActor) => {
+      const fixture = await createCbbFeedbackErasureFixture(
+        'cbb-feedback-attester-overlap-' + overlappingActor.toLowerCase(),
+        overlappingActor,
+      );
+
+      await expect(governance.executeErasure(fixture.identity.tenantId, fixture.executorUserId,
+        fixture.requestId, {
+          expected_version: 2,
+          reason: 'Preservation attester must differ from reviewer and PostgreSQL executor',
+          idempotency_key: 'cbb-attester-overlap-' + overlappingActor + '-' + fixture.identity.tenantId,
+        } as never)).rejects.toThrow(
+          'Independent preservation attestation must be separate from requester, reviewer and PostgreSQL executor',
+        );
+
+      const requestBeforeTriggerProbe = await adminPool.query<{ status: string; row_version: number }>(
+        `SELECT status,row_version
+         FROM saas_tenant_data_erasure_requests
+         WHERE tenant_id=$1::uuid AND request_id=$2::uuid`,
+        [fixture.identity.tenantId, fixture.requestId],
+      );
+      expect(requestBeforeTriggerProbe.rows).toEqual([{ status: 'APPROVED', row_version: 2 }]);
+
+      // Advance only the disposable fixture into the real database guard's
+      // EXECUTING precondition. The row trigger must still reject DELETE because
+      // the persisted preservation attester overlaps the reviewer/executor role.
+      const executing = await adminPool.query<{ request_id: string }>(
+        `UPDATE saas_tenant_data_erasure_requests
+         SET status='EXECUTING', execution_started_by_user_id=$3,
+             execution_started_at=clock_timestamp(), row_version=row_version+1,
+             updated_at=clock_timestamp()
+         WHERE tenant_id=$1::uuid AND request_id=$2::uuid AND version=1
+           AND row_version=2 AND status='APPROVED'
+         RETURNING request_id::text AS request_id`,
+        [fixture.identity.tenantId, fixture.requestId, fixture.executorUserId],
+      );
+      expect(executing.rows).toEqual([{ request_id: fixture.requestId }]);
+
+      await expect(database.transaction(async (client) => {
+        await client.query(
+          "SELECT set_config('app.business_feedback_erasure_request_id',$1,true)",
+          [fixture.requestId],
+        );
+        await client.query(
+          'DELETE FROM business_feedback WHERE tenant_id=$1::uuid AND id=$2::uuid',
+          [fixture.identity.tenantId, fixture.feedbackId],
+        );
+      }, { tenantId: fixture.identity.tenantId, userId: fixture.executorUserId }))
+        .rejects.toMatchObject({ code: '55000' });
+
+      const remains = await adminPool.query<{ id: string }>(
+        'SELECT id::text AS id FROM business_feedback WHERE tenant_id=$1::uuid AND id=$2::uuid',
+        [fixture.identity.tenantId, fixture.feedbackId],
+      );
+      expect(remains.rows).toEqual([{ id: fixture.feedbackId }]);
+    },
+    60000,
+  );
 
   it('prevents one tenant app session from deleting another tenant feedback row under forced RLS', async () => {
     const caller = await createIdentity('cbb-feedback-cross-tenant-caller');
