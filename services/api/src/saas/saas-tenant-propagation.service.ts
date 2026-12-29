@@ -301,9 +301,12 @@ export class SaasTenantPropagationService {
       );
       if (!attestationResult.rows.some((row) =>
         row.verified_by_user_id !== request.requested_by_user_id
-        && row.verified_by_user_id !== actorUserId
-        && row.verified_by_user_id !== request.reviewed_by_user_id)) {
-        throw new ConflictException('Independent preservation attestation must remain available and be separate from the propagation actor');
+        && row.verified_by_user_id !== request.reviewed_by_user_id
+        && row.verified_by_user_id !== request.execution_started_by_user_id
+        && row.verified_by_user_id !== actorUserId)) {
+        throw new ConflictException(
+          'Independent preservation attestation must be separate from requester, reviewer, PostgreSQL executor and propagation actor',
+        );
       }
       const holdResult = await client.query<{ categories: SaasTransferDatasetCategory[] | string }>(
         "SELECT categories FROM saas_tenant_data_legal_holds WHERE tenant_id=$1 AND status='ACTIVE' FOR SHARE",
