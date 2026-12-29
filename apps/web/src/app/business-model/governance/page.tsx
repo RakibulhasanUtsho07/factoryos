@@ -1408,6 +1408,135 @@ export default function BusinessModelGovernanceActionsPage() {
                   </>
                 ) : null}
               </Panel>
+              <Panel
+                title="Feedback review inbox"
+                description="Review feedback from other submitters in this factory. Internal decision reasons stay reviewer-only; submitter-facing responses are returned to the original author."
+                action={(
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select className={FIELD + " min-w-36"} value={feedbackReviewStatus} onChange={(event) => setFeedbackReviewStatus(event.target.value)}>
+                      {["OPEN", "ACKNOWLEDGED", "IN_PROGRESS", "RESOLVED", "DISMISSED"].map((status) => <option key={status} value={status}>{status.replaceAll("_", " ")}</option>)}
+                    </select>
+                    <button type="button" className={SECONDARY} onClick={() => void loadFeedbackReviewInbox(0)} disabled={!canReview || feedbackReviewLoading || Boolean(busy)}>
+                      {feedbackReviewLoading ? "Loading…" : visibleFeedbackReviewInbox ? "Refresh inbox" : "Load inbox"}
+                    </button>
+                  </div>
+                )}
+              >
+                {!canReview ? (
+                  <p className="text-xs text-slate-500">The current IAM permission snapshot does not grant <code>ai.business.review</code>. Feedback review is separate from feedback submission permission.</p>
+                ) : null}
+                {canReview && feedbackReviewError ? (
+                  <p role="alert" className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">{feedbackReviewError}</p>
+                ) : null}
+                {canReview && !visibleFeedbackReviewInbox && !feedbackReviewLoading ? (
+                  <p className="text-xs text-slate-500">Load the inbox to review submissions for the selected factory. Your own feedback is excluded from the reviewer queue.</p>
+                ) : null}
+                {visibleFeedbackReviewInbox ? (
+                  <>
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                      <span>{visibleFeedbackReviewInbox.total} feedback item(s) · {feedbackReviewStatus.replaceAll("_", " ")}</span>
+                      <span>Showing {visibleFeedbackReviewInbox.items.length}</span>
+                    </div>
+                    {visibleFeedbackReviewInbox.items.length === 0 ? (
+                      <p className="rounded-lg border border-dashed border-slate-300 p-5 text-center text-xs text-slate-500">No feedback matches this review state.</p>
+                    ) : (
+                      <div className="space-y-4">
+                        {visibleFeedbackReviewInbox.items.map((item, index) => {
+                          const id = display(item.id, String(index));
+                          const currentStatus = display(field(item, "reviewStatus", "review_status"), "OPEN").toUpperCase();
+                          const allowed = currentStatus === "OPEN" ? ["ACKNOWLEDGED", "DISMISSED"]
+                            : currentStatus === "ACKNOWLEDGED" ? ["IN_PROGRESS", "RESOLVED", "DISMISSED"]
+                              : currentStatus === "IN_PROGRESS" ? ["RESOLVED", "DISMISSED"] : [];
+                          const existing = feedbackReviewDrafts[id];
+                          const draft = existing ?? {
+                            status: currentStatus === "OPEN" ? "ACKNOWLEDGED" : currentStatus === "ACKNOWLEDGED" ? "IN_PROGRESS" : "RESOLVED",
+                            reason: "",
+                            response: "",
+                          };
+                          return (
+                            <article key={id} className="rounded-xl border border-slate-200 p-4">
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div>
+                                  <p className="text-xs font-bold text-slate-900">{display(field(item, "feedbackType", "feedback_type"), "Feedback")} · {display(field(item, "subjectType", "subject_type"))}</p>
+                                  <p className="mt-1 break-all font-mono text-[10px] text-slate-500">{display(field(item, "subjectId", "subject_id"))}</p>
+                                  <p className="mt-1 text-[10px] text-slate-500">Submitted {dateTime(field(item, "createdAt", "created_at"))} · Author {display(field(item, "submitterUserId", "created_by"))}</p>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Status value={currentStatus} />
+                                  <span className="text-[10px] text-slate-500">Version {display(field(item, "reviewVersion", "review_version"), "0")}</span>
+                                </div>
+                              </div>
+                              <pre className="mt-3 overflow-x-auto rounded-lg bg-slate-50 p-3 text-[10px] leading-4 text-slate-700">{JSON.stringify(field(item, "payload", "payload_json") ?? {}, null, 2)}</pre>
+                              {allowed.length ? (
+                                <div className="mt-4 grid gap-3 md:grid-cols-2">
+                                  <FieldLabel label="Next review status">
+                                    <select className={FIELD} value={draft.status} onChange={(event) => setFeedbackReviewDrafts((current) => ({
+                                      ...current,
+                                      [id]: { ...draft, status: event.target.value },
+                                    }))}>
+                                      {allowed.map((status) => <option key={status} value={status}>{status.replaceAll("_", " ")}</option>)}
+                                    </select>
+                                  </FieldLabel>
+                                  <FieldLabel label="Internal decision reason (reviewers only)" hint="10–2000 characters. This is not shown in submitter history.">
+                                    <textarea className={FIELD + " min-h-20"} value={draft.reason} maxLength={2000} onChange={(event) => setFeedbackReviewDrafts((current) => ({
+                                      ...current,
+                                      [id]: { ...draft, reason: event.target.value },
+                                    }))} />
+                                  </FieldLabel>
+                                  <div className="md:col-span-2">
+                                    <FieldLabel label="Submitter-facing response" hint="Required for RESOLVED or DISMISSED; 10–2000 characters.">
+                                      <textarea className={FIELD + " min-h-20"} value={draft.response} maxLength={2000} onChange={(event) => setFeedbackReviewDrafts((current) => ({
+                                        ...current,
+                                        [id]: { ...draft, response: event.target.value },
+                                      }))} />
+                                    </FieldLabel>
+                                  </div>
+                                  <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-2">
+                                    <button type="button" className={SECONDARY} onClick={() => void loadFeedbackReviewHistory(id)} disabled={Boolean(busy)}>
+                                      {busy === id + ":feedback-review-history" ? "Loading history…" : "View review history"}
+                                    </button>
+                                    <button type="button" className={PRIMARY} onClick={() => void decideFeedbackReview(item)} disabled={Boolean(busy)}>
+                                      {busy === id + ":feedback-review" ? "Saving…" : "Record review decision"}
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+                                  <p className="text-xs text-slate-500">This feedback is terminal; its review history remains immutable.</p>
+                                  <button type="button" className={SECONDARY} onClick={() => void loadFeedbackReviewHistory(id)} disabled={Boolean(busy)}>View review history</button>
+                                </div>
+                              )}
+                              {feedbackReviewHistory?.id === id ? (
+                                <div className="mt-4 border-t border-slate-100 pt-3">
+                                  <h3 className="text-xs font-bold text-slate-900">Append-only review history</h3>
+                                  {feedbackReviewHistory.error ? <p role="alert" className="mt-2 text-xs text-rose-700">{feedbackReviewHistory.error}</p> : null}
+                                  {feedbackReviewHistory.items.map((event, eventIndex) => (
+                                    <div key={display(event.id, String(eventIndex))} className="mt-2 rounded-lg bg-slate-50 p-3">
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <Status value={field(event, "reviewStatus", "review_status")} />
+                                        <span className="text-[10px] text-slate-500">v{display(field(event, "reviewVersion", "review_version"))} · {dateTime(field(event, "reviewedAt", "reviewed_at"))}</span>
+                                      </div>
+                                      <p className="mt-2 text-xs leading-5 text-slate-700">{display(field(event, "decisionReason", "decision_reason"))}</p>
+                                      {field(event, "submitterResponse", "submitter_response") ? <p className="mt-2 text-xs leading-5 text-sky-800">Submitter response: {display(field(event, "submitterResponse", "submitter_response"))}</p> : null}
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : null}
+                            </article>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {visibleFeedbackReviewInbox.hasMore ? (
+                      <div className="mt-4">
+                        <button type="button" className={SECONDARY} onClick={() => void loadFeedbackReviewInbox(visibleFeedbackReviewInbox.nextOffset)} disabled={feedbackReviewLoading || Boolean(busy)}>
+                          {feedbackReviewLoading ? "Loading…" : "Load more feedback"}
+                        </button>
+                      </div>
+                    ) : null}
+                  </>
+                ) : null}
+              </Panel>
             </div>
           ) : null}
         </>
