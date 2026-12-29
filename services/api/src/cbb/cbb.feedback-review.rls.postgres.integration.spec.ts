@@ -18,6 +18,8 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
   let factoryId: string;
   let reviewerId: string;
   let submitterId: string;
+  let reviewerIdWithoutPermission: string;
+  let feedbackSubjectId: string;
   let reviewerRoleId: string;
   let feedbackId: string;
   let directFeedbackId: string;
@@ -44,6 +46,8 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
     factoryId = randomUUID();
     reviewerId = randomUUID();
     submitterId = randomUUID();
+    reviewerIdWithoutPermission = randomUUID();
+    feedbackSubjectId = randomUUID();
     reviewerRoleId = randomUUID();
     feedbackId = randomUUID();
     directFeedbackId = randomUUID();
@@ -54,13 +58,18 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
       [tenantId, 'cbb-feedback-review-' + tenantId.slice(0, 8), 'CBB Feedback Review Integration'],
     );
     await adminPool.query(
-      `INSERT INTO users (id,external_subject,email,display_name,status)
-       VALUES ($1,$2,$3,'CBB Review Submitter','ACTIVE'),($4,$5,$6,'CBB Review Actor','ACTIVE')`,
+`INSERT INTO users (id,external_subject,email,display_name,status)
+       VALUES
+        ($1,$2,$3,'CBB Review Submitter','ACTIVE'),
+        ($4,$5,$6,'CBB Review Actor','ACTIVE'),
+        ($7,$8,$9,'CBB Non-Reviewer','ACTIVE')`,
       [
         submitterId, 'cbb-feedback-review-submitter-' + submitterId,
         'cbb-feedback-submitter-' + submitterId + '@factoryos.test',
         reviewerId, 'cbb-feedback-reviewer-' + reviewerId,
         'cbb-feedback-reviewer-' + reviewerId + '@factoryos.test',
+        reviewerIdWithoutPermission, 'cbb-feedback-nonreviewer-' + reviewerIdWithoutPermission,
+        'cbb-feedback-nonreviewer-' + reviewerIdWithoutPermission + '@factoryos.test',
       ],
     );
     await adminPool.query(
@@ -95,7 +104,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
        VALUES
        ($1,$2,$3,'ENTITY',$4,'INCORRECT', '{"note":"Incorrect entity name"}'::jsonb,$5),
        ($6,$2,$3,'ENTITY',$7,'INCORRECT', '{"note":"Direct SQL transition fixture"}'::jsonb,$5)`,
-      [feedbackId, tenantId, factoryId, randomUUID(), submitterId,
+      [feedbackId, tenantId, factoryId, feedbackSubjectId, submitterId,
         directFeedbackId, directSubjectId],
     );
   }, 60000);
@@ -114,7 +123,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
           await adminPool.query('DELETE FROM roles WHERE id=$1', [reviewerRoleId]);
           await adminPool.query('DELETE FROM tenant_memberships WHERE tenant_id=$1', [tenantId]);
           await adminPool.query('DELETE FROM factories WHERE id=$1', [factoryId]);
-          await adminPool.query('DELETE FROM users WHERE id=ANY($1::uuid[])', [[submitterId, reviewerId]]);
+          await adminPool.query('DELETE FROM users WHERE id=ANY($1::uuid[])', [[submitterId, reviewerId, reviewerIdWithoutPermission]]);
           await adminPool.query('DELETE FROM tenants WHERE id=$1', [tenantId]);
         } finally {
           await adminPool.query('ALTER TABLE audit_events ENABLE TRIGGER cbb_feedback_review_event_insert_guard');
@@ -222,10 +231,10 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
         `INSERT INTO audit_events
          (tenant_id,factory_id,actor_user_id,event_type,action,resource_type,resource_id,data_class,payload)
          VALUES ($1,$2,$3,'BUSINESS_MODEL_FEEDBACK','ACKNOWLEDGED','BUSINESS_FEEDBACK',$4,'INTERNAL',$5::jsonb)`,
-        [tenantId, factoryId, submitterId, feedbackId, JSON.stringify({
+        [tenantId, factoryId, reviewerIdWithoutPermission, feedbackId, JSON.stringify({
           factoryId,
           subjectType: 'ENTITY',
-          subjectId: randomUUID(),
+          subjectId: feedbackSubjectId,
           feedbackType: 'INCORRECT',
           status: 'ACKNOWLEDGED',
           reviewVersion: 1,
@@ -236,7 +245,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
           result: 'REVIEWED',
         })],
       );
-    }, { tenantId, userId: submitterId })).rejects.toThrow(
+    }, { tenantId, userId: reviewerIdWithoutPermission })).rejects.toThrow(
       'CBB_FEEDBACK_REVIEWER_REQUIRES_ACTIVE_FACTORY_REVIEW_PERMISSION',
     );
   }, 30000);
