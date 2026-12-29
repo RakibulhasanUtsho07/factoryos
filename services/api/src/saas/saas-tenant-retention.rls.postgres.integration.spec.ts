@@ -284,7 +284,7 @@ postgresDescribe('SaaS tenant retention RLS (PostgreSQL integration)', () => {
       const userId = randomUUID();
       userIds.push(userId);
       await adminPool.query(
-        'INSERT INTO users (id, external_subject, email, display_name, status) VALUES ($1,$2,$3,$4,\\'ACTIVE\\')',
+        'INSERT INTO users (id, external_subject, email, display_name, status) VALUES ($1,$2,$3,$4,\'ACTIVE\')',
         [userId, principalLabel + '-' + userId, principalLabel + '-' + userId + '@factoryos.test', principalLabel],
       );
       return userId;
