@@ -123,6 +123,12 @@ const filterChangeProposalResult = jest.fn(async (_tenantId: string, _factoryId:
 const filterConflictResult = jest.fn(async (_tenantId: string, _factoryId: string, _userId: string, result: unknown) => result);
 const filterEvidenceResult = jest.fn(async (_tenantId: string, _factoryId: string, _userId: string, result: unknown) => result);
 const listStaleness = jest.fn(async () => []);
+const listStalenessReviewHistory = jest.fn(async () => ({ items: [], limit: 50, offset: 0, has_more: false }));
+const scanStaleness = jest.fn(async () => ({}));
+const listStalenessPolicies = jest.fn(async () => []);
+const updateStalenessPolicy = jest.fn(async () => ({}));
+const listStalenessOwnerInbox = jest.fn(async () => []);
+const decideOwnerReconfirmationRequest = jest.fn(async () => ({}));
 const listRollbackEvents = jest.fn(async () => []);
 const rollbackToVersion = jest.fn(async (_scope: unknown, _dto: unknown) => ({}));
 const listRollbackRequests = jest.fn(async () => []);
@@ -134,7 +140,9 @@ const cbbGovernanceService = {
   filterBusinessMap, filterProcessResult,
   assertTargetWriteAccess, assertTargetReadAccess, assertProposalWriteAccess, assertConflictWriteAccess,
   assertConflictReadAccess, canReadActiveBlueprint, filterChangeProposalResult, filterConflictResult,
-  filterEvidenceResult, listStaleness, listRollbackEvents, rollbackToVersion, listRollbackRequests,
+  filterEvidenceResult, listStaleness, listStalenessReviewHistory, scanStaleness, listStalenessPolicies, updateStalenessPolicy,
+  listStalenessOwnerInbox, decideOwnerReconfirmationRequest,
+  listRollbackEvents, rollbackToVersion, listRollbackRequests,
   createRollbackRequest, decideRollbackRequest, listAuditEvents, listAccessTargets,
 };
 
@@ -545,7 +553,56 @@ describe(
       expect(listAccessTargets).toHaveBeenCalledWith({ tenantId, factoryId, userId });
     });
 
-    it('lists rollback approval requests only in authenticated factory context', async () => {
+    it('exposes per-type staleness policy and owner inbox operations in the authenticated factory scope', async () => {
+      const policies = [{ target_type: 'PROCESS', stale_after_days: 180, configured: true }];
+      listStalenessPolicies.mockResolvedValue(policies);
+      await expect(controller.listCbbStalenessPolicies(request)).resolves.toBe(policies);
+      expect(listStalenessPolicies).toHaveBeenCalledWith(tenantId, factoryId, userId);
+
+      const policy = { target_type: 'PROCESS', stale_after_days: 180 };
+      updateStalenessPolicy.mockResolvedValue(policy);
+      await expect(controller.updateCbbStalenessPolicy(request, 'PROCESS', { stale_after_days: 180 })).resolves.toBe(policy);
+      expect(updateStalenessPolicy).toHaveBeenCalledWith({ tenantId, factoryId, userId }, 'PROCESS', 180);
+
+      const inbox = [{ id: 'd0000000-0000-4000-8000-000000000001', status: 'PENDING' }];
+      listStalenessOwnerInbox.mockResolvedValue(inbox);
+      await expect(controller.listCbbStalenessOwnerInbox(request)).resolves.toBe(inbox);
+      expect(listStalenessOwnerInbox).toHaveBeenCalledWith({ tenantId, factoryId, userId });
+
+      const scan = { candidateCount: 2 };
+      scanStaleness.mockResolvedValue(scan);
+      await expect(controller.scanCbbStaleness(request)).resolves.toBe(scan);
+      expect(scanStaleness).toHaveBeenCalledWith({ tenantId, factoryId, userId });
+    });
+
+
+    it('lists staleness review history using the authenticated tenant/factory scope and bounded query', async () => {
+      const reviewId = '97000000-0000-4000-8000-000000000001';
+      const history = { items: [{ action: 'REFRESHED', review_version: 2 }], limit: 25, offset: 10, has_more: false };
+      listStalenessReviewHistory.mockResolvedValue(history);
+      await expect(controller.listCbbStalenessReviewHistory(request, reviewId, { limit: 25, offset: 10 })).resolves.toBe(history);
+      expect(listStalenessReviewHistory).toHaveBeenCalledWith(
+        tenantId, factoryId, userId, reviewId, { limit: 25, offset: 10 },
+      );
+    });
+
+    it('passes owner reconfirmation decisions through the authenticated factory scope', async () => {
+      const body = {
+        action: 'RECONFIRM',
+        expected_request_version: 1,
+        reason: 'Reviewed current operating evidence and confirm the node remains accurate.',
+      };
+      const result = { status: 'RECONFIRMED' };
+      decideOwnerReconfirmationRequest.mockResolvedValue(result);
+      await expect(controller.decideCbbOwnerReconfirmation(
+        request, 'd0000000-0000-4000-8000-000000000001', body,
+      )).resolves.toBe(result);
+      expect(decideOwnerReconfirmationRequest).toHaveBeenCalledWith(
+        { tenantId, factoryId, userId }, 'd0000000-0000-4000-8000-000000000001', body,
+      );
+    });
+
+  it('lists rollback approval requests only in authenticated factory context', async () => {
       const result = [{ id: proposalId, status: 'PENDING', requirements: [] }];
       listRollbackRequests.mockResolvedValue(result);
       await expect(controller.listCbbRollbackRequests(request)).resolves.toBe(result);

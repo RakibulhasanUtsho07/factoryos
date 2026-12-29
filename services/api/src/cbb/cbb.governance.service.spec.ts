@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { CbbGovernanceService } from './cbb.governance.service';
 
@@ -13,6 +13,8 @@ const transaction = jest.fn(async (_context: unknown, callback: (client: PoolCli
 const database = { query, transaction };
 const recordWithClient = jest.fn<(client: PoolClient, input: unknown) => Promise<string>>();
 const auditService = { recordWithClient };
+const assertCurrentAcceptedSupportingEvidence = jest.fn<(...args: unknown[]) => Promise<void>>();
+const evidenceAdmissibilityService = { assertCurrentAcceptedSupportingEvidence };
 
 describe('CbbGovernanceService', () => {
   const tenantId = 'faaab63d-c447-46ce-950d-deebdd7f5f30';
@@ -36,7 +38,9 @@ describe('CbbGovernanceService', () => {
     transaction.mockImplementation(async (_context: unknown, callback: (client: PoolClient) => Promise<unknown>) => callback(client));
     recordWithClient.mockReset();
     recordWithClient.mockResolvedValue('audit-event-id');
-    service = new CbbGovernanceService(database as never, auditService as never);
+    assertCurrentAcceptedSupportingEvidence.mockReset();
+    assertCurrentAcceptedSupportingEvidence.mockResolvedValue();
+    service = new CbbGovernanceService(database as never, auditService as never, evidenceAdmissibilityService as never);
   });
 
   const queue = (...results: TestResult[]) => {
@@ -69,7 +73,7 @@ describe('CbbGovernanceService', () => {
 
   it('redacts field-restricted attributes without hiding an otherwise visible target', async () => {
     query.mockImplementation(async (sql: string) => {
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3')) {
         return { rows: [{ target_id: entityId, target_type: 'ENTITY', role_id: roleId, field_name: 'description', access_level: 'READ' }] };
       }
@@ -311,40 +315,402 @@ describe('CbbGovernanceService', () => {
     expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_blueprint_versions'))).toBe(false);
   });
 
-  it('records stale candidates in the current version and audits the scan', async () => {
-    queue(
-      { rows: [{ id: blueprintId, current_version_id: versionId }] },
-      { rows: [{ target_type: 'ENTITY', target_id: entityId, created_at: '2026-01-01T00:00:00Z', last_evidence_at: '2026-01-01T00:00:00Z' }] },
-      { rows: [] }, // staleness-review insert
-      { rows: [{ id: blueprintId }] }, // visibility gate: active blueprint
-      { rows: [] }, // visibility gate: caller roles
-      { rows: [] }, // visibility gate: blueprint grants
-      { rows: [] }, // candidate ACL: caller roles
-      { rows: [] }, // candidate ACL: target grants
-    );
-    const result = await service.scanStaleness({ tenantId, factoryId, userId }, 30);
+  it('reopens a MARKED_STALE target only after newer accepted SUPPORTS evidence and binds one versioned owner outbox event', async () => {
+    const eventId = 'd0000000-0000-4000-8000-000000000008';
+    const requestId = 'd0000000-0000-4000-8000-000000000009';
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes('SELECT id::text AS id,current_version_id::text AS current_version_id')
+          && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      }
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id,field_name,access_level')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id FROM business_acl')) return { rows: [] };
+      if (sql.includes('WITH targets AS')) {
+        return { rows: [{
+          target_type: 'ENTITY', target_id: entityId, target_state: 'STALE',
+          created_at: '2025-11-01T00:00:00Z',
+          last_evidence_at: '2026-12-20T00:00:00Z',
+          stale_threshold_days: 90, policy_version: 0,
+          prior_review_id: aclId, prior_review_status: 'MARKED_STALE',
+          prior_review_version: 4, prior_review_evidence_at: '2026-11-01T00:00:00Z',
+          last_reconfirmed_at: null, prior_notification_event_id: null,
+          prior_notification_status: 'NOT_REQUESTED', owner_role_ids: [],
+        }] };
+      }
+      if (sql.includes('INSERT INTO business_cbb_staleness_reviews')) {
+        return { rows: [{
+          id: aclId, review_status: 'OPEN', review_version: 5,
+          owner_notification_event_id: null, owner_notification_status: 'PENDING',
+        }] };
+      }
+      if (sql.includes('SELECT owner_role_id::text AS owner_role_id')) {
+        return { rows: [{ owner_role_id: null }] };
+      }
+      if (sql.includes('UPDATE business_cbb_owner_reconfirmation_requests')) return { rows: [] };
+      if (sql.includes('INSERT INTO business_cbb_owner_reconfirmation_requests')) {
+        return { rows: [{ id: requestId, status: 'UNASSIGNED', request_version: 1 }] };
+      }
+      if (sql.includes('INSERT INTO business_cbb_owner_reconfirmation_events')) return { rows: [] };
+      if (sql.includes('INSERT INTO outbox_events')) return { rows: [{ event_id: eventId }] };
+      if (sql.includes('UPDATE business_cbb_staleness_reviews')
+          && sql.includes('owner_notification_event_id=$1::uuid')) return { rows: [{ id: aclId }] };
+      if (sql.includes('SELECT id::text AS id FROM business_blueprints')
+          && sql.includes("status='ACTIVE'")) return { rows: [{ id: blueprintId }] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id,field_name,access_level')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id,field_name,access_level')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id,target_type,target_id::text AS target_id')) return { rows: [] };
+      throw new Error('Unexpected SQL in stale target reopen/notification scan test: ' + sql);
+    });
+
+    const result = await service.scanStaleness({ tenantId, factoryId, userId });
 
     expect(result.candidateCount).toBe(1);
     expect(result.refreshedCount).toBe(1);
-    expect(query.mock.calls[1]?.[0]).toContain('evidence_freshness');
-    expect(query.mock.calls[2]?.[0]).toContain('INSERT INTO business_cbb_staleness_reviews');
+    expect(result.ownerRequestCount).toBe(1);
+    expect(result.unassignedCount).toBe(1);
+    expect(result.notificationRequestCount).toBe(1);
+    const candidateSql = query.mock.calls.find(([sql]) => String(sql).includes('WITH targets AS'))?.[0] as string;
+    expect(candidateSql).toContain("state IN ('VERIFIED','INFERRED','STALE')");
+    expect(candidateSql).toContain("t.target_state='STALE'");
+    expect(candidateSql).toContain("r.review_status='MARKED_STALE'");
+    expect(candidateSql).toContain('a.last_evidence_at > COALESCE(r.last_evidence_at,t.created_at)');
+    expect(candidateSql).toContain("l.link_type='SUPPORTS'");
+    expect(candidateSql).toContain("rd.decision='ACCEPT'");
+    expect(candidateSql).toContain("COALESCE(e.source_timestamp,e.created_at)<=NOW()+INTERVAL '5 minutes'");
+    expect(candidateSql).toContain("rd.source_origin=CASE WHEN e.source_type='RESEARCH_DOCUMENT'");
+    expect(candidateSql).toContain('JOIN users active_owner ON active_owner.id=tm.user_id AND active_owner.status=\'ACTIVE\'');
+    expect(candidateSql).toContain('NOT EXISTS (');
+    const outboxCall = query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO outbox_events'));
+    expect(outboxCall?.[0]).toContain("'CBB.STALENESS_RECONFIRM_REQUESTED'");
+    const outboxPayload = JSON.parse(String(outboxCall?.[1]?.[3]));
+    expect(outboxPayload).toEqual(expect.objectContaining({
+      staleness_review_id: aclId,
+      review_version: 5,
+      target_id: entityId,
+    }));
+    const bindingCall = query.mock.calls.find(([sql]) => String(sql).includes('owner_notification_event_id=$1::uuid'));
+    expect(bindingCall?.[1]).toEqual([eventId, aclId, tenantId, factoryId, 5]);
     expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
       action: 'SCAN_STALE_EVIDENCE',
-      payload: expect.objectContaining({ thresholdDays: 30, candidateCount: 1 }),
+      payload: expect.objectContaining({ candidateCount: 1, refreshedCount: 1, ownerRequestCount: 1, notificationRequestCount: 1 }),
     }));
   });
 
-  it('converts a confirmed stale finding into a versioned SET_STATE proposal, not an in-place graph mutation', async () => {
-    queue(
-      { rows: [{ id: aclId, blueprint_id: blueprintId, blueprint_version_id: versionId, target_type: 'ENTITY',
-        target_id: entityId, review_status: 'OPEN', review_version: 2, last_evidence_at: '2026-01-01T00:00:00Z' }] },
-      { rows: [] }, // target-specific advisory lock
-      { rows: [] }, // active user's roles
-      { rows: [] }, // no object/field ACL grants
-      { rows: [{ current_version_id: versionId }] },
-      { rows: [{ id: '90000000-0000-4000-8000-000000000001' }] },
-      { rows: [{ id: aclId, review_status: 'MARKED_STALE', review_version: 3, reviewed_at: '2026-10-19T00:00:00Z' }] },
+  it('does not create reviews, owner requests or outbox events when the active Blueprint is hidden by ACL', async () => {
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes('SELECT id::text AS id,current_version_id::text AS current_version_id')
+          && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      }
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id FROM business_acl')) {
+        return { rows: [{ role_id: 'a1000000-0000-4000-8000-000000000009' }] };
+      }
+      throw new Error('Unexpected SQL in hidden Blueprint scan test: ' + sql);
+    });
+    await expect(service.scanStaleness({ tenantId, factoryId, userId })).rejects.toBeInstanceOf(NotFoundException);
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('WITH targets AS'))).toBe(false);
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_cbb_staleness_reviews'))).toBe(false);
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO business_cbb_owner_reconfirmation_requests'))).toBe(false);
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO outbox_events'))).toBe(false);
+  });
+
+  it('does not create staleness work or notifications for a target hidden by object ACL', async () => {
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes('SELECT id::text AS id,current_version_id::text AS current_version_id')
+          && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      }
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id FROM business_acl')) return { rows: [] };
+      if (sql.includes('WITH targets AS')) {
+        return { rows: [{
+          target_type: 'ENTITY', target_id: entityId, target_state: 'STALE',
+          created_at: '2025-11-01T00:00:00Z',last_evidence_at: '2026-12-20T00:00:00Z',
+          stale_threshold_days: 90,policy_version: 0,
+          prior_review_id: aclId,prior_review_status: 'MARKED_STALE',prior_review_version: 4,
+          prior_review_evidence_at: '2026-11-01T00:00:00Z',last_reconfirmed_at: null,
+          prior_notification_event_id: null,prior_notification_status: 'NOT_REQUESTED',
+          owner_role_ids: [],
+        }] };
+      }
+      if (sql.includes('SELECT role_id::text AS role_id,field_name,access_level')) {
+        return { rows: [{ role_id: 'a1000000-0000-4000-8000-000000000099',
+          field_name: null, access_level: 'OWNER' }] };
+      }
+      if (sql.includes('SELECT role_id::text AS role_id FROM business_acl')) return { rows: [] };
+      if (sql.includes('SELECT id::text AS id FROM business_blueprints') && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId }] };
+      }
+      if (sql.includes('SELECT ur.role_id::text AS role_id') && sql.includes('FROM tenant_memberships tm')) {
+        return { rows: [{ role_id: roleId }] };
+      }
+      if (sql.includes('SELECT role_id::text AS role_id,target_type,target_id::text AS target_id')) {
+        return { rows: [] };
+      }
+      throw new Error('Unexpected SQL in hidden target scan test: ' + sql);
+    });
+    const result=await service.scanStaleness({tenantId,factoryId,userId});
+    expect(result.candidateCount).toBe(0);
+    expect(query.mock.calls.some(([sql])=>String(sql).includes('INSERT INTO business_cbb_staleness_reviews'))).toBe(false);
+    expect(query.mock.calls.some(([sql])=>String(sql).includes('INSERT INTO business_cbb_owner_reconfirmation_requests'))).toBe(false);
+    expect(query.mock.calls.some(([sql])=>String(sql).includes('INSERT INTO outbox_events'))).toBe(false);
+  });
+
+  it('allows only an explicit active Blueprint OWNER to configure a node freshness window', async () => {
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM business_blueprints") && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      }
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('FROM tenant_memberships tm JOIN user_roles ur')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('FROM business_acl') && sql.includes("target_type='BLUEPRINT'")) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('INSERT INTO business_cbb_staleness_policies')) {
+        return { rows: [{ target_type: 'PROCESS', stale_after_days: 180, policy_version: 1, updated_at: '2026-12-21T00:00:00Z' }] };
+      }
+      if (sql.includes("UPDATE business_cbb_staleness_reviews") && sql.includes("review_status='DISMISSED'")) return { rows: [] };
+      throw new Error('Unexpected SQL in policy update test: ' + sql);
+    });
+    const result = await service.updateStalenessPolicy({ tenantId, factoryId, userId }, 'PROCESS', 180);
+    expect(result).toEqual(expect.objectContaining({ target_type: 'PROCESS', stale_after_days: 180, policy_version: 1 }));
+    const policyUpsert = query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO business_cbb_staleness_policies'));
+    expect(policyUpsert?.[0]).toContain('EXCLUDED.stale_after_days');
+    expect(policyUpsert?.[0]).not.toContain('EXCLUDED.stale_threshold_days');
+    expect(policyUpsert?.[1]).toEqual([tenantId, factoryId, 'PROCESS', 180, userId]);
+    expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
+      action: 'UPDATE_STALENESS_POLICY',
+      payload: expect.objectContaining({ targetType: 'PROCESS', staleAfterDays: 180 }),
+    }));
+  });
+
+  it('supersedes open owner tasks and notification bindings when a freshness policy version changes', async () => {
+    const reviewId='93000000-0000-4000-8000-000000000001';
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM business_blueprints") && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      }
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('FROM tenant_memberships tm JOIN user_roles ur')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('FROM business_acl') && sql.includes("target_type='BLUEPRINT'")) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('INSERT INTO business_cbb_staleness_policies')) {
+        return { rows: [{ target_type: 'PROCESS', stale_after_days: 365, policy_version: 2, updated_at: '2026-12-27T00:00:00Z' }] };
+      }
+      if (sql.includes("UPDATE business_cbb_staleness_reviews") && sql.includes("review_status='DISMISSED'")) {
+        return { rows: [{ id: reviewId }] };
+      }
+      if (sql.includes('UPDATE business_cbb_owner_reconfirmation_requests') && sql.includes("status IN ('PENDING','UNASSIGNED')")) {
+        return { rows: [{ id: aclId }] };
+      }
+      if (sql.includes('INSERT INTO business_cbb_owner_reconfirmation_events')) return { rows: [] };
+      throw new Error('Unexpected SQL in policy supersession test: ' + sql);
+    });
+    const result=await service.updateStalenessPolicy({tenantId,factoryId,userId},'PROCESS',365);
+    expect(result).toEqual(expect.objectContaining({
+      target_type:'PROCESS',stale_after_days:365,policy_version:2,supersededOpenReviewCount:1,
+    }));
+    const closeReview=query.mock.calls.find(([sql])=>String(sql).includes("review_status='DISMISSED'"));
+    expect(closeReview?.[0]).toContain('review_version=review_version+1');
+    expect(closeReview?.[0]).toContain('owner_notification_event_id=NULL');
+    expect(closeReview?.[0]).toContain("owner_notification_status='NOT_REQUESTED'");
+    expect(query.mock.calls.some(([sql])=>String(sql).includes("status IN ('PENDING','UNASSIGNED')"))).toBe(true);
+    expect(recordWithClient).toHaveBeenCalledWith(client,expect.objectContaining({
+      action:'UPDATE_STALENESS_POLICY',
+      payload:expect.objectContaining({supersededOpenReviewCount:1}),
+    }));
+  });
+
+  it('rejects policy changes when the caller has no active explicit Blueprint OWNER grant', async () => {
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM business_blueprints") && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      }
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('FROM tenant_memberships tm JOIN user_roles ur')) return { rows: [] };
+      throw new Error('Unexpected SQL in missing owner policy test: ' + sql);
+    });
+    await expect(service.updateStalenessPolicy({ tenantId, factoryId, userId }, 'PROCESS', 180))
+      .rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('requires current independently accepted supporting evidence before exact target OWNER reconfirmation', async () => {
+    const evidenceId = '91000000-0000-4000-8000-000000000001';
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM business_blueprints") && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      }
+      if (sql.includes('FROM business_cbb_owner_reconfirmation_requests') && sql.includes('FOR UPDATE')) {
+        return { rows: [{
+          id: aclId, blueprint_id: blueprintId, blueprint_version_id: versionId,
+          staleness_review_id: edgeId, target_type: 'PROCESS', target_id: entityId,
+          owner_role_id: roleId, requested_by: 'b0000000-0000-4000-8000-000000000009',
+          status: 'PENDING', request_version: 1, last_evidence_at: '2026-01-01T00:00:00Z',
+          stale_after_days: 90,
+        }] };
+      }
+      if (sql.includes('SELECT id FROM business_processes')) return { rows: [{ id: entityId }] };
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('FROM tenant_memberships tm JOIN user_roles ur')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('FROM business_acl') && sql.includes('field_name IS NULL')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('FROM business_cbb_staleness_reviews') && sql.includes('FOR UPDATE')) {
+        return { rows: [{ id: edgeId, review_status: 'OPEN', review_version: 2, last_evidence_at: '2026-01-01T00:00:00Z' }] };
+      }
+      if (sql.includes('SELECT state,created_at::text AS created_at')) {
+        return { rows: [{ state: 'VERIFIED', created_at: '2025-11-01T00:00:00Z' }] };
+      }
+      if (sql.includes('FROM business_evidence_links l')) {
+        return { rows: [{ evidence_id: evidenceId, evidence_at: '2026-12-20T00:00:00Z' }] };
+      }
+      if (sql.includes('UPDATE business_cbb_staleness_reviews')) {
+        return { rows: [{ id: edgeId, review_status: 'RECONFIRMED', review_version: 3,
+          last_reconfirmed_at: '2026-12-27T00:00:00Z', reconfirmed_evidence_id: evidenceId }] };
+      }
+      if (sql.includes('UPDATE business_cbb_owner_reconfirmation_requests') && sql.includes("status='PENDING'")) {
+        return { rows: [{ id: aclId, status: 'RECONFIRMED', request_version: 2 }] };
+      }
+      if (sql.includes('UPDATE business_cbb_owner_reconfirmation_requests')) return { rows: [] };
+      if (sql.includes('INSERT INTO business_cbb_owner_reconfirmation_events')) return { rows: [] };
+      throw new Error('Unexpected SQL in owner reconfirmation test: ' + sql);
+    });
+    const result = await service.decideOwnerReconfirmationRequest(
+      { tenantId, factoryId, userId }, aclId,
+      { action: 'RECONFIRM', expected_request_version: 1, reason: 'The process was reviewed against current operating evidence.' },
     );
+    expect(result).toEqual(expect.objectContaining({ status: 'RECONFIRMED' }));
+    expect(assertCurrentAcceptedSupportingEvidence).toHaveBeenCalledWith(client, expect.objectContaining({
+      tenantId, factoryId, blueprintId, blueprintVersionId: versionId, targetType: 'PROCESS', targetId: entityId,
+    }));
+    expect(query.mock.calls.some(([sql]) => sql.includes("rd.decision='ACCEPT'"))).toBe(true);
+    expect(query.mock.calls.some(([sql]) => sql.includes('COALESCE(e.source_timestamp,e.created_at)'))).toBe(true);
+    expect(query.mock.calls.some(([sql]) => sql.includes('NOT EXISTS ('))).toBe(true);
+    expect(query.mock.calls.some(([sql]) => sql.includes("access_level='OWNER'"))).toBe(true);
+    expect(query.mock.calls.some(([sql]) => sql.includes('reconfirmed_evidence_id=CASE WHEN'))).toBe(true);
+    expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
+      action: 'OWNER_RECONFIRMED',
+      resourceType: 'CBB_OWNER_RECONFIRMATION_REQUEST',
+      payload: expect.objectContaining({ evidenceId, evidenceAt: '2026-12-20T00:00:00Z' }),
+    }));
+  });
+
+  it('rejects owner reconfirmation when there is no newer latest accepted SUPPORTS revision', async () => {
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM business_blueprints") && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      }
+      if (sql.includes('FROM business_cbb_owner_reconfirmation_requests') && sql.includes('FOR UPDATE')) {
+        return { rows: [{
+          id: aclId, blueprint_id: blueprintId, blueprint_version_id: versionId,
+          staleness_review_id: edgeId, target_type: 'ENTITY', target_id: entityId,
+          owner_role_id: roleId, requested_by: 'b0000000-0000-4000-8000-000000000009',
+          status: 'PENDING', request_version: 1, last_evidence_at: '2026-12-01T00:00:00Z',
+          stale_after_days: 30,
+        }] };
+      }
+      if (sql.includes('SELECT id FROM business_entities')) return { rows: [{ id: entityId }] };
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('FROM tenant_memberships tm JOIN user_roles ur')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('FROM business_acl') && sql.includes('field_name IS NULL')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('FROM business_cbb_staleness_reviews') && sql.includes('FOR UPDATE')) {
+        return { rows: [{ id: edgeId, review_status: 'OPEN', review_version: 2, last_evidence_at: '2026-12-01T00:00:00Z' }] };
+      }
+      if (sql.includes('SELECT state,created_at::text AS created_at')) {
+        return { rows: [{ state: 'VERIFIED', created_at: '2025-11-01T00:00:00Z' }] };
+      }
+      if (sql.includes('FROM business_evidence_links l')) return { rows: [] };
+      throw new Error('Unexpected SQL in missing support test: ' + sql);
+    });
+    await expect(service.decideOwnerReconfirmationRequest(
+      { tenantId, factoryId, userId }, aclId,
+      { action: 'RECONFIRM', expected_request_version: 1, reason: 'The process was reviewed against current operating evidence.' },
+    )).rejects.toMatchObject({ response: expect.objectContaining({
+      code: 'CBB_STALENESS_RECONFIRM_REQUIRES_NEW_ACCEPTED_SUPPORT',
+    }) });
+    expect(assertCurrentAcceptedSupportingEvidence).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls.some(([sql]) => sql.includes('UPDATE business_cbb_staleness_reviews'))).toBe(false);
+    expect(recordWithClient).not.toHaveBeenCalled();
+  });
+
+  it('creates a versioned VERIFIED proposal rather than mutating a STALE graph target during owner reconfirmation', async () => {
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM business_blueprints") && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      }
+      if (sql.includes('FROM business_cbb_owner_reconfirmation_requests') && sql.includes('FOR UPDATE')) {
+        return { rows: [{
+          id: aclId, blueprint_id: blueprintId, blueprint_version_id: versionId,
+          staleness_review_id: edgeId, target_type: 'ENTITY', target_id: entityId,
+          owner_role_id: roleId, requested_by: 'b0000000-0000-4000-8000-000000000009',
+          status: 'PENDING', request_version: 1, last_evidence_at: '2026-11-01T00:00:00Z',
+          stale_after_days: 90,
+        }] };
+      }
+      if (sql.includes('SELECT id FROM business_entities')) return { rows: [{ id: entityId }] };
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('FROM tenant_memberships tm JOIN user_roles ur')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('FROM business_acl') && sql.includes('field_name IS NULL')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('FROM business_cbb_staleness_reviews') && sql.includes('FOR UPDATE')) {
+        return { rows: [{ id: edgeId, review_status: 'OPEN', review_version: 4, last_evidence_at: '2026-11-01T00:00:00Z' }] };
+      }
+      if (sql.includes('SELECT state,created_at::text AS created_at')) {
+        return { rows: [{ state: 'STALE', created_at: '2025-11-01T00:00:00Z' }] };
+      }
+      if (sql.includes('FROM business_evidence_links l')) {
+        return { rows: [{ evidence_id: '91000000-0000-4000-8000-000000000002', source_timestamp: '2026-12-20T00:00:00Z' }] };
+      }
+      if (sql.includes('INSERT INTO business_change_proposals')) {
+        return { rows: [{ id: '92000000-0000-4000-8000-000000000001' }] };
+      }
+      if (sql.includes('UPDATE business_cbb_staleness_reviews')) {
+        return { rows: [{ id: edgeId, review_status: 'RECONFIRMED', review_version: 5,
+          last_reconfirmed_at: '2026-12-27T00:00:00Z' }] };
+      }
+      if (sql.includes('UPDATE business_cbb_owner_reconfirmation_requests') && sql.includes("status='PENDING'")) {
+        return { rows: [{ id: aclId, status: 'RECONFIRMED', request_version: 2 }] };
+      }
+      if (sql.includes('UPDATE business_cbb_owner_reconfirmation_requests')) return { rows: [] };
+      if (sql.includes('INSERT INTO business_cbb_owner_reconfirmation_events')) return { rows: [] };
+      throw new Error('Unexpected SQL in stale-target reconfirmation test: ' + sql);
+    });
+    const result = await service.decideOwnerReconfirmationRequest(
+      { tenantId, factoryId, userId }, aclId,
+      { action: 'RECONFIRM', expected_request_version: 1, reason: 'New accepted evidence now supports this formerly stale target.' },
+    );
+    expect(result).toEqual(expect.objectContaining({ status: 'RECONFIRMED', proposalId: '92000000-0000-4000-8000-000000000001' }));
+    const proposalCall = query.mock.calls.find(([sql]) => sql.includes('INSERT INTO business_change_proposals'));
+    expect(proposalCall?.[0]).toContain("'SET_STATE','VERIFIED'");
+    expect(query.mock.calls.some(([sql]) => sql.includes('UPDATE business_entities'))).toBe(false);
+  });
+
+  it('converts a confirmed stale finding into a versioned SET_STATE proposal, not an in-place graph mutation', async () => {
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM business_cbb_staleness_reviews WHERE id=$1')) {
+        return { rows: [{ id: aclId, blueprint_id: blueprintId, blueprint_version_id: versionId,
+          target_type: 'ENTITY', target_id: entityId, review_status: 'OPEN',
+          review_version: 2, last_evidence_at: '2026-01-01T00:00:00Z' }] };
+      }
+      if (sql.includes('SELECT id::text AS id,current_version_id::text AS current_version_id')
+          && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId, current_version_id: versionId }] };
+      }
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('SELECT role_id::text AS role_id,field_name,access_level')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id FROM business_acl')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id,field_name,access_level')) return { rows: [] };
+      if (sql.includes('INSERT INTO business_change_proposals')) {
+        return { rows: [{ id: '90000000-0000-4000-8000-000000000001' }] };
+      }
+      if (sql.includes('UPDATE business_cbb_staleness_reviews')) {
+        return { rows: [{ id: aclId, review_status: 'MARKED_STALE', review_version: 3,
+          reviewed_at: '2026-10-19T00:00:00Z' }] };
+      }
+      if (sql.includes('UPDATE business_cbb_owner_reconfirmation_requests')) return { rows: [] };
+      throw new Error('Unexpected SQL in stale review decision test: ' + sql);
+    });
     const result = await service.decideStaleness(
       { tenantId, factoryId, userId },
       aclId,
@@ -353,10 +719,12 @@ describe('CbbGovernanceService', () => {
 
     expect(result.review_status).toBe('MARKED_STALE');
     expect(result.proposalId).toBe('90000000-0000-4000-8000-000000000001');
-    expect(query.mock.calls[5]?.[0]).toContain("'SET_STATE','STALE'");
-    expect(query.mock.calls[5]?.[1]).toContain(JSON.stringify({
+    const proposalCall = query.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO business_change_proposals'));
+    expect(proposalCall?.[0]).toContain("'SET_STATE','STALE'");
+    expect(proposalCall?.[1]).toContain(JSON.stringify({
       state: 'STALE', stalenessReviewId: aclId, lastEvidenceAt: '2026-01-01T00:00:00Z',
     }));
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('owner_notification_event_id=CASE WHEN owner_notification_status='))).toBe(true);
     expect(recordWithClient).toHaveBeenCalledWith(client, expect.objectContaining({
       action: 'MARK_STALE',
       payload: expect.objectContaining({ proposalId: result.proposalId }),
@@ -691,7 +1059,7 @@ describe('CbbGovernanceService', () => {
       if (sql.includes('SELECT b.id::text AS blueprint_id,b.current_version_id::text AS version_id')) {
         return { rows: [{ blueprint_id: blueprintId, version_id: versionId }] };
       }
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3 AND target_id=ANY($4::uuid[])')) {
         return { rows: [] };
       }
@@ -728,7 +1096,7 @@ describe('CbbGovernanceService', () => {
       if (sql.includes('SELECT b.id::text AS blueprint_id,b.current_version_id::text AS version_id')) {
         return { rows: [{ blueprint_id: blueprintId, version_id: versionId }] };
       }
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3 AND target_id=ANY($4::uuid[])')) {
         if (values[2] === 'TERM') {
           return { rows: [{
@@ -802,7 +1170,7 @@ describe('CbbGovernanceService', () => {
       if (sql.includes('SELECT id::text AS blueprint_id,current_version_id::text AS version_id FROM business_blueprints')) {
         return { rows: [{ blueprint_id: blueprintId, version_id: versionId }] };
       }
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3 AND target_id=ANY($4::uuid[])')) {
         return { rows: [] };
       }
@@ -846,7 +1214,7 @@ describe('CbbGovernanceService', () => {
     const exceptionId = 'e6000000-0000-4000-8000-000000000001';
     query.mockImplementation(async (sql: string) => {
       if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId, version_id: versionId }] };
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3 AND target_id=ANY($4::uuid[])')) return { rows: [] };
       if (sql.includes('FROM business_entities e')) return { rows: [
         { id: entityId, name: 'Supplier', entity_type: 'VENDOR', state: 'VERIFIED', target_type: 'ENTITY' },
@@ -881,7 +1249,7 @@ describe('CbbGovernanceService', () => {
     const hiddenEndpointId = 'e0000000-0000-4000-8000-000000000099';
     query.mockImplementation(async (sql: string) => {
       if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId, version_id: versionId }] };
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3 AND target_id=ANY($4::uuid[])')) return { rows: [] };
       if (sql.includes('FROM business_entities e')) return { rows: [{
         id: entityId, name: 'Visible supplier', entity_type: 'VENDOR', state: 'VERIFIED',
@@ -901,7 +1269,7 @@ describe('CbbGovernanceService', () => {
   it('does not enumerate child targets when the active blueprint is hidden by blueprint ACL', async () => {
     query.mockImplementation(async (sql: string, values?: unknown[]) => {
       if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId, version_id: versionId }] };
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3 AND target_id=ANY($4::uuid[])')) {
         return values?.[2] === 'BLUEPRINT' ? { rows: [{
           role_id: roleId, target_type: 'BLUEPRINT', target_id: blueprintId, field_name: null, access_level: 'READ',
@@ -918,7 +1286,7 @@ describe('CbbGovernanceService', () => {
     const termId = 'e5000000-0000-4000-8000-000000000001';
     query.mockImplementation(async (sql: string, values?: unknown[]) => {
       if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId, version_id: versionId }] };
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3 AND target_id=ANY($4::uuid[])')) {
         if (values?.[2] === 'ENTITY') return { rows: [{
           role_id: roleId, target_type: 'ENTITY', target_id: entityId, field_name: null, access_level: 'READ',
@@ -943,7 +1311,7 @@ describe('CbbGovernanceService', () => {
   it('returns allow-listed INTERNAL and reviewer-scoped RESTRICTED review events without raw payloads', async () => {
     query.mockImplementation(async (sql: string, values?: unknown[]) => {
       if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId }] };
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3')) return { rows: [] };
       if (sql.includes('FROM audit_events')) {
         expect(values?.[0]).toBe(tenantId);
@@ -976,7 +1344,7 @@ describe('CbbGovernanceService', () => {
   it('filters target-specific audit events through active user object ACL', async () => {
     query.mockImplementation(async (sql: string, values?: unknown[]) => {
       if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId }] };
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3')) {
         return values?.[2] === 'ENTITY' ? { rows: [{
           role_id: roleId, target_type: 'ENTITY', target_id: entityId, field_name: null, access_level: 'READ',
@@ -1001,7 +1369,7 @@ describe('CbbGovernanceService', () => {
   it('projects useful access and terminology fields without returning the raw ACL payload', async () => {
     query.mockImplementation(async (sql: string, values?: unknown[]) => {
       if (sql.includes('FROM business_blueprints')) return { rows: [{ id: blueprintId }] };
-      if (sql.includes('SELECT DISTINCT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
       if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3')) return { rows: [] };
       if (sql.includes('FROM audit_events')) return { rows: [{
         id: '85000000-0000-4000-8000-000000000001', actor_user_id: userId,
@@ -1060,5 +1428,203 @@ describe('CbbGovernanceService', () => {
     }));
     expect(transaction).toHaveBeenCalledTimes(1);
   });
+
+
+  it('lists only visible current-version owner reconfirmation tasks and preserves non-actionable UNASSIGNED work', async () => {
+    const ownerRequestId = '94000000-0000-4000-8000-000000000001';
+    const unassignedRequestId = '94000000-0000-4000-8000-000000000002';
+    const requesterId = '94000000-0000-4000-8000-000000000003';
+    query.mockImplementation(async (sql: string, values?: unknown[]) => {
+      if (sql.includes("SELECT id::text AS id FROM business_blueprints") && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId }] };
+      }
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) {
+        return { rows: [{ role_id: roleId }] };
+      }
+      if (sql.includes('SELECT role_id::text AS role_id,target_type,target_id::text AS target_id,field_name,access_level')) {
+        if (values?.[2] === 'BLUEPRINT') {
+          return { rows: [{ role_id: roleId, target_type: 'BLUEPRINT', target_id: blueprintId,
+            field_name: null, access_level: 'OWNER' }] };
+        }
+        if (values?.[2] === 'PROCESS') {
+          return { rows: [
+            { role_id: roleId, target_type: 'PROCESS', target_id: entityId, field_name: null, access_level: 'OWNER' },
+            { role_id: roleId, target_type: 'PROCESS', target_id: secondEntityId, field_name: null, access_level: 'OWNER' },
+          ] };
+        }
+        return { rows: [] };
+      }
+      if (sql.includes('FROM business_cbb_owner_reconfirmation_requests req')) {
+        return { rows: [
+          {
+            id: ownerRequestId, target_type: 'PROCESS', target_id: entityId,
+            status: 'PENDING', request_version: 1, owner_role_id: roleId,
+            requested_by: requesterId, can_decide: true,
+          },
+          {
+            id: unassignedRequestId, target_type: 'PROCESS', target_id: secondEntityId,
+            status: 'UNASSIGNED', request_version: 1, owner_role_id: null,
+            requested_by: requesterId, can_decide: false,
+          },
+        ] };
+      }
+      throw new Error('Unexpected SQL in CBB owner inbox listing test: ' + sql);
+    });
+
+    const items = await service.listStalenessOwnerInbox({ tenantId, factoryId, userId });
+
+    expect(items.map((item) => ({ id: item.id, status: item.status, can_decide: item.can_decide }))).toEqual([
+      { id: ownerRequestId, status: 'PENDING', can_decide: true },
+      { id: unassignedRequestId, status: 'UNASSIGNED', can_decide: false },
+    ]);
+    const inboxSql = query.mock.calls.find(([sql]) => String(sql).includes('FROM business_cbb_owner_reconfirmation_requests req'))?.[0] as string;
+    expect(inboxSql).toContain('b.current_version_id=req.blueprint_version_id');
+    expect(inboxSql).toContain("sr.review_status='OPEN'");
+    expect(inboxSql).toContain("req.requested_by<>$3");
+    expect(inboxSql).toContain('ur.role_id=req.owner_role_id');
+    expect(inboxSql).toContain("acl.access_level='OWNER'");
+    expect(inboxSql).toContain("req.status='UNASSIGNED'");
+    expect(inboxSql).toContain('LIMIT 200');
+  });
+
+  it('fails closed and does not query owner reconfirmation requests when the active Blueprint is hidden', async () => {
+    query.mockImplementation(async (sql: string, values?: unknown[]) => {
+      if (sql.includes("SELECT id::text AS id FROM business_blueprints") && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId }] };
+      }
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [] };
+      if (sql.includes('SELECT role_id::text AS role_id,target_type,target_id::text AS target_id,field_name,access_level')) {
+        if (values?.[2] === 'BLUEPRINT') return { rows: [{
+          role_id: 'a1000000-0000-4000-8000-000000000099',
+          target_type: 'BLUEPRINT',
+          target_id: blueprintId,
+          field_name: null,
+          access_level: 'OWNER',
+        }] };
+        return { rows: [] };
+      }
+      throw new Error('Unexpected SQL in hidden Blueprint owner inbox test: ' + sql);
+    });
+
+    await expect(service.listStalenessOwnerInbox({ tenantId, factoryId, userId })).resolves.toEqual([]);
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('FROM business_cbb_owner_reconfirmation_requests req'))).toBe(false);
+  });
+
+
+
+  it('lists allow-listed, paginated staleness review history for a visible target in the active blueprint', async () => {
+    const reviewId = '97000000-0000-4000-8000-000000000001';
+    const historyRows = [
+      {
+        id: '97100000-0000-4000-8000-000000000002', review_id: reviewId,
+        review_version: 2, action: 'REFRESHED', from_status: 'OPEN', to_status: 'OPEN',
+        target_type: 'PROCESS', target_id: entityId, actor_user_id: userId,
+        reason: 'Freshness policy was refreshed without changing the review status.',
+        created_at: '2026-12-28T10:00:00.000Z', last_evidence_at: '2026-12-27T10:00:00.000Z',
+        stale_threshold_days: '90', last_policy_version: '2', last_reconfirmed_at: null,
+      },
+      {
+        id: '97100000-0000-4000-8000-000000000001', review_id: reviewId,
+        review_version: 1, action: 'OPENED', from_status: null, to_status: 'OPEN',
+        target_type: 'PROCESS', target_id: entityId, actor_user_id: userId,
+        reason: 'Initial freshness review.',
+        created_at: '2026-12-27T10:00:00.000Z', last_evidence_at: null,
+        stale_threshold_days: '90', last_policy_version: '1', last_reconfirmed_at: null,
+      },
+    ];
+    query.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM business_blueprints") && sql.includes("status='ACTIVE'")) {
+        return { rows: [{ id: blueprintId }] };
+      }
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3')) {
+        return { rows: [] };
+      }
+      if (sql.includes('FROM business_cbb_staleness_reviews sr')) {
+        expect(sql).toContain("b.status='ACTIVE'");
+        return { rows: [{ id: reviewId, blueprint_id: blueprintId,
+          blueprint_version_id: versionId, target_type: 'PROCESS', target_id: entityId }] };
+      }
+      if (sql.includes('FROM business_cbb_staleness_review_history h')) {
+        expect(sql).toContain("h.snapshot->>'last_evidence_at'");
+        expect(sql).toContain('ORDER BY h.review_version DESC');
+        return { rows: historyRows };
+      }
+      throw new Error('Unexpected SQL in staleness review history listing test: ' + sql);
+    });
+    const result = await service.listStalenessReviewHistory(
+      tenantId, factoryId, userId, reviewId, { limit: 1, offset: 0 },
+    );
+    expect(result).toMatchObject({ limit: 1, offset: 0, has_more: true });
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]).toMatchObject({
+      action: 'REFRESHED', review_version: 2, from_status: 'OPEN', to_status: 'OPEN',
+      target_type: 'PROCESS', target_id: entityId, last_policy_version: '2',
+    });
+    expect(result.items[0]).not.toHaveProperty('snapshot');
+    const historyCall = query.mock.calls.find(([sql]) =>
+      String(sql).includes('FROM business_cbb_staleness_review_history h'));
+    expect(historyCall?.[1]).toEqual([tenantId, factoryId, reviewId, 2, 0]);
+  });
+
+  it('does not query staleness history when its target is hidden by an explicit object ACL', async () => {
+    const reviewId = '97000000-0000-4000-8000-000000000001';
+    query.mockImplementation(async (sql: string, values?: unknown[]) => {
+      if (sql.includes("FROM business_blueprints") && sql.includes("status='ACTIVE'")) return { rows: [{ id: blueprintId }] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3')) {
+        if (values?.[2] === 'PROCESS') return { rows: [{ target_id: entityId, target_type: 'PROCESS',
+          role_id: 'a0000000-0000-0000-0000-000000000099', field_name: null, access_level: 'READ' }] };
+        return { rows: [] };
+      }
+      if (sql.includes('FROM business_cbb_staleness_reviews sr')) return { rows: [{
+        id: reviewId, blueprint_id: blueprintId, blueprint_version_id: versionId,
+        target_type: 'PROCESS', target_id: entityId,
+      }] };
+      throw new Error('History must not be read for a hidden target: ' + sql);
+    });
+    await expect(service.listStalenessReviewHistory(tenantId, factoryId, userId, reviewId))
+      .rejects.toBeInstanceOf(NotFoundException);
+    expect(query.mock.calls.some(([sql]) =>
+      String(sql).includes('FROM business_cbb_staleness_review_history h'))).toBe(false);
+  });
+
+  it('validates staleness history UUID and pagination before database access', async () => {
+    const reviewId = '97000000-0000-4000-8000-000000000001';
+    await expect(service.listStalenessReviewHistory(tenantId, factoryId, userId, 'not-a-uuid'))
+      .rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.listStalenessReviewHistory(tenantId, factoryId, userId, reviewId, { limit: 101 }))
+      .rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.listStalenessReviewHistory(tenantId, factoryId, userId, reviewId, { offset: 10001 }))
+      .rejects.toBeInstanceOf(BadRequestException);
+    expect(query).not.toHaveBeenCalled();
+  });
+
+
+
+  it('does not query staleness history when its Blueprint is hidden even if its target is readable', async () => {
+    const reviewId = '97000000-0000-4000-8000-000000000001';
+    query.mockImplementation(async (sql: string, values?: unknown[]) => {
+      if (sql.includes('FROM business_cbb_staleness_reviews sr')) return { rows: [{
+        id: reviewId, blueprint_id: blueprintId, blueprint_version_id: versionId,
+        target_type: 'PROCESS', target_id: entityId,
+      }] };
+      if (sql.includes('SELECT ur.role_id::text AS role_id')) return { rows: [{ role_id: roleId }] };
+      if (sql.includes('FROM business_acl WHERE tenant_id=$1 AND factory_id=$2 AND target_type=$3')) {
+        if (values?.[2] === 'BLUEPRINT') return { rows: [{
+          target_id: blueprintId, target_type: 'BLUEPRINT',
+          role_id: 'a0000000-0000-0000-0000-000000000099',
+          field_name: null, access_level: 'READ',
+        }] };
+        return { rows: [] };
+      }
+      throw new Error('History must not be read for a hidden Blueprint: ' + sql);
+    });
+    await expect(service.listStalenessReviewHistory(tenantId, factoryId, userId, reviewId))
+      .rejects.toBeInstanceOf(NotFoundException);
+    expect(query.mock.calls.some(([sql]) =>
+      String(sql).includes('FROM business_cbb_staleness_review_history h'))).toBe(false);
+  });
+
 
 });

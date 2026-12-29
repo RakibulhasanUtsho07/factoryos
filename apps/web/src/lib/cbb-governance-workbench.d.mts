@@ -66,6 +66,10 @@ export interface CbbGovernanceClient {
   createEvidenceLink(input: CbbCreateEvidenceLinkInput): Promise<unknown>;
   listConflicts(query?: CbbConflictQuery): Promise<unknown>;
   listStaleness(): Promise<unknown>;
+  getStalenessReviewHistory(input: { reviewId: string; limit?: number; offset?: number }): Promise<unknown>;
+  listStalenessPolicies(): Promise<unknown>;
+  updateStalenessPolicy(input: CbbUpdateStalenessPolicyInput): Promise<unknown>;
+  listStalenessOwnerInbox(): Promise<unknown>;
   listRollbackHistory(): Promise<unknown>;
   listRollbackRequests(): Promise<unknown>;
   createRollbackRequest(input: CbbCreateRollbackRequestInput): Promise<unknown>;
@@ -75,8 +79,9 @@ export interface CbbGovernanceClient {
   createBusinessFeedback(input: CbbCreateBusinessFeedbackInput): Promise<unknown>;
   getConflictHistory(input: CbbConflictHistoryQuery): Promise<unknown>;
   decideConflict(input: CbbDecideConflictInput): Promise<unknown>;
-  scanStaleness(input: CbbScanStalenessInput): Promise<unknown>;
+  scanStaleness(): Promise<unknown>;
   decideStaleness(input: CbbDecideStalenessInput): Promise<unknown>;
+  decideStalenessOwnerTask(input: CbbDecideOwnerReconfirmationInput): Promise<unknown>;
   resolveTerminology(input: CbbResolveTerminologyInput): Promise<unknown>;
   createTerminologyAlias(input: CbbCreateTerminologyAliasInput): Promise<unknown>;
   decideTerminologyAlias(input: CbbDecideTerminologyAliasInput): Promise<unknown>;
@@ -179,7 +184,7 @@ export const cbbEvidenceVisibilities: readonly CbbEvidenceVisibility[];
 
 
 export type CbbConflictAction = "RESOLVE" | "DISMISS";
-export type CbbStalenessAction = "MARK_STALE" | "RECONFIRM" | "DISMISS";
+export type CbbStalenessAction = "MARK_STALE" | "DISMISS";
 export type CbbTerminologyAliasAction = "VERIFY" | "MARK_STALE";
 export type CbbImpactSourceType = Exclude<CbbTargetType, "BLUEPRINT">;
 export type CbbImpactTargetType =
@@ -197,7 +202,13 @@ export interface CbbDecideConflictInput {
   resolutionReference: string;
   resolutionEvidenceId?: string;
 }
-export interface CbbScanStalenessInput { thresholdDays: number }
+export interface CbbUpdateStalenessPolicyInput { targetType: CbbImpactSourceType; staleAfterDays: number }
+export interface CbbDecideOwnerReconfirmationInput {
+  requestId: string;
+  action: "RECONFIRM" | "MARK_STALE";
+  expectedRequestVersion: number;
+  reason: string;
+}
 export interface CbbDecideStalenessInput {
   reviewId: string;
   action: CbbStalenessAction;

@@ -18,3 +18,11 @@ export class EhsLifecycleNotificationConsumer implements OutboxConsumer {
   constructor(private readonly inbox:NotificationInboxService){}
   consume(event:OutboxEvent){return this.inbox.enqueueEhsLifecycle(event);}
 }
+
+@Injectable()
+export class CbbStalenessNotificationConsumer implements OutboxConsumer {
+  readonly consumerName='cbb-staleness-owner-reconfirm-inbox-v1';
+  readonly eventType='CBB.STALENESS_RECONFIRM_REQUESTED';
+  constructor(private readonly inbox:NotificationInboxService){}
+  consume(event:OutboxEvent){return this.inbox.enqueueCbbStaleness(event);}
+}

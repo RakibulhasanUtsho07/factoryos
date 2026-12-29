@@ -24,6 +24,16 @@ export class NotificationsController {
     return this.service.listInbox(this.context(req),limit===undefined?undefined:Number(limit),status);
   }
 
+  @Get(':notificationId/history')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('notifications.inbox.read')
+  @RequireFactoryScope()
+  listHistory(@Req() req:NotificationRequest,@Param('notificationId',new ParseUUIDPipe()) id:string,
+    @Query('limit') limit?:string,@Query('offset') offset?:string){
+    return this.service.listHistory(this.context(req),id,limit===undefined?undefined:Number(limit),
+      offset===undefined?undefined:Number(offset));
+  }
+
   @Post(':notificationId/acknowledge')
   @UseGuards(PermissionGuard)
   @RequirePermission('notifications.inbox.manage')

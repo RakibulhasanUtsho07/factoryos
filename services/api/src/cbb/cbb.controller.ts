@@ -6,6 +6,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Put,
   Query,
   Req,
   UnauthorizedException,
@@ -59,13 +60,15 @@ import {
   DecideCbbRollbackRequestDto,
   CreateCbbTerminologyAliasDto,
   DecideCbbStalenessDto,
+  DecideCbbOwnerReconfirmationDto,
+  UpdateCbbStalenessPolicyDto,
   DecideCbbTerminologyAliasDto,
   GrantCbbAccessDto,
   ImpactTraceQueryDto,
   ResolveCbbTerminologyQueryDto,
   RollbackCbbVersionDto,
-  ScanCbbStalenessDto,
   ListCbbAuditQueryDto,
+  ListCbbStalenessHistoryQueryDto,
 } from './dto/cbb-governance.dto';
 import {
   CreateCbbEvidenceDto,
@@ -658,12 +661,60 @@ export class CbbController {
     return this.cbbGovernanceService.listStaleness(tenantId, factoryId, userId);
   }
 
+
+  @Get('staleness/:reviewId/history')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.read')
+  @RequireFactoryScope()
+  async listCbbStalenessReviewHistory(
+    @Req() request: FactoryOsRequest,
+    @Param('reviewId', new ParseUUIDPipe()) reviewId: string,
+    @Query() query: ListCbbStalenessHistoryQueryDto,
+  ) {
+    const { tenantId, factoryId, userId } = this.getAuthenticatedFactoryContext(request);
+    return this.cbbGovernanceService.listStalenessReviewHistory(
+      tenantId, factoryId, userId, reviewId,
+      { limit: query.limit, offset: query.offset },
+    );
+  }
+
+  @Get('staleness/policies')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.read')
+  @RequireFactoryScope()
+  async listCbbStalenessPolicies(@Req() request: FactoryOsRequest) {
+    const { tenantId, factoryId, userId } = this.getAuthenticatedFactoryContext(request);
+    return this.cbbGovernanceService.listStalenessPolicies(tenantId, factoryId, userId);
+  }
+
+  @Put('staleness/policies/:targetType')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.review')
+  @RequireFactoryScope()
+  async updateCbbStalenessPolicy(
+    @Req() request: FactoryOsRequest,
+    @Param('targetType') targetType: string,
+    @Body() body: UpdateCbbStalenessPolicyDto,
+  ) {
+    return this.cbbGovernanceService.updateStalenessPolicy(
+      this.getAuthenticatedFactoryContext(request), targetType, body.stale_after_days,
+    );
+  }
+
+  @Get('staleness/owner-inbox')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.review')
+  @RequireFactoryScope()
+  async listCbbStalenessOwnerInbox(@Req() request: FactoryOsRequest) {
+    return this.cbbGovernanceService.listStalenessOwnerInbox(this.getAuthenticatedFactoryContext(request));
+  }
+
   @Post('staleness/scan')
   @UseGuards(PermissionGuard)
   @RequirePermission('ai.business.review')
   @RequireFactoryScope()
-  async scanCbbStaleness(@Req() request: FactoryOsRequest, @Body() body: ScanCbbStalenessDto) {
-    return this.cbbGovernanceService.scanStaleness(this.getAuthenticatedFactoryContext(request), body.threshold_days);
+  async scanCbbStaleness(@Req() request: FactoryOsRequest) {
+    return this.cbbGovernanceService.scanStaleness(this.getAuthenticatedFactoryContext(request));
   }
 
   @Post('staleness/:reviewId/decision')
@@ -678,7 +729,21 @@ export class CbbController {
     return this.cbbGovernanceService.decideStaleness(this.getAuthenticatedFactoryContext(request), reviewId, body);
   }
 
-  @Get('terminology')
+  @Post('staleness/owner-inbox/:requestId/decision')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.review')
+  @RequireFactoryScope()
+  async decideCbbOwnerReconfirmation(
+    @Req() request: FactoryOsRequest,
+    @Param('requestId', new ParseUUIDPipe()) requestId: string,
+    @Body() body: DecideCbbOwnerReconfirmationDto,
+  ) {
+    return this.cbbGovernanceService.decideOwnerReconfirmationRequest(
+      this.getAuthenticatedFactoryContext(request), requestId, body,
+    );
+  }
+
+    @Get('terminology')
   @UseGuards(PermissionGuard)
   @RequirePermission('ai.business.read')
   @RequireFactoryScope()

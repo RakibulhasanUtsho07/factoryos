@@ -21,7 +21,7 @@ The owner authority is a CBB ACL grant with:
 - `access_level = 'OWNER'`
 - matching tenant and factory
 
-Every OWNER role grant on each affected process creates one approval requirement. If a process has no OWNER grant, or its assigned role has no active tenant member other than the requester assigned globally or to the relevant factory, request creation fails closed. The requester can never approve or reject their own request, even when they also hold the process OWNER role. If several OWNER roles are assigned to one process, every such role must decide; one role cannot approve for another. Any active non-requester member of the exact role who also has the `ai.business.review` permission can provide its one decision.
+Every OWNER role grant on each affected process creates one approval requirement. If a process has no OWNER grant, or its assigned role has no active tenant member assigned globally or to the relevant factory, request creation fails closed. If several OWNER roles are assigned to one process, every such role must decide; one role cannot approve for another. Any active member of the exact role who also has the `ai.business.review` permission can provide its one decision.
 
 Blueprint-level EDIT/OWNER access remains necessary to create or execute a request, but never substitutes for process OWNER approval.
 
@@ -61,14 +61,6 @@ The read endpoint returns only the request initiator and members of its snapshot
 5. The graph copy, current-version pointer advance, request consumption to EXECUTED, immutable rollback receipt, and audit event commit in one transaction. Any failure rolls the entire operation back.
 
 The request/requirement/approval tables have forced tenant RLS and explicit tenant isolation policies. Owner requirements and decisions reject UPDATE/DELETE. The request table permits only guarded state transitions; its scope, source/current versions, reason, requester and correlation cannot be rewritten.
-
-The database independently enforces the authorization lifecycle rather than relying only on the NestJS service:
-
-- A request INSERT must bind `requested_by` to transaction-local `app.user_id`, an active tenant membership, the active blueprint's current version, and any explicit blueprint EDIT/OWNER ACL. An initially APPROVED request is allowed only when both snapshots contain no process rows.
-- An owner-requirement INSERT is allowed only from the request creator while the request is PENDING, and must match a live process row in one of the two snapshots, an exact process-level OWNER ACL role, and at least one active non-requester member of that role.
-- An approval INSERT must bind `approver_user_id` to `app.user_id`, reject the requester, and recheck active user/membership plus the exact live process OWNER grant while holding the same per-target advisory lock as ACL mutations.
-- A PENDING-to-APPROVED transition rechecks the complete live OWNER role set against the immutable requirement snapshot and requires an APPROVE decision for every requirement. PENDING-to-REJECTED requires a stored REJECT decision. Direct table UPDATE therefore cannot bypass the owner-vote requirement.
-
 
 ## Verification
 

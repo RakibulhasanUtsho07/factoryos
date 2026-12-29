@@ -130,6 +130,9 @@ interface EvidenceRow extends QueryResultRow {
   state: string;
   content_hash: string | null;
   visibility: string;
+  retrieval_relevance_factor?: number | string;
+  stale_supporting_target_count?: number | string;
+  freshness_status?: string;
 }
 
 interface ConflictRow extends QueryResultRow {
@@ -628,17 +631,126 @@ export class AiRuntimeService {
           e.confidence,
           e.state,
           e.content_hash,
-          e.visibility
+          e.visibility,
+          CASE
+            WHEN COALESCE(relevance.stale_count,0)>0 AND COALESCE(relevance.fresh_count,0)=0
+              THEN 0.25::float8
+            ELSE 1.0::float8
+          END AS retrieval_relevance_factor,
+          COALESCE(relevance.stale_count,0)::int AS stale_supporting_target_count,
+          CASE
+            WHEN COALESCE(relevance.stale_count,0)>0 AND COALESCE(relevance.fresh_count,0)=0
+              THEN 'REDUCED'
+            ELSE 'NORMAL'
+          END AS freshness_status
 
         FROM business_evidence e
+        LEFT JOIN LATERAL (
+          SELECT
+            COUNT(*) FILTER (WHERE sr.review_status IN ('OPEN','MARKED_STALE'))::int AS stale_count,
+            COUNT(*) FILTER (WHERE sr.id IS NULL OR sr.review_status NOT IN ('OPEN','MARKED_STALE'))::int AS fresh_count
+          FROM business_evidence_links l
+          JOIN business_evidence_review_decisions rd
+            ON rd.evidence_id=e.id AND rd.tenant_id=e.tenant_id AND rd.factory_id=e.factory_id
+           AND rd.revision_no=e.revision_no AND rd.source_type=e.source_type
+           AND rd.visibility=e.visibility AND rd.decision='ACCEPT'
+           AND rd.source_origin=CASE WHEN e.source_type='RESEARCH_DOCUMENT'
+             OR e.metadata->>'origin'='RESEARCH_SOURCE_DOCUMENT'
+             THEN 'RESEARCH_SOURCE_DOCUMENT' ELSE 'CBB_SOURCE' END
+          LEFT JOIN business_cbb_staleness_reviews sr
+            ON sr.tenant_id=l.tenant_id AND sr.factory_id=l.factory_id
+           AND sr.blueprint_id=l.blueprint_id AND sr.blueprint_version_id=l.blueprint_version_id
+           AND sr.target_type=l.target_type AND sr.target_id=l.target_id
+          WHERE l.evidence_id=e.id AND l.tenant_id=e.tenant_id AND l.factory_id=e.factory_id
+            AND l.blueprint_id=$4 AND l.blueprint_version_id=$5
+            AND l.link_type='SUPPORTS' AND e.state='PROPOSED'
+            AND e.source_key IS NOT NULL AND length(btrim(e.source_key))>0
+            AND NOT EXISTS (
+              SELECT 1 FROM business_evidence newer
+              WHERE newer.tenant_id=e.tenant_id AND newer.factory_id=e.factory_id
+                AND newer.source_key=e.source_key AND newer.revision_no>e.revision_no
+            )
+        ) relevance ON TRUE
 
         WHERE
           e.tenant_id = $1
           AND e.factory_id = $2
-          AND e.state = ANY($3::text[])
+          AND (
+            e.state = ANY($3::text[])
+            OR (
+              e.state = 'PROPOSED'
+              AND e.source_key IS NOT NULL
+              AND length(btrim(e.source_key)) > 0
+              AND NOT EXISTS (
+                SELECT 1 FROM business_evidence newer
+                WHERE newer.tenant_id=e.tenant_id AND newer.factory_id=e.factory_id
+                  AND newer.source_key=e.source_key AND newer.revision_no>e.revision_no
+              )
+              AND EXISTS (
+                SELECT 1
+                FROM business_evidence_review_decisions accepted
+                WHERE accepted.evidence_id=e.id
+                  AND accepted.tenant_id=e.tenant_id
+                  AND accepted.factory_id=e.factory_id
+                  AND accepted.revision_no=e.revision_no
+                  AND accepted.source_type=e.source_type
+                  AND accepted.visibility=e.visibility
+                  AND accepted.decision='ACCEPT'
+                  AND accepted.source_origin=CASE
+                    WHEN e.source_type='RESEARCH_DOCUMENT' OR e.metadata->>'origin'='RESEARCH_SOURCE_DOCUMENT'
+                    THEN 'RESEARCH_SOURCE_DOCUMENT' ELSE 'CBB_SOURCE' END
+                  AND (
+                    accepted.source_origin='CBB_SOURCE'
+                    OR (
+                      accepted.source_origin='RESEARCH_SOURCE_DOCUMENT'
+                      AND EXISTS (
+                        SELECT 1
+                        FROM research_sources rs
+                        JOIN research_source_documents doc
+                          ON doc.tenant_id=rs.tenant_id AND doc.source_id=rs.id
+                         AND doc.source_revision=rs.source_revision AND doc.rights_version=rs.rights_version
+                        JOIN research_source_document_content dc
+                          ON dc.tenant_id=doc.tenant_id AND dc.document_id=doc.id
+                        JOIN LATERAL (
+                          SELECT ac.id,ac.verification_status,ac.checked_by,
+                            ar.id AS review_id,ar.decision,ar.reviewed_by
+                          FROM research_source_authenticity_checks ac
+                          LEFT JOIN research_source_authenticity_reviews ar
+                            ON ar.tenant_id=ac.tenant_id AND ar.source_id=ac.source_id
+                           AND ar.authenticity_check_id=ac.id
+                          WHERE ac.tenant_id=rs.tenant_id AND ac.source_id=rs.id
+                            AND ac.source_revision=rs.source_revision AND ac.rights_version=rs.rights_version
+                          ORDER BY ac.checked_at DESC,ac.id DESC
+                          LIMIT 1
+                        ) latest_auth ON TRUE
+                        WHERE rs.id=NULLIF(e.metadata->>'researchSourceId','')::uuid
+                          AND rs.tenant_id=e.tenant_id AND rs.namespace='TENANT'
+                          AND rs.access_status='APPROVED'
+                          AND rs.license_status IN ('OPEN_ACCESS','LICENSED','USER_PROVIDED_AUTHORIZED')
+                          AND NULLIF(btrim(rs.rights_basis),'') IS NOT NULL
+                          AND rs.full_text_storage_allowed IS TRUE
+                          AND rs.source_revision=NULLIF(e.metadata->>'researchSourceRevision','')::integer
+                          AND rs.rights_version=NULLIF(e.metadata->>'researchRightsVersion','')::integer
+                          AND doc.id=NULLIF(e.metadata->>'researchDocumentId','')::uuid
+                          AND doc.storage_status='STORED'
+                          AND lower(doc.content_sha256)=lower(e.content_hash)
+                          AND lower(doc.content_sha256)=lower(e.metadata->'document'->>'contentSha256')
+                          AND lower(doc.extracted_text_sha256)=lower(e.metadata->'document'->>'extractedTextSha256')
+                          AND latest_auth.id=NULLIF(e.metadata->'authenticity'->>'checkId','')::uuid
+                          AND latest_auth.verification_status='VERIFIED'
+                          AND latest_auth.decision='ACCEPT'
+                          AND latest_auth.review_id IS NOT NULL
+                          AND latest_auth.checked_by IS DISTINCT FROM latest_auth.reviewed_by
+                      )
+                    )
+                  )
+              )
+            )
+          )
 
         ORDER BY
-          e.source_timestamp DESC,
+          retrieval_relevance_factor DESC,
+          e.source_timestamp DESC NULLS LAST,
           e.created_at DESC
 
         LIMIT 100
@@ -647,6 +759,8 @@ export class AiRuntimeService {
           tenantId,
           factoryId,
           allowedStates,
+          cbbModel.blueprint.id,
+          cbbModel.currentVersion.id,
         ],
         {
           tenantId,
@@ -699,6 +813,9 @@ export class AiRuntimeService {
             row.content_hash,
           visibility:
             row.visibility,
+          retrievalRelevanceFactor: Number(row.retrieval_relevance_factor ?? 1),
+          staleSupportingTargetCount: Number(row.stale_supporting_target_count ?? 0),
+          freshnessStatus: row.freshness_status ?? 'NORMAL',
         }),
       ),
     ];

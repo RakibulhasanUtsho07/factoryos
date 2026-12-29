@@ -142,8 +142,30 @@ BEGIN
     AND status='UNREAD' AND row_version=1;
   IF NOT FOUND OR NOT EXISTS(SELECT 1 FROM operational_notification_audit_events WHERE tenant_id=v_tenant
       AND factory_id=v_factory AND notification_id=v_notification AND action='ACKNOWLEDGED'
-      AND actor_user_id=v_actor AND to_status='ACKNOWLEDGED') THEN
-    RAISE EXCEPTION 'Notification acknowledgement did not preserve actor and transition audit';
+      AND notification_version=2 AND from_status='UNREAD' AND actor_user_id=v_actor AND to_status='ACKNOWLEDGED') THEN
+    RAISE EXCEPTION 'Notification acknowledgement did not preserve actor, version and transition audit';
+  END IF;
+  IF (SELECT count(*) FROM operational_notification_audit_events WHERE tenant_id=v_tenant
+      AND factory_id=v_factory AND notification_id=v_notification)<>2 THEN
+    RAISE EXCEPTION 'Notification audit history must contain exactly CREATED and ACKNOWLEDGED events';
+  END IF;
+  BEGIN
+    UPDATE operational_notification_audit_events SET reason='tampered'
+    WHERE tenant_id=v_tenant AND factory_id=v_factory AND notification_id=v_notification AND action='CREATED';
+    RAISE EXCEPTION 'Notification audit UPDATE unexpectedly succeeded';
+  EXCEPTION WHEN SQLSTATE '55000' THEN
+    NULL;
+  END;
+  BEGIN
+    DELETE FROM operational_notification_audit_events
+    WHERE tenant_id=v_tenant AND factory_id=v_factory AND notification_id=v_notification AND action='CREATED';
+    RAISE EXCEPTION 'Notification audit DELETE unexpectedly succeeded';
+  EXCEPTION WHEN SQLSTATE '55000' THEN
+    NULL;
+  END;
+  IF (SELECT count(*) FROM operational_notification_audit_events WHERE tenant_id=v_tenant
+      AND factory_id=v_factory AND notification_id=v_notification)<>2 THEN
+    RAISE EXCEPTION 'Append-only notification history changed after UPDATE/DELETE attempts';
   END IF;
 
   -- A below-threshold reading is normalized and audited but must not create an alert.
