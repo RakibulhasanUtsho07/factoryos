@@ -776,7 +776,7 @@ export class CbbChangeService {
             AND e.resource_id = f.id
             AND e.action = ANY($8::text[])
             AND NULLIF(e.payload->>'submitterResponse', '') IS NOT NULL
-          ORDER BY e.created_at DESC, e.id DESC
+          ORDER BY (e.payload->>'reviewVersion')::integer DESC, e.created_at DESC, e.id DESC
           LIMIT 1
         ) response ON TRUE
         WHERE f.tenant_id = $1
@@ -827,7 +827,7 @@ export class CbbChangeService {
         createdAt: row.created_at as string,
         reviewStatus: row.review_status ?? 'OPEN',
         reviewVersion: Number(row.review_version ?? 0),
-        submitterResponse: row.submitter_response,
+        submitterResponse: row.submitter_response ?? null,
       }));
 
     return {
@@ -905,6 +905,7 @@ export class CbbChangeService {
         ) response ON TRUE
         WHERE f.tenant_id = $1
           AND f.factory_id = $2
+          AND (f.created_by IS NULL OR f.created_by <> $7::uuid)
           AND ($3::varchar IS NULL OR COALESCE(review.action, 'OPEN') = $3)
       ),
       page AS (
