@@ -1,6 +1,6 @@
 \set ON_ERROR_STOP on
 
--- Run after migrations 245-247 when factoryos_app is provisioned after schema
+-- Run after migrations 245-249 when factoryos_app is provisioned after schema
 -- migration. The migration files grant the same permissions when the role
 -- already exists; this script is the explicit post-provisioning equivalent.
 DO $cbb_runtime_access$
@@ -37,8 +37,10 @@ BEGIN
      OR to_regclass('public.business_cbb_staleness_policies') IS NULL
      OR to_regclass('public.business_cbb_owner_reconfirmation_requests') IS NULL
      OR to_regclass('public.business_cbb_owner_reconfirmation_events') IS NULL
-     OR to_regclass('public.business_cbb_staleness_review_history') IS NULL THEN
-    RAISE EXCEPTION 'CBB_GOVERNANCE_MIGRATIONS_245_247_MUST_BE_APPLIED_FIRST';
+     OR to_regclass('public.business_cbb_staleness_review_history') IS NULL
+     OR to_regclass('public.business_feedback') IS NULL
+     OR NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version='249_cbb_feedback_append_only') THEN
+    RAISE EXCEPTION 'CBB_GOVERNANCE_MIGRATIONS_245_249_MUST_BE_APPLIED_FIRST';
   END IF;
 
   IF EXISTS (
@@ -51,7 +53,8 @@ BEGIN
       'public.business_cbb_staleness_policies'::regclass,
       'public.business_cbb_owner_reconfirmation_requests'::regclass,
       'public.business_cbb_owner_reconfirmation_events'::regclass,
-      'public.business_cbb_staleness_review_history'::regclass
+      'public.business_cbb_staleness_review_history'::regclass,
+      'public.business_feedback'::regclass
     )
       AND (c.relowner=v_app_role OR pg_has_role(v_app_role,c.relowner,'MEMBER'))
   ) THEN
@@ -78,6 +81,10 @@ BEGIN
 
   EXECUTE 'REVOKE ALL PRIVILEGES ON TABLE public.business_cbb_staleness_review_history FROM factoryos_app';
   EXECUTE 'GRANT SELECT ON TABLE public.business_cbb_staleness_review_history TO factoryos_app';
+
+  -- API feedback is read/insert only. DB triggers are a second fence.
+  EXECUTE 'REVOKE ALL PRIVILEGES ON TABLE public.business_feedback FROM factoryos_app';
+  EXECUTE 'GRANT SELECT,INSERT ON TABLE public.business_feedback TO factoryos_app';
 
   IF NOT has_table_privilege('factoryos_app','public.business_cbb_rollback_requests','SELECT')
      OR NOT has_table_privilege('factoryos_app','public.business_cbb_rollback_requests','INSERT')
@@ -113,7 +120,12 @@ BEGIN
      OR has_table_privilege('factoryos_app','public.business_cbb_staleness_review_history','INSERT')
      OR has_table_privilege('factoryos_app','public.business_cbb_staleness_review_history','UPDATE')
      OR has_table_privilege('factoryos_app','public.business_cbb_staleness_review_history','DELETE')
-     OR has_table_privilege('factoryos_app','public.business_cbb_staleness_review_history','TRUNCATE') THEN
+     OR has_table_privilege('factoryos_app','public.business_cbb_staleness_review_history','TRUNCATE')
+     OR NOT has_table_privilege('factoryos_app','public.business_feedback','SELECT')
+     OR NOT has_table_privilege('factoryos_app','public.business_feedback','INSERT')
+     OR has_table_privilege('factoryos_app','public.business_feedback','UPDATE')
+     OR has_table_privilege('factoryos_app','public.business_feedback','DELETE')
+     OR has_table_privilege('factoryos_app','public.business_feedback','TRUNCATE') THEN
     RAISE EXCEPTION 'CBB_GOVERNANCE_RUNTIME_PRIVILEGES_INVALID';
   END IF;
 END;
