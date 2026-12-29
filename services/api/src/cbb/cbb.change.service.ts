@@ -140,6 +140,9 @@ interface OwnFeedbackHistoryRow extends QueryResultRow {
   feedback_type: string | null;
   payload_json: Record<string, unknown> | null;
   created_at: string | null;
+  review_status: string | null;
+  review_version: string | number | null;
+  submitter_response: string | null;
   total_count: string | number;
 }
 
@@ -161,7 +164,7 @@ interface FeedbackReviewInboxRow extends QueryResultRow {
 }
 
 interface FeedbackReviewAuditRow extends QueryResultRow {
-  id: string;
+  id: string | null;
   action: string;
   actor_user_id: string | null;
   created_at: string;
@@ -846,7 +849,7 @@ export class CbbChangeService {
     this.validateUuid(actorUserId, 'actorUserId');
 
     const status = options.status === undefined || options.status === ''
-      ? null
+      ? 'OPEN'
       : this.normalizeRequiredString(options.status, 'status', 20).toUpperCase();
     if (status !== null && !['OPEN', ...FEEDBACK_REVIEW_STATUSES].includes(status)) {
       throw new BadRequestException('Feedback review status is invalid');
@@ -931,7 +934,7 @@ export class CbbChangeService {
       LEFT JOIN page ON TRUE
       ORDER BY page.created_at DESC NULLS LAST, page.id DESC NULLS LAST
       `,
-      [tenantId, factoryId, status, FEEDBACK_REVIEW_STATUSES, limit, offset],
+      [tenantId, factoryId, status, FEEDBACK_REVIEW_STATUSES, limit, offset, actorUserId],
       { tenantId, userId: actorUserId },
     );
 
