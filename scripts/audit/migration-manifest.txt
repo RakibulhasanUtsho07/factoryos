@@ -261,3 +261,4 @@ migrations/248_cbb_feedback_author_history.sql
 migrations/249_cbb_feedback_append_only.sql
 migrations/250_cbb_feedback_reviewed_erasure_adapter.sql
 migrations/251_cbb_feedback_preservation_attester_separation.sql
+migrations/252_cbb_feedback_review_decision_workflow.sql
