@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useFactoryOsSession } from "@/components/auth/factoryos-session-provider";
 import {
   buildOperationalNotificationAcknowledgementPayload,
   createOperationalNotificationClient,
   filterOperationalNotifications,
+  normalizeOperationalNotificationHistoryPage,
   normalizeOperationalNotificationRows,
   summarizeOperationalNotifications,
 } from "@/lib/operational-notification-workbench.mjs";
@@ -112,6 +113,12 @@ export default function NotificationInboxPage() {
   const [confirmAcknowledge, setConfirmAcknowledge] = useState(false);
   const [notice, setNotice] = useState<{ tone: "success" | "error"; message: string } | null>(null);
   const [latestReceipt, setLatestReceipt] = useState<unknown>(null);
+  const [historyItems, setHistoryItems] = useState<Row[]>([]);
+  const [historyPagination, setHistoryPagination] = useState({ limit: 50, offset: 0, total: 0, has_more: false });
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
 
   useEffect(() => {
     let live = true;
@@ -139,6 +146,34 @@ export default function NotificationInboxPage() {
     return () => { live = false; };
   }, [connected, canRead, client, activeFactoryId, statusFilter, refreshTick]);
 
+  useEffect(() => {
+    let live = true;
+    if (!connected || !canRead || !selectedId) {
+      setHistoryItems([]);
+      setHistoryPagination({ limit: 50, offset: 0, total: 0, has_more: false });
+      setHistoryError("");
+      setHistoryLoading(false);
+      return () => { live = false; };
+    }
+    setHistoryItems([]);
+    setHistoryLoading(true);
+    setHistoryError("");
+    void client.listHistory(selectedId, { limit: 50, offset: 0 })
+      .then((response) => {
+        if (!live) return;
+        const page = normalizeOperationalNotificationHistoryPage(response);
+        setHistoryItems(page.items.map(row));
+        setHistoryPagination(page.pagination);
+      })
+      .catch((cause) => {
+        if (live) setHistoryError(errorOf(cause));
+      })
+      .finally(() => {
+        if (live) setHistoryLoading(false);
+      });
+    return () => { live = false; };
+  }, [connected, canRead, client, activeFactoryId, selectedId, refreshTick]);
+
   const summary = useMemo(() => summarizeOperationalNotifications(notifications), [notifications]);
   const categories = useMemo(() => Array.from(new Set(notifications.map(getCategory))).sort(), [notifications]);
   const severities = useMemo(() => Array.from(new Set(notifications.map(getSeverity))).sort(), [notifications]);
@@ -151,6 +186,25 @@ export default function NotificationInboxPage() {
   const selectedVersion = selected ? getVersion(selected) : 0;
   const payload = selected?.payload ?? null;
   const cbbPayload = selected && getCategory(selected) === 'CBB_STALENESS' ? row(payload) : null;
+
+  async function loadOlderHistory() {
+    if (!selected || historyLoading || !historyPagination.has_more) return;
+    const notificationId = String(selected.id);
+    const offset = historyItems.length;
+    setHistoryLoading(true);
+    setHistoryError("");
+    try {
+      const response = await client.listHistory(notificationId, { limit: 50, offset });
+      if (selectedIdRef.current !== notificationId) return;
+      const page = normalizeOperationalNotificationHistoryPage(response);
+      setHistoryItems((current) => [...current, ...page.items.map(row)]);
+      setHistoryPagination(page.pagination);
+    } catch (cause) {
+      if (selectedIdRef.current === notificationId) setHistoryError(errorOf(cause));
+    } finally {
+      if (selectedIdRef.current === notificationId) setHistoryLoading(false);
+    }
+  }
 
   async function acknowledge(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -257,6 +311,29 @@ export default function NotificationInboxPage() {
                 <div className="rounded-lg bg-slate-50 p-3"><dt className="text-[10px] uppercase text-slate-500">Row version</dt><dd className="mt-1 text-xs font-semibold">{selectedVersion}</dd></div>
               </dl>
               {selected.acknowledged_at || selected.acknowledgedAt ? <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900"><p className="font-bold">Acknowledged</p><p className="mt-1">{formatDate(selected.acknowledged_at ?? selected.acknowledgedAt)}</p><p className="mt-1">Actor {valueOf(selected.acknowledged_by_user_id ?? selected.acknowledgedByUserId)}</p><p className="mt-1">Reason: {valueOf(selected.last_change_reason ?? selected.lastChangeReason)}</p></div> : null}
+              <section aria-label="Notification audit history" className="rounded-xl border border-slate-200 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold text-slate-900">Notification audit history</h3>
+                  <span className="text-[10px] text-slate-500">{historyPagination.total} recorded events</span>
+                </div>
+                {historyError ? <p role="alert" className="mt-2 text-xs text-rose-700">{historyError}</p> : null}
+                {historyLoading && !historyItems.length ? <p className="mt-3 text-xs text-slate-500">Loading immutable notification history…</p> : null}
+                {historyItems.length ? <ol className="mt-3 space-y-3 border-l border-slate-200 pl-4">
+                  {historyItems.map((entry, index) => <li key={valueOf(entry.id, String(index))} className="relative">
+                    <span className="absolute -left-[21px] top-1 size-2.5 rounded-full border-2 border-white bg-blue-600" />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] font-bold text-slate-900">{valueOf(entry.action, "EVENT")} · version {valueOf(entry.notification_version, "?")}</span>
+                      <span className="text-[10px] text-slate-500">{valueOf(entry.from_status, "—")} → {valueOf(entry.to_status, "—")}</span>
+                    </div>
+                    <p className="mt-1 text-[10px] text-slate-500">{formatDate(entry.created_at)}</p>
+                    {entry.actor_user_id ? <p className="mt-1 break-all text-[10px] text-slate-600">Actor {valueOf(entry.actor_user_id)}</p> : null}
+                    <p className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-5 text-slate-700">{valueOf(entry.reason, "No reason recorded.")}</p>
+                  </li>)}
+                </ol> : null}
+                {!historyLoading && !historyError && !historyItems.length ? <p className="mt-3 text-xs text-slate-500">No immutable history events are available for this notification.</p> : null}
+                {historyPagination.has_more ? <button type="button" className={SECONDARY + " mt-3"} disabled={historyLoading}
+                  onClick={() => void loadOlderHistory()}>{historyLoading ? "Loading…" : "Load older history"}</button> : null}
+              </section>
               {payload && typeof payload === "object" ? <details className="rounded-lg border border-slate-200 p-3"><summary className="cursor-pointer text-xs font-semibold text-blue-700">Source payload evidence</summary><pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-slate-950 p-3 text-[10px] leading-5 text-slate-100">{JSON.stringify(payload, null, 2)}</pre></details> : null}
             </div> : <Empty>Select a notification from the inbox to inspect its source and acknowledgement state.</Empty>}
           </Panel>

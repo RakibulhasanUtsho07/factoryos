@@ -53,6 +53,13 @@ async function installApiMocks(page, options = {}) {
     reviewHistoryRequests: [],
     notificationStatus: 'UNREAD',
     notificationAcknowledgements: [],
+    notificationHistoryRequests: [],
+    notificationHistory: [{
+      id: '88888888-8888-4888-8888-888888888881', notification_version: 1,
+      action: 'CREATED', from_status: null, to_status: 'UNREAD', actor_user_id: null,
+      reason: 'Operational notification queued from source event.',
+      correlation_id: '66666666-6666-4666-8666-666666666666', created_at: '2026-12-28T10:00:00.000Z',
+    }],
     inboxRequests: 0,
   };
 
@@ -118,12 +125,27 @@ async function installApiMocks(page, options = {}) {
         created_at: '2026-12-28T10:00:00.000Z', updated_at: '2026-12-28T12:00:00.000Z',
       }] : [] });
     }
+    if (method === 'GET' && path === API_BASE + '/notifications/' + NOTIFICATION_ID + '/history') {
+      const limit = Number(url.searchParams.get('limit') || 50);
+      const offset = Number(url.searchParams.get('offset') || 0);
+      state.notificationHistoryRequests.push({ limit: String(limit), offset: String(offset) });
+      const items = [...state.notificationHistory].sort((a, b) => b.notification_version - a.notification_version)
+        .slice(offset, offset + limit);
+      return jsonResponse(route, { items, pagination: { limit, offset, total: state.notificationHistory.length,
+        has_more: offset + items.length < state.notificationHistory.length } });
+    }
     if (method === 'POST' && path === API_BASE + '/notifications/' + NOTIFICATION_ID + '/acknowledge') {
       assert.deepEqual(body, {
         expected_version: 1,
         reason: 'Reviewed CBB owner notification; governance review will continue in the CBB workbench.',
       });
       state.notificationAcknowledgements.push(body);
+      state.notificationHistory.push({
+        id: '88888888-8888-4888-8888-888888888882', notification_version: 2,
+        action: 'ACKNOWLEDGED', from_status: 'UNREAD', to_status: 'ACKNOWLEDGED', actor_user_id: USER_ID,
+        reason: body.reason, correlation_id: '66666666-6666-4666-8666-666666666666',
+        created_at: '2026-12-28T12:00:00.000Z',
+      });
       state.notificationStatus = 'ACKNOWLEDGED';
       return jsonResponse(route, {
         id: NOTIFICATION_ID, status: 'ACKNOWLEDGED', row_version: 2,
@@ -308,6 +330,10 @@ async function runCbbNotificationInboxFlow(browser) {
     await page.getByRole('button', { name: /CBB evidence requires owner reconfirmation/ }).click();
     await page.getByText('PROCESS · ' + PROCESS_ID, { exact: true }).waitFor({ state: 'visible' });
     await page.getByRole('link', { name: 'Open CBB Governance', exact: true }).waitFor({ state: 'visible' });
+    await page.getByRole('heading', { name: 'Notification audit history' }).waitFor({ state: 'visible' });
+    await page.getByText('CREATED · version 1', { exact: true }).waitFor({ state: 'visible' });
+    assert.deepEqual(state.notificationHistoryRequests, [{ limit: '50', offset: '0' }],
+      'notification history must use bounded recipient-scoped pagination');
 
     const reason = 'Reviewed CBB owner notification; governance review will continue in the CBB workbench.';
     await page.getByLabel('Acknowledgement reason').fill(reason);
@@ -317,6 +343,9 @@ async function runCbbNotificationInboxFlow(browser) {
     await page.getByText('ACKNOWLEDGED', { exact: true }).first().waitFor({ state: 'visible' });
     await page.getByRole('button', { name: /CBB evidence requires owner reconfirmation/ })
       .getByText('ACKNOWLEDGED', { exact: true }).waitFor({ state: 'visible' });
+    await page.getByText('ACKNOWLEDGED · version 2', { exact: true }).waitFor({ state: 'visible' });
+    assert.ok(state.notificationHistoryRequests.length >= 2,
+      'acknowledgement must refresh the append-only notification audit timeline');
 
     assert.deepEqual(state.notificationAcknowledgements, [{ expected_version: 1, reason }],
       'CBB inbox acknowledgement must carry current row version and required audit reason');
@@ -344,6 +373,10 @@ async function runCbbNotificationReadOnlyFlow(browser) {
     await page.getByRole('link', { name: 'Notification Inbox', exact: true }).click();
     await page.getByRole('heading', { name: 'Notification Inbox' }).waitFor({ state: 'visible' });
     await page.getByRole('button', { name: /CBB evidence requires owner reconfirmation/ }).click();
+    await page.getByRole('heading', { name: 'Notification audit history' }).waitFor({ state: 'visible' });
+    await page.getByText('CREATED · version 1', { exact: true }).waitFor({ state: 'visible' });
+    assert.deepEqual(state.notificationHistoryRequests, [{ limit: '50', offset: '0' }],
+      'read-only recipients may inspect their own immutable notification history');
     await page.getByText('notifications.inbox.manage is required to acknowledge notifications.', { exact: true })
       .waitFor({ state: 'visible' });
     assert.equal(await page.getByRole('button', { name: 'Acknowledge notification', exact: true }).count(), 0,

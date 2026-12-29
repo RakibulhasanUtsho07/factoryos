@@ -39,6 +39,31 @@ export function buildOperationalNotificationInboxQuery(input = {}) {
   return "?" + params.toString();
 }
 
+export function buildOperationalNotificationHistoryQuery(input = {}) {
+  const limit = integer(input.limit ?? 50, "limit", 1, 100);
+  const offset = integer(input.offset ?? 0, "offset", 0, 10000);
+  return "?" + new URLSearchParams({ limit: String(limit), offset: String(offset) }).toString();
+}
+
+export function normalizeOperationalNotificationHistoryPage(value) {
+  const envelope = value && typeof value === "object" && value.data && typeof value.data === "object"
+    ? value.data : value;
+  const pagination = envelope && typeof envelope === "object" && envelope.pagination
+    && typeof envelope.pagination === "object" ? envelope.pagination : {};
+  return {
+    items: normalizeOperationalNotificationRows(envelope),
+    pagination: {
+      limit: Number.isSafeInteger(Number(pagination.limit)) && Number(pagination.limit) > 0
+        ? Number(pagination.limit) : 50,
+      offset: Number.isSafeInteger(Number(pagination.offset)) && Number(pagination.offset) >= 0
+        ? Number(pagination.offset) : 0,
+      total: Number.isSafeInteger(Number(pagination.total)) && Number(pagination.total) >= 0
+        ? Number(pagination.total) : 0,
+      has_more: pagination.has_more === true,
+    },
+  };
+}
+
 export function buildOperationalNotificationAcknowledgementPayload(input = {}) {
   return {
     expected_version: integer(input.expected_version, "expected_version", 1, 2_147_483_647),
@@ -82,6 +107,8 @@ export function createOperationalNotificationClient(request) {
   if (typeof request !== "function") throw new Error("An authenticated FactoryOS session request function is required.");
   return Object.freeze({
     listInbox: (input = {}) => request("/notifications/inbox" + buildOperationalNotificationInboxQuery(input)),
+    listHistory: (notificationId, input = {}) => request("/notifications/" + encodeURIComponent(uuid(notificationId, "notificationId"))
+      + "/history" + buildOperationalNotificationHistoryQuery(input)),
     acknowledge: (notificationId, body) => request("/notifications/" + encodeURIComponent(uuid(notificationId, "notificationId")) + "/acknowledge", {
       method: "POST",
       body,
