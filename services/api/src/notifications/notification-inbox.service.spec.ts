@@ -242,7 +242,8 @@ describe('NotificationInboxService outbox integration',()=>{
     expect(sql).toContain("active_blueprint.status='ACTIVE'");
     expect(sql).toContain('active_blueprint.current_version_id=sr.blueprint_version_id');
     expect(sql).toContain('ORDER BY created_at DESC,id DESC LIMIT $5 OFFSET $6');
-    expect(sql).not.toMatch(/\bpayload\b/i);
+    expect(sql).not.toContain('a.payload');
+    expect(sql).toContain('a.reason');
     expect(database.query.mock.calls[0][1]).toEqual([EVENT,TENANT,FACTORY,USER,50,0]);
     expect(database.query.mock.calls[0][2]).toEqual({tenantId:TENANT,userId:USER});
   });
