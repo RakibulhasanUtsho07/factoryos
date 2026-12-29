@@ -118,7 +118,8 @@ UPDATE factoryos_governance.tenant_relation_ownership_reviews
 SET evidence_detail = evidence_detail || ' Migration 251 requires the preserved-export attester to be distinct from the requester, independent reviewer and PostgreSQL executor; external propagation also requires a fourth independent actor.',
     reviewed_at = clock_timestamp()
 WHERE schema_name = 'public'
-  AND relation_name = 'business_feedback';
+  AND relation_name = 'business_feedback'
+  AND position('Migration 251 requires the preserved-export attester' IN evidence_detail) = 0;
 
 INSERT INTO schema_migrations(version, checksum)
 VALUES ('251_cbb_feedback_preservation_attester_separation', NULL)
