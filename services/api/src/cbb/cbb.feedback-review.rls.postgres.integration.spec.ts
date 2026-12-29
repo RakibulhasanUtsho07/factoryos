@@ -21,6 +21,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
   let reviewerRoleId: string;
   let feedbackId: string;
   let directFeedbackId: string;
+  let directSubjectId: string;
 
   beforeAll(async () => {
     adminPool = new Pool({ connectionString: process.env.TEST_ADMIN_DATABASE_URL });
@@ -46,6 +47,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
     reviewerRoleId = randomUUID();
     feedbackId = randomUUID();
     directFeedbackId = randomUUID();
+    directSubjectId = randomUUID();
 
     await adminPool.query(
       'INSERT INTO tenants (id,slug,name,status,timezone,default_locale) VALUES ($1,$2,$3,\'ACTIVE\',\'Asia/Dhaka\',\'en-BD\')',
@@ -94,7 +96,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
        ($1,$2,$3,'ENTITY',$4,'INCORRECT', '{"note":"Incorrect entity name"}'::jsonb,$5),
        ($6,$2,$3,'ENTITY',$7,'INCORRECT', '{"note":"Direct SQL transition fixture"}'::jsonb,$5)`,
       [feedbackId, tenantId, factoryId, randomUUID(), submitterId,
-        directFeedbackId, randomUUID()],
+        directFeedbackId, directSubjectId],
     );
   }, 60000);
 
@@ -218,7 +220,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
     const payload = {
       factoryId,
       subjectType: 'ENTITY',
-      subjectId: randomUUID(),
+      subjectId: directSubjectId,
       feedbackType: 'INCORRECT',
       status: 'IN_PROGRESS',
       reviewVersion: 1,
@@ -257,15 +259,22 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
       },
     );
 
-    await expect(database.transaction(async (client) => {
-      await client.query('DELETE FROM audit_events WHERE id=$1', [result.id]);
-    }, { tenantId, userId: reviewerId })).rejects.toThrow('CBB_FEEDBACK_REVIEW_EVENTS_ARE_APPEND_ONLY');
-
-    await expect(database.transaction(async (client) => {
-      await client.query(
-        `UPDATE audit_events SET payload=payload || '{"tampered":true}'::jsonb WHERE id=$1`,
-        [result.id],
-      );
-    }, { tenantId, userId: reviewerId })).rejects.toThrow('CBB_FEEDBACK_REVIEW_EVENTS_ARE_APPEND_ONLY');
+    const rejectPrivilegedMutation = async (statement: string) => {
+      const client = await adminPool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          "SELECT set_config('app.tenant_id',$1,true),set_config('app.user_id',$2,true)",
+          [tenantId, reviewerId],
+        );
+        await expect(client.query(statement, [result.id]))
+          .rejects.toThrow('CBB_FEEDBACK_REVIEW_EVENTS_ARE_APPEND_ONLY');
+      } finally {
+        await client.query('ROLLBACK').catch(() => undefined);
+        client.release();
+      }
+    };
+    await rejectPrivilegedMutation('DELETE FROM audit_events WHERE id=$1');
+    await rejectPrivilegedMutation(`UPDATE audit_events SET payload=payload || '{"tampered":true}'::jsonb WHERE id=$1`);
   }, 30000);
 });
