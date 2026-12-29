@@ -750,6 +750,8 @@ export class SaasTenantGovernanceExecutionService {
         table_exists: boolean;
         has_tenant_id: boolean;
         has_id: boolean;
+        has_factory_id: boolean;
+        has_traceability_composite_key: boolean;
         forced_rls: boolean;
         has_tenant_policy: boolean;
         deletion_guarded: boolean;
@@ -760,6 +762,21 @@ export class SaasTenantGovernanceExecutionService {
            (c.oid IS NOT NULL) AS table_exists,
            EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attname='tenant_id' AND a.attnum>0 AND NOT a.attisdropped) AS has_tenant_id,
            EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attname='id' AND a.attnum>0 AND NOT a.attisdropped) AS has_id,
+           EXISTS (
+             SELECT 1 FROM pg_attribute a
+             WHERE a.attrelid=c.oid AND a.attname='factory_id'
+               AND a.atttypid='uuid'::regtype AND a.attnum>0 AND NOT a.attisdropped
+           ) AS has_factory_id,
+           EXISTS (
+             SELECT 1
+             FROM pg_constraint pk
+             WHERE pk.conrelid=c.oid AND pk.contype='p'
+               AND (
+                 SELECT array_agg(a.attname::text ORDER BY key_column.ordinality)
+                 FROM unnest(pk.conkey) WITH ORDINALITY AS key_column(attnum, ordinality)
+                 JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=key_column.attnum
+               ) = ARRAY['tenant_id','factory_id']::text[]
+           ) AS has_traceability_composite_key,
            COALESCE(c.relrowsecurity AND c.relforcerowsecurity, false) AS forced_rls,
            EXISTS (
              SELECT 1 FROM pg_policy p
@@ -796,7 +813,21 @@ export class SaasTenantGovernanceExecutionService {
         [table, [...POLICY_TIME_COLUMNS]],
       );
       const row = meta.rows[0];
-      const safe = Boolean(row?.table_exists && row.has_tenant_id && row.has_id && row.forced_rls && row.has_tenant_policy);
+      // traceability_settings is the sole reviewed composite-key exception:
+      // migration 074 and the migration-215 adapter registry pin its exact
+      // (tenant_id, factory_id) UUID primary key. No other table may omit id.
+      const hasStableIdentity = Boolean(row?.has_id || (
+        table === 'traceability_settings'
+        && row?.has_factory_id
+        && row?.has_traceability_composite_key
+      ));
+      const safe = Boolean(
+        row?.table_exists
+        && row.has_tenant_id
+        && hasStableIdentity
+        && row.forced_rls
+        && row.has_tenant_policy,
+      );
       result.push({
         table,
         safe,

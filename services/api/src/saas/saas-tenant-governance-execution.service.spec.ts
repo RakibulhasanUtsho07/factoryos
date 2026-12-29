@@ -580,4 +580,49 @@ describe('SaasTenantGovernanceExecutionService', () => {
     )).toBe(false);
   });
 
+  it('accepts only traceability_settings exact composite key and rejects arbitrary no-id erasure targets', async () => {
+    clientQuery.mockImplementation(async (...args: unknown[]) => {
+      const sql = String(args[0]);
+      const values = Array.isArray(args[1]) ? args[1] as unknown[] : [];
+      if (sql.includes('FROM tenants')) return { rows: [{ id: tenant }] };
+      if (sql.includes('FROM saas_tenant_data_erasure_runs') && sql.includes('idempotency_key')) return { rows: [] };
+      if (sql.includes('FROM saas_tenant_data_erasure_requests') && sql.includes('FOR UPDATE')) return { rows: [erasureRow()] };
+      if (sql.includes('FROM saas_tenant_data_export_preservation_attestations')) return { rows: [{ id: 'preservation-evidence' }] };
+      if (sql.includes('FROM saas_tenant_data_legal_holds')) return { rows: [] };
+      if (sql.includes('has_tenant_policy')) {
+        const table = String(values[0]);
+        const noIdTable = table === 'traceability_settings' || table === 'business_feedback';
+        return { rows: [{
+          table_exists: true,
+          has_tenant_id: true,
+          has_id: !noIdTable,
+          has_factory_id: noIdTable,
+          has_traceability_composite_key: noIdTable,
+          forced_rls: true,
+          has_tenant_policy: true,
+          deletion_guarded: table === 'business_feedback',
+          feedback_erasure_guarded: table === 'business_feedback',
+          time_column: null,
+        }] };
+      }
+      if (sql.includes('SELECT COUNT(*)::text AS count')) {
+        return { rows: [{ count: sql.includes('public."business_feedback"') ? '1' : '0' }] };
+      }
+      throw new Error('unexpected query: ' + sql);
+    });
+
+    await expect(service.executeErasure(tenant, executor, erasureRequestId, {
+      expected_version: 2,
+      reason: 'Prove only the exact traceability composite-key exception is recognized',
+      idempotency_key: 'traceability-composite-key-exception-v1',
+    })).rejects.toBeInstanceOf(ConflictException);
+
+    const metadataQuery = clientQuery.mock.calls.find((call) =>
+      String(call[0]).includes('AS has_traceability_composite_key'),
+    );
+    expect(metadataQuery).toBeDefined();
+    expect(String(metadataQuery?.[0])).toContain("ARRAY['tenant_id','factory_id']::text[]");
+    expect(clientQuery.mock.calls.some((call) => String(call[0]).includes('WITH deleted AS'))).toBe(false);
+  });
+
 });
