@@ -95,7 +95,7 @@ async function installApiMocks(page, options = {}) {
         ? ['ai.business.read', 'notifications.inbox.read']
         : options.readOnly
           ? ['ai.business.read']
-          : ['ai.business.read', 'ai.business.review', 'notifications.inbox.read', 'notifications.inbox.manage'];
+          : ['ai.business.read', 'ai.business.review', 'ai.business.feedback', 'notifications.inbox.read', 'notifications.inbox.manage'];
       return jsonResponse(route, {
         user: { id: USER_ID, displayName: 'CBB Browser OWNER', email: 'cbb-owner@example.test' },
         tenant: { id: TENANT_ID, slug: 'cbb-browser-e2e', name: 'CBB Browser E2E', timezone: 'Asia/Dhaka', defaultLocale: 'en' },
@@ -496,6 +496,14 @@ async function runReadOnlyFlow(browser) {
       'a read-only user must not request the owner decision inbox',
     );
     assert.equal(state.requests.some((item) => item.method !== 'GET'), false, 'a read-only user must not mutate CBB');
+
+    await page.getByRole('button', { name: 'Feedback', exact: true }).click();
+    const feedbackHistoryButton = page.getByRole('button', { name: 'Load my feedback', exact: true });
+    assert.equal(await feedbackHistoryButton.isDisabled(), true,
+      'feedback history must remain unavailable without ai.business.feedback');
+    assert.equal(state.requests.some((item) => item.path === API_BASE + '/v1/business-model/feedback'), false,
+      'a read-only user must not request submitter feedback history');
+
     assertScopedRequests(state);
     assert.equal(pageErrors.length, 0);
   } finally {
