@@ -544,6 +544,43 @@ describe('SaasTenantGovernanceExecutionService', () => {
     );
   });
 
+  it.each(['reviewer', 'executor'] as const)(
+    'rejects CBB feedback erasure when the preservation attester is also the %s',
+    async (overlappingActor) => {
+      clientQuery.mockImplementation(async (...args: unknown[]) => {
+        const sql = String(args[0]);
+        const values = Array.isArray(args[1]) ? args[1] as unknown[] : [];
+        if (sql.includes('FROM tenants')) return { rows: [{ id: tenant }] };
+        if (sql.includes('FROM saas_tenant_data_erasure_runs') && sql.includes('idempotency_key')) return { rows: [] };
+        if (sql.includes('FROM saas_tenant_data_erasure_requests') && sql.includes('FOR UPDATE')) {
+          return { rows: [erasureRow()] };
+        }
+        if (sql.includes('FROM saas_tenant_data_export_preservation_attestations')) {
+          expect(values[4]).toEqual([requester, reviewer, executor]);
+          // A verifier who is the reviewer or executor is excluded by the SQL
+          // predicate; no attestation can satisfy the independent-role gate.
+          return { rows: [] };
+        }
+        throw new Error('unexpected query before attestation rejection: ' + sql);
+      });
+
+      await expect(service.executeErasure(tenant, executor, erasureRequestId, {
+        expected_version: 2,
+        reason: 'Require a preservation attester independent from the ' + overlappingActor,
+        idempotency_key: 'cbb-preservation-attester-' + overlappingActor,
+      })).rejects.toThrow(
+        'Independent preservation attestation must be separate from requester, reviewer and PostgreSQL executor',
+      );
+
+      expect(clientQuery.mock.calls.some((call) =>
+        String(call[0]).includes("SET status='EXECUTING'"),
+      )).toBe(false);
+      expect(clientQuery.mock.calls.some((call) =>
+        String(call[0]).includes('DELETE FROM public."business_feedback"'),
+      )).toBe(false);
+    },
+  );
+
   it('fails closed when CBB feedback rows exist but the exact reviewed DELETE trigger is absent', async () => {
     clientQuery.mockImplementation(async (...args: unknown[]) => {
       const sql = String(args[0]);

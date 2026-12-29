@@ -411,12 +411,19 @@ export class SaasTenantGovernanceExecutionService {
         const exportCheck = await client.query<{ id: string }>(
           `SELECT id::text AS id FROM saas_tenant_data_export_preservation_attestations
            WHERE tenant_id=$1 AND transfer_id=$2 AND transfer_version=$3
-             AND bundle_digest=$4 AND verified_by_user_id <> $5 FOR SHARE`,
+             AND bundle_digest=$4 AND verified_by_user_id <> ALL($5::uuid[])
+           FOR SHARE`,
           [tenantId, current.export_transfer_id, Number(current.export_transfer_version),
-            current.export_bundle_digest, current.requested_by_user_id],
+            current.export_bundle_digest, [
+              current.requested_by_user_id,
+              current.reviewed_by_user_id,
+              actorUserId,
+            ]],
         );
         if (!exportCheck.rows[0]) {
-          throw new ConflictException('Independent preservation attestation is no longer available');
+          throw new ConflictException(
+            'Independent preservation attestation must be separate from requester, reviewer and PostgreSQL executor',
+          );
         }
         const holdResult = await client.query<{ categories: SaasTransferDatasetCategory[] | string }>(
           "SELECT categories FROM saas_tenant_data_legal_holds WHERE tenant_id=$1 AND status='ACTIVE' FOR SHARE",

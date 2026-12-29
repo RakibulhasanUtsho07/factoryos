@@ -440,3 +440,20 @@ ROLLBACK;
 -- This contract proves generic DELETE still fails without a live approved
 -- erasure request context. The positive three-person lifecycle is exercised by
 -- the non-superuser SaasTenantRetention RLS integration test.
+
+
+-- The attester is independent from the requester, reviewer and executor.
+DO $business_feedback_preservation_attester_separation_contract$
+DECLARE
+  v_definition text := pg_get_functiondef(
+    'public.factoryos_cbb_guard_business_feedback_mutation()'::regprocedure
+  );
+BEGIN
+  IF position('pa.verified_by_user_id <> er.requested_by_user_id' IN v_definition)=0
+     OR position('pa.verified_by_user_id <> er.reviewed_by_user_id' IN v_definition)=0
+     OR position('pa.verified_by_user_id <> er.execution_started_by_user_id' IN v_definition)=0 THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_PRESERVATION_ATTESTER_ROLE_SEPARATION_GUARD_MISSING';
+  END IF;
+  RAISE NOTICE 'CBB feedback preservation attester/requester/reviewer/executor separation contract passed';
+END;
+$business_feedback_preservation_attester_separation_contract$;
