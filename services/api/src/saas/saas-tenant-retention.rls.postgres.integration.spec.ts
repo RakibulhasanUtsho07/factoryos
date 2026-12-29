@@ -251,18 +251,17 @@ postgresDescribe('SaaS tenant retention RLS (PostgreSQL integration)', () => {
   }, 60000);
 
 
-  it('deletes CBB feedback only inside its reviewed three-person BUSINESS_DATA erasure execution', async () => {
-    const identity = await createIdentity('cbb-feedback-reviewed-erasure');
-    // business_feedback has no factory FK; keep this fixture's factory
-    // scope isolated without creating additional BUSINESS_DATA rows.
+  async function createCbbFeedbackErasureFixture(label: string) {
+    const identity = await createIdentity(label);
+    // business_feedback has no factory FK; keep this fixture's factory scope
+    // isolated without creating additional BUSINESS_DATA rows.
     const factoryId = randomUUID();
-
     const feedbackId = randomUUID();
     await adminPool.query(
       `INSERT INTO business_feedback
        (id, tenant_id, factory_id, subject_type, subject_id, feedback_type, payload_json, created_by)
        VALUES ($1,$2,$3,'ENTITY',$4,'ERASURE_INTEGRATION',
-         '{"private_note":"must be removed by approved tenant erasure"}'::jsonb,$5)`,
+         '{"private_note":"must be removed only by an approved tenant erasure"}'::jsonb,$5)`,
       [feedbackId, identity.tenantId, factoryId, randomUUID(), identity.userId],
     );
 
@@ -281,12 +280,12 @@ postgresDescribe('SaaS tenant retention RLS (PostgreSQL integration)', () => {
       idempotency_key: 'cbb-feedback-export-attest-' + identity.tenantId,
     } as never);
 
-    async function createPrincipal(label: string) {
+    async function createPrincipal(principalLabel: string) {
       const userId = randomUUID();
       userIds.push(userId);
       await adminPool.query(
-        'INSERT INTO users (id, external_subject, email, display_name, status) VALUES ($1,$2,$3,$4,\'ACTIVE\')',
-        [userId, label + '-' + userId, label + '-' + userId + '@factoryos.test', label],
+        'INSERT INTO users (id, external_subject, email, display_name, status) VALUES ($1,$2,$3,$4,\\'ACTIVE\\')',
+        [userId, principalLabel + '-' + userId, principalLabel + '-' + userId + '@factoryos.test', principalLabel],
       );
       return userId;
     }
@@ -315,13 +314,6 @@ postgresDescribe('SaaS tenant retention RLS (PostgreSQL integration)', () => {
     } as never);
     erasureRequestIds.push(erasure.request.id);
 
-    // The runtime DELETE privilege alone cannot bypass the row trigger.
-    await expect(database.query(
-      'DELETE FROM business_feedback WHERE tenant_id=$1::uuid AND id=$2::uuid',
-      [identity.tenantId, feedbackId],
-      { tenantId: identity.tenantId, userId: independentExecutor },
-    )).rejects.toMatchObject({ code: '55000' });
-
     const reviewed = await retention.reviewErasureRequest(identity.tenantId, independentReviewer,
       erasure.request.requestId, {
         expected_version: 1,
@@ -330,11 +322,38 @@ postgresDescribe('SaaS tenant retention RLS (PostgreSQL integration)', () => {
       } as never);
     expect(reviewed.status).toBe('APPROVED');
 
-    const execution = await governance.executeErasure(identity.tenantId, independentExecutor,
-      erasure.request.requestId, {
+    return {
+      identity,
+      feedbackId,
+      requestId: erasure.request.requestId,
+      executorUserId: independentExecutor,
+    };
+  }
+
+  it('deletes CBB feedback only inside its reviewed three-person BUSINESS_DATA erasure execution', async () => {
+    const fixture = await createCbbFeedbackErasureFixture('cbb-feedback-reviewed-erasure');
+
+    // A different category's legal hold must not block BUSINESS_DATA erasure.
+    const unrelatedHold = await retention.createLegalHold(fixture.identity.tenantId, fixture.identity.userId, {
+      categories: ['AUDIT_LOG'],
+      case_reference: 'CBB-UNRELATED-HOLD-' + fixture.identity.tenantId.slice(0, 8),
+      reason: 'Preserve a separate audit category during feedback erasure acceptance',
+      idempotency_key: 'cbb-unrelated-hold-' + fixture.identity.tenantId,
+    } as never);
+    holdIds.push(unrelatedHold.hold.id);
+
+    // DELETE privilege alone cannot bypass the row trigger.
+    await expect(database.query(
+      'DELETE FROM business_feedback WHERE tenant_id=$1::uuid AND id=$2::uuid',
+      [fixture.identity.tenantId, fixture.feedbackId],
+      { tenantId: fixture.identity.tenantId, userId: fixture.executorUserId },
+    )).rejects.toMatchObject({ code: '55000' });
+
+    const execution = await governance.executeErasure(fixture.identity.tenantId, fixture.executorUserId,
+      fixture.requestId, {
         expected_version: 2,
-        reason: 'Execute independently approved CBB feedback tenant erasure',
-        idempotency_key: 'cbb-feedback-erasure-execute-' + identity.tenantId,
+        reason: 'Execute independently approved CBB feedback erasure',
+        idempotency_key: 'cbb-feedback-erasure-execute-' + fixture.identity.tenantId,
       } as never);
     erasureRunRowIds.push(execution.run.id);
 
@@ -350,9 +369,83 @@ postgresDescribe('SaaS tenant retention RLS (PostgreSQL integration)', () => {
 
     const remains = await adminPool.query(
       'SELECT id FROM business_feedback WHERE tenant_id=$1::uuid AND id=$2::uuid',
-      [identity.tenantId, feedbackId],
+      [fixture.identity.tenantId, fixture.feedbackId],
     );
     expect(remains.rows).toHaveLength(0);
+  }, 60000);
+
+  it('blocks approved CBB feedback erasure when a BUSINESS_DATA legal hold is added before execution', async () => {
+    const fixture = await createCbbFeedbackErasureFixture('cbb-feedback-hold-before-execution');
+    const hold = await retention.createLegalHold(fixture.identity.tenantId, fixture.identity.userId, {
+      categories: ['BUSINESS_DATA'],
+      case_reference: 'CBB-FEEDBACK-HOLD-' + fixture.identity.tenantId.slice(0, 8),
+      reason: 'Preserve business feedback for an active legal matter',
+      idempotency_key: 'cbb-feedback-hold-' + fixture.identity.tenantId,
+    } as never);
+    holdIds.push(hold.hold.id);
+
+    await expect(governance.executeErasure(fixture.identity.tenantId, fixture.executorUserId,
+      fixture.requestId, {
+        expected_version: 2,
+        reason: 'Attempt approved feedback erasure while a legal hold is active',
+        idempotency_key: 'cbb-feedback-held-execute-' + fixture.identity.tenantId,
+      } as never)).rejects.toThrow('An active legal hold blocks execution');
+
+    const remains = await adminPool.query<{ id: string }>(
+      'SELECT id::text AS id FROM business_feedback WHERE tenant_id=$1::uuid AND id=$2::uuid',
+      [fixture.identity.tenantId, fixture.feedbackId],
+    );
+    expect(remains.rows).toEqual([{ id: fixture.feedbackId }]);
+
+    const request = await adminPool.query<{ status: string }>(
+      'SELECT status FROM saas_tenant_data_erasure_requests WHERE tenant_id=$1::uuid AND request_id=$2::uuid',
+      [fixture.identity.tenantId, fixture.requestId],
+    );
+    expect(request.rows).toEqual([{ status: 'APPROVED' }]);
+
+    const failedReceipt = await adminPool.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count
+       FROM saas_tenant_data_erasure_runs
+       WHERE tenant_id=$1::uuid AND request_id=$2::uuid AND status='FAILED'`,
+      [fixture.identity.tenantId, fixture.requestId],
+    );
+    expect(BigInt(failedReceipt.rows[0]?.count ?? '0')).toBeGreaterThan(0n);
+  }, 60000);
+
+  it('prevents one tenant app session from deleting another tenant feedback row under forced RLS', async () => {
+    const caller = await createIdentity('cbb-feedback-cross-tenant-caller');
+    const owner = await createIdentity('cbb-feedback-cross-tenant-owner');
+    const feedbackId = randomUUID();
+    const factoryId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO business_feedback
+       (id, tenant_id, factory_id, subject_type, subject_id, feedback_type, payload_json, created_by)
+       VALUES ($1,$2,$3,'ENTITY',$4,'CROSS_TENANT_RLS',
+         '{"private_note":"must remain invisible to a different tenant"}'::jsonb,$5)`,
+      [feedbackId, owner.tenantId, factoryId, randomUUID(), owner.userId],
+    );
+
+    const crossTenantDelete = await database.query<{ id: string }>(
+      `DELETE FROM business_feedback
+       WHERE tenant_id=$1::uuid AND id=$2::uuid
+       RETURNING id::text AS id`,
+      [owner.tenantId, feedbackId],
+      { tenantId: caller.tenantId, userId: caller.userId },
+    );
+    expect(crossTenantDelete.rows).toHaveLength(0);
+
+    const crossTenantRead = await database.query<{ id: string }>(
+      'SELECT id::text AS id FROM business_feedback WHERE id=$1::uuid',
+      [feedbackId],
+      { tenantId: caller.tenantId, userId: caller.userId },
+    );
+    expect(crossTenantRead.rows).toHaveLength(0);
+
+    const remains = await adminPool.query<{ id: string; tenant_id: string }>(
+      'SELECT id::text AS id, tenant_id::text AS tenant_id FROM business_feedback WHERE id=$1::uuid',
+      [feedbackId],
+    );
+    expect(remains.rows).toEqual([{ id: feedbackId, tenant_id: owner.tenantId }]);
   }, 60000);
 
   it('does not expose tenant records when no tenant context is established', async () => {
