@@ -1015,7 +1015,7 @@ export class CbbChangeService {
       SELECT page.id,page.action,page.actor_user_id,page.created_at,page.payload,
         totals.total_count::text AS total_count
       FROM totals LEFT JOIN page ON TRUE
-      ORDER BY page.sort_created_at ASC NULLS LAST,page.id ASC NULLS LAST
+      ORDER BY (page.payload->>'reviewVersion')::integer ASC NULLS LAST, page.sort_created_at ASC NULLS LAST, page.id ASC NULLS LAST
       `,
       [tenantId, factoryId, feedbackIdValue, FEEDBACK_REVIEW_STATUSES, limit, offset],
       { tenantId, userId: actorUserId },
