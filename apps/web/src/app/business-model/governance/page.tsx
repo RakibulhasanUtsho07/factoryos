@@ -1383,7 +1383,17 @@ export default function BusinessModelGovernanceActionsPage() {
                               </div>
                               <time className="text-[10px] text-slate-500">{dateTime(field(item, "createdAt", "created_at"))}</time>
                             </div>
+                            <div className="mt-3 flex flex-wrap items-center gap-2">
+                              <Status value={field(item, "reviewStatus", "review_status") ?? "OPEN"} />
+                              <span className="text-[10px] text-slate-500">Review version {display(field(item, "reviewVersion", "review_version"), "0")}</span>
+                            </div>
                             <pre className="mt-3 overflow-x-auto rounded-lg bg-slate-50 p-3 text-[10px] leading-4 text-slate-700">{JSON.stringify(field(item, "payload", "payload_json") ?? {}, null, 2)}</pre>
+                            {field(item, "submitterResponse", "submitter_response") ? (
+                              <div className="mt-3 rounded-lg border border-sky-100 bg-sky-50 p-3">
+                                <p className="text-[10px] font-bold uppercase tracking-wide text-sky-900">Response from CBB reviewer</p>
+                                <p className="mt-1 whitespace-pre-wrap text-xs leading-5 text-sky-950">{display(field(item, "submitterResponse", "submitter_response"))}</p>
+                              </div>
+                            ) : null}
                           </article>
                         ))}
                       </div>
