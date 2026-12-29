@@ -763,7 +763,7 @@ export class CbbChangeService {
             AND e.resource_type = 'BUSINESS_FEEDBACK'
             AND e.resource_id = f.id
             AND e.action = ANY($8::text[])
-          ORDER BY e.created_at DESC, e.id DESC
+          ORDER BY (e.payload->>'reviewVersion')::integer DESC, e.created_at DESC, e.id DESC
           LIMIT 1
         ) review ON TRUE
         LEFT JOIN LATERAL (
@@ -1055,6 +1055,10 @@ export class CbbChangeService {
     this.validateScope(tenantId, factoryId);
     this.validateUuid(actorUserId, 'actorUserId');
     this.validateUuid(feedbackIdValue, 'feedbackId');
+    tenantId = tenantId.toLowerCase();
+    factoryId = factoryId.toLowerCase();
+    actorUserId = actorUserId.toLowerCase();
+    feedbackIdValue = feedbackIdValue.toLowerCase();
 
     const reviewStatus = this.normalizeRequiredString(input?.reviewStatus, 'reviewStatus', 20).toUpperCase();
     if (!(FEEDBACK_REVIEW_STATUSES as readonly string[]).includes(reviewStatus)) {
@@ -1145,7 +1149,7 @@ export class CbbChangeService {
            AND resource_type='BUSINESS_FEEDBACK'
            AND resource_id=$3::uuid
            AND action=ANY($4::text[])
-         ORDER BY created_at DESC,id DESC
+         ORDER BY (payload->>'reviewVersion')::integer DESC, created_at DESC,id DESC
          LIMIT 1`,
         [tenantId, factoryId, feedbackIdValue, FEEDBACK_REVIEW_STATUSES],
       );
