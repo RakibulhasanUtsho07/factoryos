@@ -924,58 +924,69 @@ export class SaasTenantGovernanceExecutionService {
   private async orderTablesForDelete(client: PoolClient, tables: string[], tenantId: string): Promise<string[]> {
     const names = [...new Set(tables)];
     const selected = new Set(names);
-    const outgoing = new Map<string, Set<string>>();
-    const indegree = new Map<string, number>();
-    for (const name of names) {
-      outgoing.set(name, new Set<string>());
-      indegree.set(name, 0);
-    }
-    const edges = await this.foreignKeysReferencing(client, names);
-    for (const edge of edges) {
-      if (edge.childTable === edge.parentTable && selected.has(edge.childTable)) {
-        // A self-FK is only a deletion-order blocker when this tenant actually
-        // has rows in that relation. Empty catalog-level self references must
-        // not block deleting unrelated, independently reviewed tenant data.
-        const selfReferenceRows = await client.query<{ present: boolean }>(
+    const edges = (await this.foreignKeysReferencing(client, names))
+      .filter((edge) => selected.has(edge.childTable) && selected.has(edge.parentTable));
+
+    const topologicalOrder = (consideredEdges: ForeignKeyEdge[]): string[] => {
+      const outgoing = new Map<string, Set<string>>();
+      const indegree = new Map<string, number>();
+      for (const name of names) {
+        outgoing.set(name, new Set<string>());
+        indegree.set(name, 0);
+      }
+      for (const edge of consideredEdges) {
+        const targets = outgoing.get(edge.childTable) as Set<string>;
+        if (!targets.has(edge.parentTable)) {
+          targets.add(edge.parentTable);
+          indegree.set(edge.parentTable, (indegree.get(edge.parentTable) ?? 0) + 1);
+        }
+      }
+      const ready = names.filter((name) => indegree.get(name) === 0).sort();
+      const ordered: string[] = [];
+      while (ready.length) {
+        const current = ready.shift() as string;
+        ordered.push(current);
+        for (const next of outgoing.get(current) ?? []) {
+          const updated = (indegree.get(next) ?? 1) - 1;
+          indegree.set(next, updated);
+          if (updated === 0) {
+            ready.push(next);
+            ready.sort();
+          }
+        }
+      }
+      return ordered;
+    };
+
+    // Prefer the catalog graph when it is acyclic. Only when the schema has a
+    // cycle do we inspect the tenant's real FK relationships, so empty cycles
+    // do not block an otherwise independent, approved erasure.
+    let ordered = topologicalOrder(edges);
+    if (ordered.length !== names.length) {
+      const populatedEdges: ForeignKeyEdge[] = [];
+      for (const edge of edges) {
+        const join = edge.childColumns.map((column, index) =>
+          `c.${this.quoteIdentifier(column)} = p.${this.quoteIdentifier(edge.parentColumns[index] as string)}`,
+        ).join(' AND ');
+        const relationship = await client.query<{ present: boolean }>(
           `SELECT EXISTS (
              SELECT 1
-             FROM public.${this.quoteIdentifier(edge.childTable)}
-             WHERE tenant_id=$1::uuid
+             FROM public.${this.quoteIdentifier(edge.childTable)} c
+             JOIN public.${this.quoteIdentifier(edge.parentTable)} p ON ${join}
+             WHERE c.tenant_id=$1::uuid
+               AND p.tenant_id=$1::uuid
            ) AS present`,
           [tenantId],
         );
-        if (selfReferenceRows.rows[0]?.present) {
-          throw new ConflictException(
-            `Self-referencing rows in public.${edge.childTable} require a reviewed category-specific erasure adapter`,
-          );
-        }
-        continue;
+        if (relationship.rows[0]?.present) populatedEdges.push(edge);
       }
-      if (!selected.has(edge.childTable) || !selected.has(edge.parentTable)) {
-        continue;
+      ordered = topologicalOrder(populatedEdges);
+      if (ordered.length !== names.length) {
+        const cyclicTables = names.filter((name) => !ordered.includes(name));
+        throw new ConflictException(
+          'Cyclic populated foreign-key dependencies require a reviewed category-specific deletion plan: ' + cyclicTables.join(', '),
+        );
       }
-      const targets = outgoing.get(edge.childTable) as Set<string>;
-      if (!targets.has(edge.parentTable)) {
-        targets.add(edge.parentTable);
-        indegree.set(edge.parentTable, (indegree.get(edge.parentTable) ?? 0) + 1);
-      }
-    }
-    const ready = names.filter((name) => indegree.get(name) === 0).sort();
-    const ordered: string[] = [];
-    while (ready.length) {
-      const current = ready.shift() as string;
-      ordered.push(current);
-      for (const next of outgoing.get(current) ?? []) {
-        const updated = (indegree.get(next) ?? 1) - 1;
-        indegree.set(next, updated);
-        if (updated === 0) {
-          ready.push(next);
-          ready.sort();
-        }
-      }
-    }
-    if (ordered.length !== names.length) {
-      throw new ConflictException('Cyclic foreign-key dependencies require a reviewed category-specific deletion plan');
     }
     return ordered;
   }
