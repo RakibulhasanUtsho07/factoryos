@@ -122,6 +122,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
           await adminPool.query('DELETE FROM role_permissions WHERE role_id=$1', [reviewerRoleId]);
           await adminPool.query('DELETE FROM roles WHERE id=$1', [reviewerRoleId]);
           await adminPool.query('DELETE FROM tenant_memberships WHERE tenant_id=$1', [tenantId]);
+          await adminPool.query('DELETE FROM inventory_locations WHERE factory_id=$1 AND tenant_id=$2', [factoryId, tenantId]);
           await adminPool.query('DELETE FROM factories WHERE id=$1', [factoryId]);
           await adminPool.query('DELETE FROM users WHERE id=ANY($1::uuid[])', [[submitterId, reviewerId, reviewerIdWithoutPermission]]);
           await adminPool.query('DELETE FROM tenants WHERE id=$1', [tenantId]);
@@ -240,7 +241,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
           reviewVersion: 1,
           decisionReason: 'Unauthorized direct insert must fail at the database boundary.',
           submitterResponse: 'This unauthorized acknowledgement must not be stored.',
-          idempotencyKey: `feedback-review:${feedbackId}:${submitterId}:0`,
+          idempotencyKey: `feedback-review:${feedbackId}:${reviewerIdWithoutPermission}:0:ACKNOWLEDGED`,
           requestHash: createHash('sha256').update('unauthorized-reviewer-fixture').digest('hex'),
           result: 'REVIEWED',
         })],
@@ -260,7 +261,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
       reviewVersion: 1,
       decisionReason: 'This direct event intentionally skips ACKNOWLEDGED.',
       submitterResponse: null,
-      idempotencyKey: `feedback-review:${directFeedbackId}:${reviewerId}:0`,
+      idempotencyKey: `feedback-review:${directFeedbackId}:${reviewerId}:0:IN_PROGRESS`,
       requestHash: createHash('sha256').update('invalid-transition-fixture').digest('hex'),
       result: 'REVIEWED',
     };
