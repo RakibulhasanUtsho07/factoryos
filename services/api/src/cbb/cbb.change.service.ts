@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import {
   BadRequestException,
   ConflictException,
@@ -140,6 +142,46 @@ interface OwnFeedbackHistoryRow extends QueryResultRow {
   created_at: string | null;
   total_count: string | number;
 }
+
+interface FeedbackReviewInboxRow extends QueryResultRow {
+  id: string | null;
+  subject_type: string | null;
+  subject_id: string | null;
+  feedback_type: string | null;
+  payload_json: Record<string, unknown> | null;
+  created_by: string | null;
+  created_at: string | null;
+  review_status: string | null;
+  review_version: string | number | null;
+  reviewer_user_id: string | null;
+  reviewed_at: string | null;
+  decision_reason: string | null;
+  submitter_response: string | null;
+  total_count: string | number;
+}
+
+interface FeedbackReviewAuditRow extends QueryResultRow {
+  id: string;
+  action: string;
+  actor_user_id: string | null;
+  created_at: string;
+  payload: Record<string, unknown> | string;
+}
+
+const FEEDBACK_REVIEW_STATUSES = [
+  'ACKNOWLEDGED',
+  'IN_PROGRESS',
+  'RESOLVED',
+  'DISMISSED',
+] as const;
+
+const FEEDBACK_REVIEW_TRANSITIONS: Record<string, readonly string[]> = {
+  OPEN: ['ACKNOWLEDGED', 'DISMISSED'],
+  ACKNOWLEDGED: ['IN_PROGRESS', 'RESOLVED', 'DISMISSED'],
+  IN_PROGRESS: ['RESOLVED', 'DISMISSED'],
+  RESOLVED: [],
+  DISMISSED: [],
+};
 
 @Injectable()
 export class CbbChangeService {
@@ -704,8 +746,36 @@ export class CbbChangeService {
           f.subject_id,
           f.feedback_type,
           f.payload_json,
-          f.created_at
+          f.created_at,
+          COALESCE(review.action, 'OPEN') AS review_status,
+          COALESCE(NULLIF(review.payload->>'reviewVersion', '')::integer, 0) AS review_version,
+          response.submitter_response
         FROM business_feedback f
+        LEFT JOIN LATERAL (
+          SELECT e.action, e.payload
+          FROM audit_events e
+          WHERE e.tenant_id = f.tenant_id
+            AND e.factory_id = f.factory_id
+            AND e.event_type = 'BUSINESS_MODEL_FEEDBACK'
+            AND e.resource_type = 'BUSINESS_FEEDBACK'
+            AND e.resource_id = f.id
+            AND e.action = ANY($8::text[])
+          ORDER BY e.created_at DESC, e.id DESC
+          LIMIT 1
+        ) review ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT e.payload->>'submitterResponse' AS submitter_response
+          FROM audit_events e
+          WHERE e.tenant_id = f.tenant_id
+            AND e.factory_id = f.factory_id
+            AND e.event_type = 'BUSINESS_MODEL_FEEDBACK'
+            AND e.resource_type = 'BUSINESS_FEEDBACK'
+            AND e.resource_id = f.id
+            AND e.action = ANY($8::text[])
+            AND NULLIF(e.payload->>'submitterResponse', '') IS NOT NULL
+          ORDER BY e.created_at DESC, e.id DESC
+          LIMIT 1
+        ) response ON TRUE
         WHERE f.tenant_id = $1
           AND f.factory_id = $2
           AND f.created_by = $3
@@ -730,12 +800,15 @@ export class CbbChangeService {
         page.feedback_type,
         page.payload_json,
         page.created_at::text AS created_at,
+        page.review_status,
+        page.review_version,
+        page.submitter_response,
         totals.total_count::text AS total_count
       FROM totals
       LEFT JOIN page ON TRUE
       ORDER BY page.created_at DESC NULLS LAST, page.id DESC NULLS LAST
       `,
-      [tenantId, factoryId, actorUserId, subjectType, feedbackType, limit, offset],
+      [tenantId, factoryId, actorUserId, subjectType, feedbackType, limit, offset, FEEDBACK_REVIEW_STATUSES],
       { tenantId, userId: actorUserId },
     );
 
@@ -749,6 +822,9 @@ export class CbbChangeService {
         feedbackType: row.feedback_type as string,
         payload: row.payload_json ?? {},
         createdAt: row.created_at as string,
+        reviewStatus: row.review_status ?? 'OPEN',
+        reviewVersion: Number(row.review_version ?? 0),
+        submitterResponse: row.submitter_response,
       }));
 
     return {
@@ -758,6 +834,362 @@ export class CbbChangeService {
       offset,
       hasMore: offset + items.length < total,
     };
+  }
+
+  async listFeedbackReviewInbox(
+    tenantId: string,
+    factoryId: string,
+    actorUserId: string,
+    options: { status?: string; limit?: number; offset?: number } = {},
+  ) {
+    this.validateScope(tenantId, factoryId);
+    this.validateUuid(actorUserId, 'actorUserId');
+
+    const status = options.status === undefined || options.status === ''
+      ? null
+      : this.normalizeRequiredString(options.status, 'status', 20).toUpperCase();
+    if (status !== null && !['OPEN', ...FEEDBACK_REVIEW_STATUSES].includes(status)) {
+      throw new BadRequestException('Feedback review status is invalid');
+    }
+    const limit = this.normalizeLimit(options.limit);
+    const offset = this.normalizeOffset(options.offset);
+    if (offset > 100000) {
+      throw new BadRequestException('Feedback review inbox offset must not exceed 100000');
+    }
+
+    const result = await this.database.query<FeedbackReviewInboxRow>(
+      `
+      WITH scoped AS MATERIALIZED (
+        SELECT
+          f.id,
+          f.subject_type,
+          f.subject_id,
+          f.feedback_type,
+          f.payload_json,
+          f.created_by::text AS created_by,
+          f.created_at,
+          COALESCE(review.action, 'OPEN') AS review_status,
+          COALESCE(NULLIF(review.payload->>'reviewVersion', '')::integer, 0) AS review_version,
+          review.actor_user_id::text AS reviewer_user_id,
+          review.created_at::text AS reviewed_at,
+          review.payload->>'decisionReason' AS decision_reason,
+          response.submitter_response
+        FROM business_feedback f
+        LEFT JOIN LATERAL (
+          SELECT e.action, e.actor_user_id, e.created_at, e.payload
+          FROM audit_events e
+          WHERE e.tenant_id = f.tenant_id
+            AND e.factory_id = f.factory_id
+            AND e.event_type = 'BUSINESS_MODEL_FEEDBACK'
+            AND e.resource_type = 'BUSINESS_FEEDBACK'
+            AND e.resource_id = f.id
+            AND e.action = ANY($4::text[])
+          ORDER BY e.created_at DESC, e.id DESC
+          LIMIT 1
+        ) review ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT e.payload->>'submitterResponse' AS submitter_response
+          FROM audit_events e
+          WHERE e.tenant_id = f.tenant_id
+            AND e.factory_id = f.factory_id
+            AND e.event_type = 'BUSINESS_MODEL_FEEDBACK'
+            AND e.resource_type = 'BUSINESS_FEEDBACK'
+            AND e.resource_id = f.id
+            AND e.action = ANY($4::text[])
+            AND NULLIF(e.payload->>'submitterResponse', '') IS NOT NULL
+          ORDER BY e.created_at DESC, e.id DESC
+          LIMIT 1
+        ) response ON TRUE
+        WHERE f.tenant_id = $1
+          AND f.factory_id = $2
+          AND ($3::varchar IS NULL OR COALESCE(review.action, 'OPEN') = $3)
+      ),
+      page AS (
+        SELECT * FROM scoped
+        ORDER BY created_at DESC, id DESC
+        LIMIT $5 OFFSET $6
+      ),
+      totals AS (
+        SELECT COUNT(*)::bigint AS total_count FROM scoped
+      )
+      SELECT
+        page.id::text AS id,
+        page.subject_type,
+        page.subject_id::text AS subject_id,
+        page.feedback_type,
+        page.payload_json,
+        page.created_by,
+        page.created_at::text AS created_at,
+        page.review_status,
+        page.review_version,
+        page.reviewer_user_id,
+        page.reviewed_at,
+        page.decision_reason,
+        page.submitter_response,
+        totals.total_count::text AS total_count
+      FROM totals
+      LEFT JOIN page ON TRUE
+      ORDER BY page.created_at DESC NULLS LAST, page.id DESC NULLS LAST
+      `,
+      [tenantId, factoryId, status, FEEDBACK_REVIEW_STATUSES, limit, offset],
+      { tenantId, userId: actorUserId },
+    );
+
+    const total = Number(result.rows[0]?.total_count ?? 0);
+    const items = result.rows
+      .filter((row) => row.id !== null)
+      .map((row) => ({
+        id: row.id as string,
+        subjectType: row.subject_type as string,
+        subjectId: row.subject_id as string,
+        feedbackType: row.feedback_type as string,
+        payload: row.payload_json ?? {},
+        submitterUserId: row.created_by,
+        createdAt: row.created_at as string,
+        reviewStatus: row.review_status ?? 'OPEN',
+        reviewVersion: Number(row.review_version ?? 0),
+        reviewerUserId: row.reviewer_user_id,
+        reviewedAt: row.reviewed_at,
+        decisionReason: row.decision_reason,
+        submitterResponse: row.submitter_response,
+      }));
+
+    return {
+      items,
+      total,
+      limit,
+      offset,
+      hasMore: offset + items.length < total,
+    };
+  }
+
+  async listFeedbackReviewHistory(
+    tenantId: string,
+    factoryId: string,
+    actorUserId: string,
+    feedbackIdValue: string,
+    options: { limit?: number; offset?: number } = {},
+  ) {
+    this.validateScope(tenantId, factoryId);
+    this.validateUuid(actorUserId, 'actorUserId');
+    this.validateUuid(feedbackIdValue, 'feedbackId');
+
+    const limit = this.normalizeLimit(options.limit);
+    const offset = this.normalizeOffset(options.offset);
+    if (offset > 100000) {
+      throw new BadRequestException('Feedback review history offset must not exceed 100000');
+    }
+
+    const feedback = await this.database.query<{ id: string }>(
+      'SELECT id::text AS id FROM business_feedback WHERE tenant_id=$1 AND factory_id=$2 AND id=$3 LIMIT 1',
+      [tenantId, factoryId, feedbackIdValue],
+      { tenantId, userId: actorUserId },
+    );
+    if (!feedback.rows[0]) throw new NotFoundException('Business feedback was not found in this factory');
+
+    const result = await this.database.query<FeedbackReviewAuditRow & { total_count: string | number }>(
+      `
+      WITH scoped AS MATERIALIZED (
+        SELECT
+          e.id::text AS id,
+          e.action,
+          e.actor_user_id::text AS actor_user_id,
+          e.created_at::text AS created_at,
+          e.payload,
+          e.created_at AS sort_created_at
+        FROM audit_events e
+        WHERE e.tenant_id=$1
+          AND e.factory_id=$2
+          AND e.event_type='BUSINESS_MODEL_FEEDBACK'
+          AND e.resource_type='BUSINESS_FEEDBACK'
+          AND e.resource_id=$3::uuid
+          AND e.action=ANY($4::text[])
+      ),
+      page AS (
+        SELECT * FROM scoped ORDER BY sort_created_at ASC, id ASC LIMIT $5 OFFSET $6
+      ),
+      totals AS (SELECT COUNT(*)::bigint AS total_count FROM scoped)
+      SELECT page.id,page.action,page.actor_user_id,page.created_at,page.payload,
+        totals.total_count::text AS total_count
+      FROM totals LEFT JOIN page ON TRUE
+      ORDER BY page.sort_created_at ASC NULLS LAST,page.id ASC NULLS LAST
+      `,
+      [tenantId, factoryId, feedbackIdValue, FEEDBACK_REVIEW_STATUSES, limit, offset],
+      { tenantId, userId: actorUserId },
+    );
+
+    const total = Number(result.rows[0]?.total_count ?? 0);
+    const items = result.rows.filter((row) => row.id !== null).map((row) => {
+      const payload = typeof row.payload === 'string'
+        ? (() => { try { return JSON.parse(row.payload) as Record<string, unknown>; } catch { return {}; } })()
+        : row.payload ?? {};
+      return {
+        id: row.id,
+        reviewStatus: row.action,
+        reviewVersion: Number(payload.reviewVersion ?? 0),
+        reviewerUserId: row.actor_user_id,
+        decisionReason: String(payload.decisionReason ?? ''),
+        submitterResponse: payload.submitterResponse ? String(payload.submitterResponse) : null,
+        reviewedAt: row.created_at,
+      };
+    });
+
+    return { items, total, limit, offset, hasMore: offset + items.length < total };
+  }
+
+  async decideBusinessFeedbackReview(
+    tenantId: string,
+    factoryId: string,
+    actorUserId: string,
+    feedbackIdValue: string,
+    input: {
+      reviewStatus: string;
+      expectedVersion: number;
+      decisionReason: string;
+      submitterResponse?: string;
+    },
+  ) {
+    this.validateScope(tenantId, factoryId);
+    this.validateUuid(actorUserId, 'actorUserId');
+    this.validateUuid(feedbackIdValue, 'feedbackId');
+
+    const reviewStatus = this.normalizeRequiredString(input?.reviewStatus, 'reviewStatus', 20).toUpperCase();
+    if (!(FEEDBACK_REVIEW_STATUSES as readonly string[]).includes(reviewStatus)) {
+      throw new BadRequestException('Feedback review status is invalid');
+    }
+    const expectedVersion = input?.expectedVersion;
+    if (!Number.isInteger(expectedVersion) || expectedVersion < 0 || expectedVersion > 2147483646) {
+      throw new BadRequestException('expectedVersion must be an integer between 0 and 2147483646');
+    }
+    const decisionReason = this.normalizeRequiredString(input?.decisionReason, 'decisionReason', 2000);
+    if (decisionReason.length < 10) {
+      throw new BadRequestException('decisionReason must contain at least 10 characters');
+    }
+    const submitterResponse = input?.submitterResponse === undefined
+      ? null
+      : this.normalizeRequiredString(input.submitterResponse, 'submitterResponse', 2000);
+    if (submitterResponse !== null && submitterResponse.length < 10) {
+      throw new BadRequestException('submitterResponse must contain at least 10 characters');
+    }
+    if (['RESOLVED', 'DISMISSED'].includes(reviewStatus) && submitterResponse === null) {
+      throw new BadRequestException('A submitterResponse of at least 10 characters is required to close feedback');
+    }
+
+    const idempotencyKey = `feedback-review:${feedbackIdValue}:${actorUserId}:${expectedVersion}`;
+    const requestHash = createHash('sha256').update(JSON.stringify({
+      tenantId, factoryId, actorUserId, feedbackId: feedbackIdValue,
+      reviewStatus, expectedVersion, decisionReason, submitterResponse,
+    })).digest('hex');
+
+    const outcome = await this.database.transaction(async (client: PoolClient) => {
+      const feedback = await client.query<FeedbackRow>(
+        `SELECT id::text AS id,tenant_id::text AS tenant_id,factory_id::text AS factory_id,
+           subject_type,subject_id::text AS subject_id,feedback_type,payload_json,
+           created_by::text AS created_by,created_at::text AS created_at
+         FROM business_feedback
+         WHERE tenant_id=$1 AND factory_id=$2 AND id=$3
+         FOR UPDATE`,
+        [tenantId, factoryId, feedbackIdValue],
+      );
+      const source = feedback.rows[0];
+      if (!source) throw new NotFoundException('Business feedback was not found in this factory');
+      if (source.created_by && source.created_by === actorUserId) {
+        throw new ConflictException('A feedback submitter cannot review their own submission');
+      }
+
+      const replay = await client.query<FeedbackReviewAuditRow>(
+        `SELECT id::text AS id,action,actor_user_id::text AS actor_user_id,
+           created_at::text AS created_at,payload
+         FROM audit_events
+         WHERE tenant_id=$1 AND factory_id=$2
+           AND event_type='BUSINESS_MODEL_FEEDBACK'
+           AND resource_type='BUSINESS_FEEDBACK'
+           AND resource_id=$3::uuid
+           AND payload->>'idempotencyKey'=$4
+         ORDER BY created_at DESC,id DESC
+         LIMIT 1`,
+        [tenantId, factoryId, feedbackIdValue, idempotencyKey],
+      );
+      if (replay.rows[0]) {
+        const payload = typeof replay.rows[0].payload === 'string'
+          ? (() => { try { return JSON.parse(replay.rows[0].payload) as Record<string, unknown>; } catch { return {}; } })()
+          : replay.rows[0].payload ?? {};
+        if (payload.requestHash !== requestHash) {
+          throw new ConflictException('Feedback review idempotency key was reused with a different decision');
+        }
+        return {
+          id: replay.rows[0].id,
+          feedbackId: feedbackIdValue,
+          reviewStatus: replay.rows[0].action,
+          reviewVersion: Number(payload.reviewVersion ?? expectedVersion + 1),
+          reviewedAt: replay.rows[0].created_at,
+          replayed: true,
+        };
+      }
+
+      const latest = await client.query<FeedbackReviewAuditRow>(
+        `SELECT id::text AS id,action,actor_user_id::text AS actor_user_id,
+           created_at::text AS created_at,payload
+         FROM audit_events
+         WHERE tenant_id=$1 AND factory_id=$2
+           AND event_type='BUSINESS_MODEL_FEEDBACK'
+           AND resource_type='BUSINESS_FEEDBACK'
+           AND resource_id=$3::uuid
+           AND action=ANY($4::text[])
+         ORDER BY created_at DESC,id DESC
+         LIMIT 1`,
+        [tenantId, factoryId, feedbackIdValue, FEEDBACK_REVIEW_STATUSES],
+      );
+      const latestPayload = latest.rows[0]
+        ? (typeof latest.rows[0].payload === 'string'
+          ? (() => { try { return JSON.parse(latest.rows[0].payload) as Record<string, unknown>; } catch { return {}; } })()
+          : latest.rows[0].payload ?? {})
+        : {};
+      const currentVersion = Number(latestPayload.reviewVersion ?? 0);
+      const currentStatus = latest.rows[0]?.action ?? 'OPEN';
+
+      if (currentVersion !== expectedVersion) {
+        throw new ConflictException('Feedback review version is stale; refresh the inbox and retry');
+      }
+      if (!(FEEDBACK_REVIEW_TRANSITIONS[currentStatus] ?? []).includes(reviewStatus)) {
+        throw new ConflictException(`Feedback review cannot transition from ${currentStatus} to ${reviewStatus}`);
+      }
+
+      const eventId = await this.auditService.recordWithClient(client, {
+        tenantId,
+        factoryId,
+        actorUserId,
+        eventType: 'BUSINESS_MODEL_FEEDBACK',
+        action: reviewStatus,
+        resourceType: 'BUSINESS_FEEDBACK',
+        resourceId: feedbackIdValue,
+        dataClass: 'INTERNAL',
+        payload: {
+          factoryId,
+          subjectType: source.subject_type,
+          subjectId: source.subject_id,
+          feedbackType: source.feedback_type,
+          status: reviewStatus,
+          reviewVersion: expectedVersion + 1,
+          decisionReason,
+          submitterResponse,
+          idempotencyKey,
+          requestHash,
+          result: 'REVIEWED',
+        },
+      });
+
+      return {
+        id: eventId,
+        feedbackId: feedbackIdValue,
+        reviewStatus,
+        reviewVersion: expectedVersion + 1,
+        reviewedAt: new Date().toISOString(),
+        replayed: false,
+      };
+    }, { tenantId, userId: actorUserId });
+
+    return outcome;
   }
 
   async createFeedback(
