@@ -41,8 +41,8 @@ BEGIN
 
   IF NEW.tenant_id IS NULL OR NEW.factory_id IS NULL
      OR NEW.resource_id IS NULL OR NEW.actor_user_id IS NULL
-     OR NEW.data_class <> 'INTERNAL'
-     OR jsonb_typeof(NEW.payload) <> 'object' THEN
+     OR NEW.data_class IS DISTINCT FROM 'INTERNAL'
+     OR jsonb_typeof(NEW.payload) IS DISTINCT FROM 'object' THEN
     RAISE EXCEPTION 'CBB_FEEDBACK_REVIEW_EVENT_SCOPE_OR_CLASSIFICATION_INVALID'
       USING ERRCODE = '23514';
   END IF;
@@ -68,6 +68,14 @@ BEGIN
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'CBB_FEEDBACK_REVIEW_TARGET_NOT_FOUND_IN_FACTORY'
+      USING ERRCODE = '23503';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.factories f
+    WHERE f.id = NEW.factory_id AND f.tenant_id = NEW.tenant_id
+  ) THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_REVIEW_FACTORY_TENANT_MISMATCH'
       USING ERRCODE = '23503';
   END IF;
 
@@ -153,7 +161,7 @@ BEGIN
     AND e.resource_type = 'BUSINESS_FEEDBACK'
     AND e.resource_id = NEW.resource_id
     AND e.action IN ('ACKNOWLEDGED', 'IN_PROGRESS', 'RESOLVED', 'DISMISSED')
-  ORDER BY e.created_at DESC, e.id DESC
+  ORDER BY (e.payload->>'reviewVersion')::integer DESC, e.created_at DESC, e.id DESC
   LIMIT 1;
 
   IF NOT FOUND THEN
