@@ -103,7 +103,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
        (id,tenant_id,factory_id,subject_type,subject_id,feedback_type,payload_json,created_by)
        VALUES
        ($1,$2,$3,'ENTITY',$4,'INCORRECT', '{"note":"Incorrect entity name"}'::jsonb,$5),
-       ($6,$2,$3,'ENTITY',$7,'INCORRECT', '{"note":"Direct SQL transition fixture"}'::jsonb,$5)`,
+       ($6,$2,$3,'ENTITY',$7,'DIRECT_SQL', '{"note":"Direct SQL transition fixture"}'::jsonb,$5)`,
       [feedbackId, tenantId, factoryId, feedbackSubjectId, submitterId,
         directFeedbackId, directSubjectId],
     );
@@ -122,7 +122,12 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
           await adminPool.query('DELETE FROM role_permissions WHERE role_id=$1', [reviewerRoleId]);
           await adminPool.query('DELETE FROM roles WHERE id=$1', [reviewerRoleId]);
           await adminPool.query('DELETE FROM tenant_memberships WHERE tenant_id=$1', [tenantId]);
-          await adminPool.query('DELETE FROM inventory_locations WHERE factory_id=$1 AND tenant_id=$2', [factoryId, tenantId]);
+          await adminPool.query('ALTER TABLE inventory_locations DISABLE TRIGGER USER');
+          try {
+            await adminPool.query('DELETE FROM inventory_locations WHERE factory_id=$1 AND tenant_id=$2', [factoryId, tenantId]);
+          } finally {
+            await adminPool.query('ALTER TABLE inventory_locations ENABLE TRIGGER USER');
+          }
           await adminPool.query('DELETE FROM factories WHERE id=$1', [factoryId]);
           await adminPool.query('DELETE FROM users WHERE id=ANY($1::uuid[])', [[submitterId, reviewerId, reviewerIdWithoutPermission]]);
           await adminPool.query('DELETE FROM tenants WHERE id=$1', [tenantId]);
@@ -183,7 +188,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
       },
     );
 
-    const ownHistory = await service.listOwnFeedback(tenantId, factoryId, submitterId);
+    const ownHistory = await service.listOwnFeedback(tenantId, factoryId, submitterId, { feedbackType: 'INCORRECT' });
     expect(ownHistory.items).toEqual([expect.objectContaining({
       id: feedbackId,
       reviewStatus: 'RESOLVED',
