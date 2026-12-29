@@ -588,6 +588,102 @@ export default function BusinessModelGovernanceActionsPage() {
     }
   }
 
+  async function loadFeedbackReviewInbox(offset = 0) {
+    if (!canReview || !activeFactoryId) return;
+    const factoryId = activeFactoryId;
+    setFeedbackReviewLoading(true);
+    setFeedbackReviewError("");
+    try {
+      const response = object(await client.listFeedbackReviewInbox({
+        status: feedbackReviewStatus as "OPEN" | "ACKNOWLEDGED" | "IN_PROGRESS" | "RESOLVED" | "DISMISSED",
+        limit: PAGE_SIZE,
+        offset,
+      }));
+      const nextItems = records(response.items);
+      const previous = feedbackReviewInbox?.factoryId === factoryId ? feedbackReviewInbox.items : [];
+      const totalValue = Number(response.total ?? nextItems.length);
+      setFeedbackReviewInbox({
+        factoryId,
+        items: offset > 0 ? [...previous, ...nextItems] : nextItems,
+        total: Number.isFinite(totalValue) && totalValue >= 0 ? totalValue : nextItems.length,
+        nextOffset: offset + nextItems.length,
+        hasMore: response.hasMore === true || response.has_more === true
+          || offset + nextItems.length < totalValue,
+      });
+    } catch (error) {
+      setFeedbackReviewError(errorText(error));
+    } finally {
+      setFeedbackReviewLoading(false);
+    }
+  }
+
+  async function decideFeedbackReview(item: Row) {
+    const feedbackId = display(item.id, "");
+    const currentStatus = display(field(item, "reviewStatus", "review_status"), "OPEN").toUpperCase();
+    const allowed: Record<string, string[]> = {
+      OPEN: ["ACKNOWLEDGED", "DISMISSED"],
+      ACKNOWLEDGED: ["IN_PROGRESS", "RESOLVED", "DISMISSED"],
+      IN_PROGRESS: ["RESOLVED", "DISMISSED"],
+    };
+    const draft = feedbackReviewDrafts[feedbackId] ?? {
+      status: currentStatus === "OPEN" ? "ACKNOWLEDGED"
+        : currentStatus === "ACKNOWLEDGED" ? "IN_PROGRESS" : "RESOLVED",
+      reason: "",
+      response: "",
+    };
+    if (!feedbackId || !(allowed[currentStatus] ?? []).includes(draft.status)) {
+      setNotice({ tone: "error", message: "This feedback is terminal or the selected transition is invalid. Refresh the inbox." });
+      return;
+    }
+    const decisionReason = draft.reason.trim();
+    const submitterResponse = draft.response.trim();
+    if (decisionReason.length < 10 || decisionReason.length > 2000) {
+      setNotice({ tone: "error", message: "Internal decision reason must contain 10–2000 characters." });
+      return;
+    }
+    if (["RESOLVED", "DISMISSED"].includes(draft.status)
+      && (submitterResponse.length < 10 || submitterResponse.length > 2000)) {
+      setNotice({ tone: "error", message: "A submitter-facing response of 10–2000 characters is required to close feedback." });
+      return;
+    }
+    if (submitterResponse && (submitterResponse.length < 10 || submitterResponse.length > 2000)) {
+      setNotice({ tone: "error", message: "Submitter response must contain 10–2000 characters." });
+      return;
+    }
+    const result = await runAction(feedbackId + ":feedback-review", () => client.decideFeedbackReview({
+      feedbackId,
+      reviewStatus: draft.status as "ACKNOWLEDGED" | "IN_PROGRESS" | "RESOLVED" | "DISMISSED",
+      expectedVersion: Number(field(item, "reviewVersion", "review_version") ?? 0),
+      decisionReason,
+      ...(submitterResponse ? { submitterResponse } : {}),
+    }), (value) => {
+      const response = object(value);
+      return "Feedback review moved to " + display(response.reviewStatus, draft.status)
+        + " (version " + display(response.reviewVersion) + ").";
+    });
+    if (result !== null) {
+      setFeedbackReviewDrafts((current) => {
+        const next = { ...current };
+        delete next[feedbackId];
+        return next;
+      });
+      await loadFeedbackReviewInbox(0);
+    }
+  }
+
+  async function loadFeedbackReviewHistory(feedbackId: string) {
+    setBusy(feedbackId + ":feedback-review-history");
+    setFeedbackReviewHistory(null);
+    try {
+      const response = object(await client.getFeedbackReviewHistory({ feedbackId, limit: 100, offset: 0 }));
+      setFeedbackReviewHistory({ id: feedbackId, items: records(response.items), error: "" });
+    } catch (error) {
+      setFeedbackReviewHistory({ id: feedbackId, items: [], error: errorText(error) });
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function submitFeedback(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     let payload: unknown;
@@ -613,6 +709,7 @@ export default function BusinessModelGovernanceActionsPage() {
   }
 
   const visibleFeedbackHistory = feedbackHistory?.factoryId === activeFactoryId ? feedbackHistory : null;
+  const visibleFeedbackReviewInbox = feedbackReviewInbox?.factoryId === activeFactoryId ? feedbackReviewInbox : null;
 
   const tabs: { id: Tab; label: string }[] = [
     { id: "conflicts", label: "Conflicts" },
