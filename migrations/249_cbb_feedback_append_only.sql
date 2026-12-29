@@ -48,6 +48,17 @@ WHERE schema_name='public'
   AND relation_name='business_feedback'
   AND erasure_disposition='BOUNDED_ADAPTER';
 
+-- Migration 159 keeps a second ownership-review crosswalk. Mirror the same
+-- approved export/erasure classification there so tenant-ownership-review.sql
+-- cannot observe conflicting direct-tenant records.
+UPDATE factoryos_governance.tenant_relation_ownership_reviews
+SET erasure_disposition='BLOCKED_UNREVIEWED',
+    evidence_detail=evidence_detail || ' Migration 249 enforces immutable feedback rows; generic deletion is blocked pending a dedicated reviewed adapter.',
+    reviewed_at=clock_timestamp()
+WHERE schema_name='public'
+  AND relation_name='business_feedback'
+  AND erasure_disposition='BOUNDED_ADAPTER';
+
 REVOKE ALL PRIVILEGES ON TABLE public.business_feedback FROM PUBLIC;
 
 DO $feedback_runtime_access$
