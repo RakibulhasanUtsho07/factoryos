@@ -27,6 +27,8 @@ const IMPACT_SOURCE_TYPES = Object.freeze(["ENTITY", "RELATION", "PROCESS", "PRO
 const IMPACT_TARGET_TYPES = Object.freeze(["PROCESS", "RULE", "TERM", "EXCEPTION", "KPI", "ORDER", "ANALYST_WORKFLOW", "SYSTEM", "OTHER"]);
 const IMPACT_RELATION_TYPES = Object.freeze(["DEPENDS_ON", "AFFECTS", "OWNED_BY", "MEASURES", "CONSUMED_BY", "BLOCKS", "RELATED_TO"]);
 const FEEDBACK_SUBJECT_TYPES = Object.freeze(["BLUEPRINT", "ENTITY", "RELATION", "PROCESS", "PROCESS_STEP", "RULE", "TERM", "EXCEPTION", "CHANGE_PROPOSAL", "CONFLICT", "EVIDENCE"]);
+const FEEDBACK_REVIEW_STATUSES = Object.freeze(["OPEN", "ACKNOWLEDGED", "IN_PROGRESS", "RESOLVED", "DISMISSED"]);
+const FEEDBACK_REVIEW_DECISIONS = Object.freeze(["ACKNOWLEDGED", "IN_PROGRESS", "RESOLVED", "DISMISSED"]);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const AUDIT_CATEGORIES = Object.freeze(["ALL","CHANGES","EVIDENCE","CONFLICTS","ACCESS","STALENESS","TERMINOLOGY","IMPACT","ROLLBACK","FEEDBACK"]);
 
@@ -517,6 +519,70 @@ export function createCbbGovernanceClient({ request }) {
       });
     },
 
+    async listFeedbackReviewInbox({
+      status: statusInput = "OPEN",
+      limit: limitInput = 50,
+      offset: offsetInput = 0,
+    } = {}) {
+      const status = enumValue(statusInput, FEEDBACK_REVIEW_STATUSES, "Feedback review status") ?? "OPEN";
+      const limit = boundedInteger(limitInput, "Feedback review page limit", 1, 100);
+      const offset = boundedInteger(offsetInput, "Feedback review page offset", 0, 100000);
+      return sessionRequest(root + "/feedback/review-inbox" + queryString([
+        ["status", status],
+        ["limit", limit],
+        ["offset", offset],
+      ]));
+    },
+
+    async getFeedbackReviewHistory({
+      feedbackId: feedbackIdInput,
+      limit: limitInput = 50,
+      offset: offsetInput = 0,
+    } = {}) {
+      const feedbackId = uuid(feedbackIdInput, "Business feedback ID");
+      const limit = boundedInteger(limitInput, "Feedback review history page limit", 1, 100);
+      const offset = boundedInteger(offsetInput, "Feedback review history page offset", 0, 100000);
+      return sessionRequest(root + "/feedback/" + feedbackId + "/review-history" + queryString([
+        ["limit", limit],
+        ["offset", offset],
+      ]));
+    },
+
+    async decideFeedbackReview({
+      feedbackId: feedbackIdInput,
+      reviewStatus: reviewStatusInput,
+      expectedVersion: expectedVersionInput,
+      decisionReason: decisionReasonInput,
+      submitterResponse: submitterResponseInput,
+    } = {}) {
+      const feedbackId = uuid(feedbackIdInput, "Business feedback ID");
+      const reviewStatus = enumValue(reviewStatusInput, FEEDBACK_REVIEW_DECISIONS, "Feedback review decision");
+      if (!reviewStatus) throw new Error("Feedback review decision is required.");
+      const expectedVersion = boundedInteger(expectedVersionInput, "Feedback review version", 0, 2147483646);
+      const decisionReason = typeof decisionReasonInput === "string" ? decisionReasonInput.trim() : "";
+      if (decisionReason.length < 10 || decisionReason.length > 2000) {
+        throw new Error("Feedback decision reason must contain 10-2000 characters.");
+      }
+      const submitterResponse = submitterResponseInput === undefined || submitterResponseInput === null
+        ? undefined
+        : String(submitterResponseInput).trim();
+      if (submitterResponse !== undefined && (submitterResponse.length < 10 || submitterResponse.length > 2000)) {
+        throw new Error("Submitter response must contain 10-2000 characters.");
+      }
+      if (["RESOLVED", "DISMISSED"].includes(reviewStatus) && !submitterResponse) {
+        throw new Error("A submitter response is required to resolve or dismiss feedback.");
+      }
+      return sessionRequest(root + "/feedback/" + feedbackId + "/decision", {
+        method: "POST",
+        body: {
+          review_status: reviewStatus,
+          expected_version: expectedVersion,
+          decision_reason: decisionReason,
+          ...(submitterResponse ? { submitter_response: submitterResponse } : {}),
+        },
+      });
+    },
+
     async listOwnFeedback({
       subjectType: subjectTypeInput,
       feedbackType: feedbackTypeInput,
@@ -877,3 +943,6 @@ export const cbbImpactTargetTypes = IMPACT_TARGET_TYPES;
 export const cbbImpactRelationTypes = IMPACT_RELATION_TYPES;
 
 export const cbbFeedbackSubjectTypes = FEEDBACK_SUBJECT_TYPES;
+
+export const cbbFeedbackReviewStatuses = FEEDBACK_REVIEW_STATUSES;
+export const cbbFeedbackReviewDecisions = FEEDBACK_REVIEW_DECISIONS;
