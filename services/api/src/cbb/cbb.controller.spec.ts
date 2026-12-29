@@ -85,6 +85,10 @@ const listOwnFeedback =
     ) => Promise<unknown>
   >();
 
+const listFeedbackReviewInbox = jest.fn(async (..._args: unknown[]) => ({ items: [], total: 0 }));
+const listFeedbackReviewHistory = jest.fn(async (..._args: unknown[]) => ({ items: [], total: 0 }));
+const decideBusinessFeedbackReview = jest.fn(async (..._args: unknown[]) => ({ reviewStatus: 'ACKNOWLEDGED' }));
+
 const promoteApprovedChange =
   jest.fn<
     (
@@ -117,6 +121,9 @@ const cbbChangeService = {
   rejectChangeProposal,
   createFeedback,
   listOwnFeedback,
+  listFeedbackReviewInbox,
+  listFeedbackReviewHistory,
+  decideBusinessFeedbackReview,
 };
 
 const filterBusinessMap = jest.fn(async (_tenantId: string, _factoryId: string, _userId: string, map: unknown) => map);
@@ -723,6 +730,46 @@ describe(
         feedbackType: 'INCORRECT',
         limit: 25,
         offset: 50,
+      });
+    });
+
+    it('lists reviewer inbox from authenticated tenant/factory scope and bounded filters', async () => {
+      const result = { items: [{ id: proposalId, reviewStatus: 'OPEN' }], total: 1, limit: 25, offset: 50, hasMore: false };
+      listFeedbackReviewInbox.mockResolvedValue(result);
+      await expect(controller.listFeedbackReviewInbox(request, {
+        status: 'OPEN', limit: 25, offset: 50,
+      })).resolves.toBe(result);
+      expect(listFeedbackReviewInbox).toHaveBeenCalledWith(tenantId, factoryId, userId, {
+        status: 'OPEN', limit: 25, offset: 50,
+      });
+    });
+
+    it('lists immutable feedback decision history using verified factory identity', async () => {
+      const result = { items: [{ reviewStatus: 'ACKNOWLEDGED', reviewVersion: 1 }], total: 1 };
+      listFeedbackReviewHistory.mockResolvedValue(result);
+      await expect(controller.listFeedbackReviewHistory(request, proposalId, {
+        limit: 25, offset: 0,
+      })).resolves.toBe(result);
+      expect(listFeedbackReviewHistory).toHaveBeenCalledWith(
+        tenantId, factoryId, userId, proposalId, { limit: 25, offset: 0 },
+      );
+    });
+
+    it('records a version-fenced feedback decision using the authenticated reviewer identity', async () => {
+      const body = {
+        review_status: 'RESOLVED',
+        expected_version: 2,
+        decision_reason: 'The attached process evidence confirms the corrective action was completed.',
+        submitter_response: 'We verified the corrected process record and resolved your feedback.',
+      };
+      const result = { feedbackId: proposalId, reviewStatus: 'RESOLVED', reviewVersion: 3 };
+      decideBusinessFeedbackReview.mockResolvedValue(result);
+      await expect(controller.decideFeedbackReview(request, proposalId, body as never)).resolves.toBe(result);
+      expect(decideBusinessFeedbackReview).toHaveBeenCalledWith(tenantId, factoryId, userId, proposalId, {
+        reviewStatus: 'RESOLVED',
+        expectedVersion: 2,
+        decisionReason: body.decision_reason,
+        submitterResponse: body.submitter_response,
       });
     });
 
