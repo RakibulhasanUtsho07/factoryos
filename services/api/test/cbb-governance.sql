@@ -95,11 +95,19 @@ BEGIN
     SELECT 1 FROM schema_migrations WHERE version='248_cbb_feedback_author_history'
   ) OR NOT EXISTS (
     SELECT 1 FROM schema_migrations WHERE version='249_cbb_feedback_append_only'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM schema_migrations WHERE version='250_cbb_feedback_reviewed_erasure_adapter'
   ) THEN
     RAISE EXCEPTION 'CBB_GOVERNANCE_MIGRATION_REGISTRATION_MISSING';
   END IF;
 
   IF position('BUSINESS_FEEDBACK_IS_APPEND_ONLY'
+      IN pg_get_functiondef('public.factoryos_cbb_guard_business_feedback_mutation()'::regprocedure)) = 0
+     OR position('CBB_FEEDBACK_APPROVED_ERASURE_V1'
+      IN pg_get_functiondef('public.factoryos_cbb_guard_business_feedback_mutation()'::regprocedure)) = 0
+     OR position('saas_tenant_data_erasure_requests'
+      IN pg_get_functiondef('public.factoryos_cbb_guard_business_feedback_mutation()'::regprocedure)) = 0
+     OR position('saas_tenant_data_export_preservation_attestations'
       IN pg_get_functiondef('public.factoryos_cbb_guard_business_feedback_mutation()'::regprocedure)) = 0
      OR position('BUSINESS_FEEDBACK_TRUNCATE_IS_NOT_ALLOWED'
       IN pg_get_functiondef('public.factoryos_cbb_reject_business_feedback_truncate()'::regprocedure)) = 0 THEN
@@ -110,7 +118,7 @@ BEGIN
     IF NOT has_table_privilege('factoryos_app','public.business_feedback','SELECT')
        OR NOT has_table_privilege('factoryos_app','public.business_feedback','INSERT')
        OR has_table_privilege('factoryos_app','public.business_feedback','UPDATE')
-       OR has_table_privilege('factoryos_app','public.business_feedback','DELETE')
+       OR NOT has_table_privilege('factoryos_app','public.business_feedback','DELETE')
        OR has_table_privilege('factoryos_app','public.business_feedback','TRUNCATE') THEN
       RAISE EXCEPTION 'CBB_FEEDBACK_RUNTIME_PRIVILEGES_INVALID';
     END IF;
@@ -427,3 +435,8 @@ BEGIN
 END;
 $business_feedback_append_only_contract$;
 ROLLBACK;
+
+
+-- This contract proves generic DELETE still fails without a live approved
+-- erasure request context. The positive three-person lifecycle is exercised by
+-- the non-superuser SaasTenantRetention RLS integration test.

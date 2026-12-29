@@ -94,6 +94,7 @@ interface TenantTableMetadata {
   table: string;
   safe: boolean;
   deletionGuarded: boolean;
+  feedbackErasureGuarded: boolean;
   timeColumn: string | null;
 }
 
@@ -277,7 +278,7 @@ export class SaasTenantGovernanceExecutionService {
           status = 'BLOCKED';
           manifest._blocked = 'SYNC_RUN_ROW_LIMIT_EXCEEDED';
         } else {
-          orderedTables = await this.orderTablesForDelete(client, mapped.map((item) => item.table));
+          orderedTables = await this.orderTablesForDelete(client, mapped.map((item) => item.table), tenantId);
           for (const tableName of orderedTables) {
             const table = mapped.find((entry) => entry.table === tableName) as TenantTableMetadata;
             const deleteResult = await client.query<{ affected: string }>(
@@ -427,8 +428,11 @@ export class SaasTenantGovernanceExecutionService {
 
         const categoryTables = [...new Set(categories.flatMap((category) => this.resolveTables(category)))].sort();
         const inspected = await this.inspectTables(client, categoryTables, false);
-        if (inspected.some((item) => !item.safe)) {
-          throw new ConflictException('A target table failed the forced-RLS tenant isolation contract; no erasure data was changed');
+        const unsafeTargets = inspected.filter((item) => !item.safe).map((item) => item.table);
+        if (unsafeTargets.length) {
+          throw new ConflictException(
+            'ERASURE_TARGET_RLS_CONTRACT_FAILED: ' + unsafeTargets.join(', ') + '; no erasure data was changed',
+          );
         }
         const retainedTables = inspected.filter((item) => FINANCIAL_CONTROL_TABLES.has(item.table));
         const mapped = inspected.filter((item) => !FINANCIAL_CONTROL_TABLES.has(item.table));
@@ -455,7 +459,18 @@ export class SaasTenantGovernanceExecutionService {
           retainedRows += count;
           retainedCounts[table.table] = count.toString();
         }
-        if (mapped.some((item) => item.deletionGuarded && BigInt(counts[item.table] ?? '0') > 0n)) {
+        const feedbackTable = mapped.find((item) => item.table === 'business_feedback');
+        const feedbackRows = BigInt(counts.business_feedback ?? '0');
+        if (feedbackRows > 0n && (!feedbackTable?.deletionGuarded
+          || !feedbackTable.feedbackErasureGuarded
+          || !categories.includes(SaasTransferDatasetCategory.BUSINESS_DATA))) {
+          throw new ConflictException('CBB feedback erasure requires the reviewed, active database erasure guard; no rows were deleted');
+        }
+        const unreviewedGuardedTable = mapped.find((item) =>
+          item.deletionGuarded
+          && BigInt(counts[item.table] ?? '0') > 0n
+          && !this.reviewedErasureAdapter(item, categories));
+        if (unreviewedGuardedTable) {
           throw new ConflictException('An erasure table has existing rows protected by an unreviewed DELETE trigger; no rows were deleted');
         }
         if (totalRows > BigInt(MAX_ROWS_PER_SYNC_RUN)) {
@@ -463,7 +478,7 @@ export class SaasTenantGovernanceExecutionService {
         }
         const dependencyProblem = await this.findDependencyBlock(client, tenantId, mapped, null);
         if (dependencyProblem) throw new ConflictException(dependencyProblem);
-        const orderedTables = await this.orderTablesForDelete(client, tables);
+        const orderedTables = await this.orderTablesForDelete(client, tables, tenantId);
         const executing = await client.query<ErasureRequestRow>(
           `UPDATE saas_tenant_data_erasure_requests
            SET status='EXECUTING', execution_started_by_user_id=$3, execution_started_at=clock_timestamp(),
@@ -477,6 +492,16 @@ export class SaasTenantGovernanceExecutionService {
         const deletedCounts: Record<string, string> = {};
         let deletedRows = 0n;
         for (const tableName of orderedTables) {
+          const isFeedbackAdapter = tableName === 'business_feedback'
+            && BigInt(counts[tableName] ?? '0') > 0n;
+          if (isFeedbackAdapter) {
+            // The DB trigger accepts this request ID only while its reviewed,
+            // three-person erasure request is EXECUTING in this same transaction.
+            await client.query(
+              "SELECT set_config('app.business_feedback_erasure_request_id', $1, true)",
+              [requestId],
+            );
+          }
           const resultDelete = await client.query<{ deleted: string }>(
             `WITH deleted AS (
                DELETE FROM public.${this.quoteIdentifier(tableName)} WHERE tenant_id=$1::uuid
@@ -484,6 +509,11 @@ export class SaasTenantGovernanceExecutionService {
              ) SELECT COUNT(*)::text AS deleted FROM deleted`,
             [tenantId],
           );
+          if (isFeedbackAdapter) {
+            await client.query(
+              "SELECT set_config('app.business_feedback_erasure_request_id', '', true)",
+            );
+          }
           const count = BigInt(resultDelete.rows[0]?.deleted ?? '0');
           if (count !== BigInt(counts[tableName] ?? '0')) {
             throw new ConflictException('Erasure count changed during execution; all changes have been rolled back');
@@ -491,6 +521,10 @@ export class SaasTenantGovernanceExecutionService {
           deletedRows += count;
           deletedCounts[tableName] = count.toString();
         }
+        const deletionAdapters = Object.fromEntries(mapped
+          .map((table) => [table.table, this.reviewedErasureAdapter(table, categories)] as const)
+          .filter(([tableName, adapter]) => adapter !== null && BigInt(counts[tableName] ?? '0') > 0n)
+          .map(([tableName, adapter]) => [tableName, adapter as string]));
         const manifest = {
           version: 1,
           requestId,
@@ -498,6 +532,7 @@ export class SaasTenantGovernanceExecutionService {
           categories: [...categories].sort(),
           sourceExportDigest: current.export_bundle_digest,
           tables: deletedCounts,
+          deletionAdapters,
           deletedRows: deletedRows.toString(),
           retainedTables: retainedCounts,
           retainedRows: retainedRows.toString(),
@@ -715,15 +750,33 @@ export class SaasTenantGovernanceExecutionService {
         table_exists: boolean;
         has_tenant_id: boolean;
         has_id: boolean;
+        has_factory_id: boolean;
+        has_traceability_composite_key: boolean;
         forced_rls: boolean;
         has_tenant_policy: boolean;
         deletion_guarded: boolean;
+        feedback_erasure_guarded: boolean;
         time_column: string | null;
       }>(
         `SELECT
            (c.oid IS NOT NULL) AS table_exists,
            EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attname='tenant_id' AND a.attnum>0 AND NOT a.attisdropped) AS has_tenant_id,
            EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attname='id' AND a.attnum>0 AND NOT a.attisdropped) AS has_id,
+           EXISTS (
+             SELECT 1 FROM pg_attribute a
+             WHERE a.attrelid=c.oid AND a.attname='factory_id'
+               AND a.atttypid='uuid'::regtype AND a.attnum>0 AND NOT a.attisdropped
+           ) AS has_factory_id,
+           EXISTS (
+             SELECT 1
+             FROM pg_constraint pk
+             WHERE pk.conrelid=c.oid AND pk.contype='p'
+               AND (
+                 SELECT array_agg(a.attname::text ORDER BY key_column.ordinality)
+                 FROM unnest(pk.conkey) WITH ORDINALITY AS key_column(attnum, ordinality)
+                 JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=key_column.attnum
+               ) = ARRAY['tenant_id','factory_id']::text[]
+           ) AS has_traceability_composite_key,
            COALESCE(c.relrowsecurity AND c.relforcerowsecurity, false) AS forced_rls,
            EXISTS (
              SELECT 1 FROM pg_policy p
@@ -738,6 +791,18 @@ export class SaasTenantGovernanceExecutionService {
              WHERE tr.tgrelid=c.oid AND NOT tr.tgisinternal AND tr.tgenabled <> 'D'
                AND (tr.tgtype::integer & 8) = 8
            ) AS deletion_guarded,
+           EXISTS (
+             SELECT 1
+             FROM pg_trigger tr
+             JOIN pg_proc fn ON fn.oid=tr.tgfoid
+             WHERE tr.tgrelid=c.oid
+               AND tr.tgname='business_feedback_append_only'
+               AND fn.proname='factoryos_cbb_guard_business_feedback_mutation'
+               AND NOT tr.tgisinternal AND tr.tgenabled <> 'D'
+               AND (tr.tgtype::integer & 1) = 1
+               AND (tr.tgtype::integer & 2) = 2
+               AND (tr.tgtype::integer & 8) = 8
+           ) AS feedback_erasure_guarded,
            (SELECT a.attname::text FROM pg_attribute a
              WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
                AND a.attname=ANY($2::text[])
@@ -748,8 +813,28 @@ export class SaasTenantGovernanceExecutionService {
         [table, [...POLICY_TIME_COLUMNS]],
       );
       const row = meta.rows[0];
-      const safe = Boolean(row?.table_exists && row.has_tenant_id && row.has_id && row.forced_rls && row.has_tenant_policy);
-      result.push({ table, safe, deletionGuarded: Boolean(row?.deletion_guarded), timeColumn: requireTimeColumn ? row?.time_column ?? null : null });
+      // traceability_settings is the sole reviewed composite-key exception:
+      // migration 074 and the migration-215 adapter registry pin its exact
+      // (tenant_id, factory_id) UUID primary key. No other table may omit id.
+      const hasStableIdentity = Boolean(row?.has_id || (
+        table === 'traceability_settings'
+        && row?.has_factory_id
+        && row?.has_traceability_composite_key
+      ));
+      const safe = Boolean(
+        row?.table_exists
+        && row.has_tenant_id
+        && hasStableIdentity
+        && row.forced_rls
+        && row.has_tenant_policy,
+      );
+      result.push({
+        table,
+        safe,
+        deletionGuarded: Boolean(row?.deletion_guarded),
+        feedbackErasureGuarded: Boolean(row?.feedback_erasure_guarded),
+        timeColumn: requireTimeColumn ? row?.time_column ?? null : null,
+      });
     }
     return result;
   }
@@ -836,47 +921,87 @@ export class SaasTenantGovernanceExecutionService {
     return result.rows;
   }
 
-  private async orderTablesForDelete(client: PoolClient, tables: string[]): Promise<string[]> {
+  private async orderTablesForDelete(client: PoolClient, tables: string[], tenantId: string): Promise<string[]> {
     const names = [...new Set(tables)];
     const selected = new Set(names);
-    const outgoing = new Map<string, Set<string>>();
-    const indegree = new Map<string, number>();
-    for (const name of names) {
-      outgoing.set(name, new Set<string>());
-      indegree.set(name, 0);
-    }
-    const edges = await this.foreignKeysReferencing(client, names);
-    for (const edge of edges) {
-      if (!selected.has(edge.childTable) || !selected.has(edge.parentTable) || edge.childTable === edge.parentTable) {
-        if (edge.childTable === edge.parentTable && selected.has(edge.childTable)) {
-          throw new ConflictException('Self-referencing data requires a reviewed category-specific erasure adapter');
-        }
-        continue;
+    const edges = (await this.foreignKeysReferencing(client, names))
+      .filter((edge) => selected.has(edge.childTable) && selected.has(edge.parentTable));
+
+    const topologicalOrder = (consideredEdges: ForeignKeyEdge[]): string[] => {
+      const outgoing = new Map<string, Set<string>>();
+      const indegree = new Map<string, number>();
+      for (const name of names) {
+        outgoing.set(name, new Set<string>());
+        indegree.set(name, 0);
       }
-      const targets = outgoing.get(edge.childTable) as Set<string>;
-      if (!targets.has(edge.parentTable)) {
-        targets.add(edge.parentTable);
-        indegree.set(edge.parentTable, (indegree.get(edge.parentTable) ?? 0) + 1);
-      }
-    }
-    const ready = names.filter((name) => indegree.get(name) === 0).sort();
-    const ordered: string[] = [];
-    while (ready.length) {
-      const current = ready.shift() as string;
-      ordered.push(current);
-      for (const next of outgoing.get(current) ?? []) {
-        const updated = (indegree.get(next) ?? 1) - 1;
-        indegree.set(next, updated);
-        if (updated === 0) {
-          ready.push(next);
-          ready.sort();
+      for (const edge of consideredEdges) {
+        const targets = outgoing.get(edge.childTable) as Set<string>;
+        if (!targets.has(edge.parentTable)) {
+          targets.add(edge.parentTable);
+          indegree.set(edge.parentTable, (indegree.get(edge.parentTable) ?? 0) + 1);
         }
       }
-    }
+      const ready = names.filter((name) => indegree.get(name) === 0).sort();
+      const ordered: string[] = [];
+      while (ready.length) {
+        const current = ready.shift() as string;
+        ordered.push(current);
+        for (const next of outgoing.get(current) ?? []) {
+          const updated = (indegree.get(next) ?? 1) - 1;
+          indegree.set(next, updated);
+          if (updated === 0) {
+            ready.push(next);
+            ready.sort();
+          }
+        }
+      }
+      return ordered;
+    };
+
+    // Prefer the catalog graph when it is acyclic. Only when the schema has a
+    // cycle do we inspect the tenant's real FK relationships, so empty cycles
+    // do not block an otherwise independent, approved erasure.
+    let ordered = topologicalOrder(edges);
     if (ordered.length !== names.length) {
-      throw new ConflictException('Cyclic foreign-key dependencies require a reviewed category-specific deletion plan');
+      const populatedEdges: ForeignKeyEdge[] = [];
+      for (const edge of edges) {
+        const join = edge.childColumns.map((column, index) =>
+          `c.${this.quoteIdentifier(column)} = p.${this.quoteIdentifier(edge.parentColumns[index] as string)}`,
+        ).join(' AND ');
+        const relationship = await client.query<{ present: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1
+             FROM public.${this.quoteIdentifier(edge.childTable)} c
+             JOIN public.${this.quoteIdentifier(edge.parentTable)} p ON ${join}
+             WHERE c.tenant_id=$1::uuid
+               AND p.tenant_id=$1::uuid
+           ) AS present`,
+          [tenantId],
+        );
+        if (relationship.rows[0]?.present) populatedEdges.push(edge);
+      }
+      ordered = topologicalOrder(populatedEdges);
+      if (ordered.length !== names.length) {
+        const cyclicTables = names.filter((name) => !ordered.includes(name));
+        throw new ConflictException(
+          'Cyclic populated foreign-key dependencies require a reviewed category-specific deletion plan: ' + cyclicTables.join(', '),
+        );
+      }
     }
     return ordered;
+  }
+
+  private reviewedErasureAdapter(
+    table: TenantTableMetadata,
+    categories: SaasTransferDatasetCategory[],
+  ): string | null {
+    if (table.table === 'business_feedback'
+      && table.deletionGuarded
+      && table.feedbackErasureGuarded
+      && categories.includes(SaasTransferDatasetCategory.BUSINESS_DATA)) {
+      return 'CBB_FEEDBACK_APPROVED_ERASURE_V1';
+    }
+    return null;
   }
 
   private resolveTables(category: SaasTransferDatasetCategory): string[] {

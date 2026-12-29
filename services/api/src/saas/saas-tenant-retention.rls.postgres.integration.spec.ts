@@ -56,16 +56,19 @@ postgresDescribe('SaaS tenant retention RLS (PostgreSQL integration)', () => {
   afterAll(async () => {
     try {
       if (adminPool && tenantIds.length) {
-        await adminPool.query('ALTER TABLE saas_tenant_data_erasure_requests DISABLE TRIGGER saas_tenant_data_erasure_request_guard');
+        await adminPool.query('ALTER TABLE saas_tenant_data_erasure_requests DISABLE TRIGGER ALL');
         await adminPool.query('ALTER TABLE saas_tenant_data_export_preservation_attestations DISABLE TRIGGER saas_export_preservation_attestation_guard');
         await adminPool.query('ALTER TABLE saas_tenant_data_retention_runs DISABLE TRIGGER saas_tenant_data_retention_runs_immutable');
-        await adminPool.query('ALTER TABLE saas_tenant_data_erasure_runs DISABLE TRIGGER saas_tenant_data_erasure_runs_immutable');
+        await adminPool.query('ALTER TABLE saas_tenant_data_erasure_runs DISABLE TRIGGER ALL');
         await adminPool.query('ALTER TABLE saas_tenant_data_legal_holds DISABLE TRIGGER saas_tenant_data_legal_hold_guard');
         await adminPool.query('ALTER TABLE saas_tenant_data_retention_policies DISABLE TRIGGER saas_retention_policy_immutable');
         await adminPool.query('ALTER TABLE saas_tenant_data_transfers DISABLE TRIGGER saas_tenant_data_transfer_immutable');
         await adminPool.query('ALTER TABLE saas_schema_compatibility_rules DISABLE TRIGGER saas_schema_compatibility_immutable');
+        await adminPool.query('ALTER TABLE business_feedback DISABLE TRIGGER business_feedback_append_only');
         try {
-          if (erasureRunRowIds.length) await adminPool.query('DELETE FROM saas_tenant_data_erasure_runs WHERE id = ANY($1::uuid[])', [erasureRunRowIds]);
+          // Include failed execution receipts created by executeErasure's catch path,
+          // not only successful run IDs returned to the test body.
+          await adminPool.query('DELETE FROM saas_tenant_data_erasure_runs WHERE tenant_id = ANY($1::uuid[])', [tenantIds]);
           if (retentionRunIds.length) await adminPool.query('DELETE FROM saas_tenant_data_retention_runs WHERE id = ANY($1::uuid[])', [retentionRunIds]);
           if (erasureRequestIds.length) await adminPool.query('DELETE FROM saas_tenant_data_erasure_requests WHERE id = ANY($1::uuid[])', [erasureRequestIds]);
           if (holdIds.length) await adminPool.query('DELETE FROM saas_tenant_data_legal_holds WHERE id = ANY($1::uuid[])', [holdIds]);
@@ -81,17 +84,19 @@ postgresDescribe('SaaS tenant retention RLS (PostgreSQL integration)', () => {
             }
           }
           await adminPool.query('DELETE FROM saas_schema_compatibility_rules WHERE tenant_id = ANY($1::uuid[])', [tenantIds]);
+          await adminPool.query('DELETE FROM business_feedback WHERE tenant_id = ANY($1::uuid[])', [tenantIds]);
           if (userIds.length) await adminPool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [userIds]);
           await adminPool.query('DELETE FROM tenants WHERE id = ANY($1::uuid[])', [tenantIds]);
         } finally {
-          await adminPool.query('ALTER TABLE saas_tenant_data_erasure_requests ENABLE TRIGGER saas_tenant_data_erasure_request_guard');
+          await adminPool.query('ALTER TABLE saas_tenant_data_erasure_requests ENABLE TRIGGER ALL');
           await adminPool.query('ALTER TABLE saas_tenant_data_export_preservation_attestations ENABLE TRIGGER saas_export_preservation_attestation_guard');
           await adminPool.query('ALTER TABLE saas_tenant_data_retention_runs ENABLE TRIGGER saas_tenant_data_retention_runs_immutable');
-          await adminPool.query('ALTER TABLE saas_tenant_data_erasure_runs ENABLE TRIGGER saas_tenant_data_erasure_runs_immutable');
+          await adminPool.query('ALTER TABLE saas_tenant_data_erasure_runs ENABLE TRIGGER ALL');
           await adminPool.query('ALTER TABLE saas_tenant_data_legal_holds ENABLE TRIGGER saas_tenant_data_legal_hold_guard');
           await adminPool.query('ALTER TABLE saas_tenant_data_retention_policies ENABLE TRIGGER saas_retention_policy_immutable');
           await adminPool.query('ALTER TABLE saas_tenant_data_transfers ENABLE TRIGGER saas_tenant_data_transfer_immutable');
           await adminPool.query('ALTER TABLE saas_schema_compatibility_rules ENABLE TRIGGER saas_schema_compatibility_immutable');
+          await adminPool.query('ALTER TABLE business_feedback ENABLE TRIGGER business_feedback_append_only');
         }
       }
     } finally {
@@ -243,6 +248,111 @@ postgresDescribe('SaaS tenant retention RLS (PostgreSQL integration)', () => {
       [second.tenantId, randomUUID(), 'f'.repeat(64), second.userId],
       { tenantId: first.tenantId, userId: first.userId },
     )).rejects.toMatchObject({ code: '42501' });
+  }, 60000);
+
+
+  it('deletes CBB feedback only inside its reviewed three-person BUSINESS_DATA erasure execution', async () => {
+    const identity = await createIdentity('cbb-feedback-reviewed-erasure');
+    // business_feedback has no factory FK; keep this fixture's factory
+    // scope isolated without creating additional BUSINESS_DATA rows.
+    const factoryId = randomUUID();
+
+    const feedbackId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO business_feedback
+       (id, tenant_id, factory_id, subject_type, subject_id, feedback_type, payload_json, created_by)
+       VALUES ($1,$2,$3,'ENTITY',$4,'ERASURE_INTEGRATION',
+         '{"private_note":"must be removed by approved tenant erasure"}'::jsonb,$5)`,
+      [feedbackId, identity.tenantId, factoryId, randomUUID(), identity.userId],
+    );
+
+    const createdExport = await transfers.createExport(identity.tenantId, identity.userId, {
+      source_schema_version: '1.0.0',
+      reason: 'Preserve CBB feedback before approved tenant erasure',
+      idempotency_key: 'cbb-feedback-export-' + identity.tenantId,
+    } as never);
+    exportIds.push({ tenantId: identity.tenantId, transferId: createdExport.transfer.transferId });
+    const completedExport = await transfers.attestExport(identity.tenantId, identity.userId, createdExport.transfer.transferId, {
+      expected_version: 1,
+      bundle_reference: 'cbb-feedback-erasure-bundle-' + identity.tenantId.slice(0, 8),
+      bundle_digest: digest,
+      dataset_manifest: manifest(1),
+      reason: 'Verify the preserved feedback export before erasure',
+      idempotency_key: 'cbb-feedback-export-attest-' + identity.tenantId,
+    } as never);
+
+    async function createPrincipal(label: string) {
+      const userId = randomUUID();
+      userIds.push(userId);
+      await adminPool.query(
+        'INSERT INTO users (id, external_subject, email, display_name, status) VALUES ($1,$2,$3,$4,\'ACTIVE\')',
+        [userId, label + '-' + userId, label + '-' + userId + '@factoryos.test', label],
+      );
+      return userId;
+    }
+
+    const preservationVerifier = await createPrincipal('CBB Feedback Preservation Verifier');
+    const independentReviewer = await createPrincipal('CBB Feedback Erasure Reviewer');
+    const independentExecutor = await createPrincipal('CBB Feedback Erasure Executor');
+    const preserved = await retention.attestExportPreservation(identity.tenantId, preservationVerifier,
+      createdExport.transfer.transferId, {
+        expected_version: completedExport.transfer.version,
+        bundle_digest: digest,
+        verification_method: 'READ_BACK_HASH',
+        verification_reference: 'cbb-feedback-readback-' + identity.tenantId.slice(0, 8),
+        reason: 'Independently verify the exact CBB feedback export digest',
+        idempotency_key: 'cbb-feedback-preservation-' + identity.tenantId,
+      } as never);
+    expect(preserved.attestation.bundleDigest).toBe(digest);
+
+    const erasure = await retention.createErasureRequest(identity.tenantId, identity.userId, {
+      categories: [SaasTransferDatasetCategory.BUSINESS_DATA],
+      export_transfer_id: createdExport.transfer.transferId,
+      export_transfer_version: completedExport.transfer.version,
+      export_bundle_digest: digest,
+      reason: 'Approved tenant offboarding requires CBB feedback erasure',
+      idempotency_key: 'cbb-feedback-erasure-request-' + identity.tenantId,
+    } as never);
+    erasureRequestIds.push(erasure.request.id);
+
+    // The runtime DELETE privilege alone cannot bypass the row trigger.
+    await expect(database.query(
+      'DELETE FROM business_feedback WHERE tenant_id=$1::uuid AND id=$2::uuid',
+      [identity.tenantId, feedbackId],
+      { tenantId: identity.tenantId, userId: independentExecutor },
+    )).rejects.toMatchObject({ code: '55000' });
+
+    const reviewed = await retention.reviewErasureRequest(identity.tenantId, independentReviewer,
+      erasure.request.requestId, {
+        expected_version: 1,
+        decision: 'APPROVE',
+        reason: 'Independent reviewer approved the preserved BUSINESS_DATA erasure',
+      } as never);
+    expect(reviewed.status).toBe('APPROVED');
+
+    const execution = await governance.executeErasure(identity.tenantId, independentExecutor,
+      erasure.request.requestId, {
+        expected_version: 2,
+        reason: 'Execute independently approved CBB feedback tenant erasure',
+        idempotency_key: 'cbb-feedback-erasure-execute-' + identity.tenantId,
+      } as never);
+    erasureRunRowIds.push(execution.run.id);
+
+    expect(execution.run.status).toBe('COMPLETED');
+    expect(BigInt(execution.run.deletedRows)).toBeGreaterThanOrEqual(1n);
+    expect(execution.run.tableManifest).toMatchObject({
+      tables: { business_feedback: '1' },
+      deletionAdapters: { business_feedback: 'CBB_FEEDBACK_APPROVED_ERASURE_V1' },
+      receiptScope: 'POSTGRESQL_ONLY',
+      wholeTenantErasureVerified: false,
+      requiresExternalPropagation: true,
+    });
+
+    const remains = await adminPool.query(
+      'SELECT id FROM business_feedback WHERE tenant_id=$1::uuid AND id=$2::uuid',
+      [identity.tenantId, feedbackId],
+    );
+    expect(remains.rows).toHaveLength(0);
   }, 60000);
 
   it('does not expose tenant records when no tenant context is established', async () => {
