@@ -914,20 +914,28 @@ describe(
               ],
             );
 
-            await adminPool.query(
-              `
-              DELETE FROM business_feedback
-              WHERE
-                tenant_id IN (
-                  $1,
-                  $2
-                )
-              `,
-              [
-                tenantAId,
-                tenantBId,
-              ],
-            );
+            // Privileged test-fixture cleanup only. The application runtime
+            // cannot mutate feedback and the dedicated trigger protects the ledger.
+            const feedbackCleanupClient = await adminPool.connect();
+            try {
+              await feedbackCleanupClient.query('BEGIN');
+              await feedbackCleanupClient.query(
+                'ALTER TABLE business_feedback DISABLE TRIGGER business_feedback_append_only',
+              );
+              await feedbackCleanupClient.query(
+                `DELETE FROM business_feedback WHERE tenant_id IN ($1, $2)`,
+                [tenantAId, tenantBId],
+              );
+              await feedbackCleanupClient.query(
+                'ALTER TABLE business_feedback ENABLE TRIGGER business_feedback_append_only',
+              );
+              await feedbackCleanupClient.query('COMMIT');
+            } catch (cleanupError) {
+              await feedbackCleanupClient.query('ROLLBACK').catch(() => undefined);
+              throw cleanupError;
+            } finally {
+              feedbackCleanupClient.release();
+            }
 
             /*
              * Blueprint deletion cascades into:

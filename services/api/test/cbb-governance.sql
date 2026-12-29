@@ -73,7 +73,9 @@ BEGIN
     'business_cbb_rollback_owner_requirements_immutable',
     'business_cbb_rollback_approvals_immutable',
     'business_cbb_rollback_approvals_actor_guard',
-    'business_cbb_impact_links_immutable'
+    'business_cbb_impact_links_immutable',
+    'business_feedback_append_only',
+    'business_feedback_no_truncate'
   ] LOOP
     IF NOT EXISTS (
       SELECT 1 FROM pg_trigger t
@@ -91,8 +93,27 @@ BEGIN
     SELECT 1 FROM schema_migrations WHERE version='245_cbb_owner_approved_rollback'
   ) OR NOT EXISTS (
     SELECT 1 FROM schema_migrations WHERE version='248_cbb_feedback_author_history'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM schema_migrations WHERE version='249_cbb_feedback_append_only'
   ) THEN
     RAISE EXCEPTION 'CBB_GOVERNANCE_MIGRATION_REGISTRATION_MISSING';
+  END IF;
+
+  IF position('BUSINESS_FEEDBACK_IS_APPEND_ONLY'
+      IN pg_get_functiondef('public.factoryos_cbb_guard_business_feedback_mutation()'::regprocedure)) = 0
+     OR position('BUSINESS_FEEDBACK_TRUNCATE_IS_NOT_ALLOWED'
+      IN pg_get_functiondef('public.factoryos_cbb_reject_business_feedback_truncate()'::regprocedure)) = 0 THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_DATABASE_APPEND_ONLY_GUARD_MISSING';
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='factoryos_app') THEN
+    IF NOT has_table_privilege('factoryos_app','public.business_feedback','SELECT')
+       OR NOT has_table_privilege('factoryos_app','public.business_feedback','INSERT')
+       OR has_table_privilege('factoryos_app','public.business_feedback','UPDATE')
+       OR has_table_privilege('factoryos_app','public.business_feedback','DELETE')
+       OR has_table_privilege('factoryos_app','public.business_feedback','TRUNCATE') THEN
+      RAISE EXCEPTION 'CBB_FEEDBACK_RUNTIME_PRIVILEGES_INVALID';
+    END IF;
   END IF;
 
   IF position('created_by' IN pg_get_indexdef('public.idx_business_feedback_author_history'::regclass)) = 0
@@ -316,3 +337,65 @@ BEGIN
 
   RAISE NOTICE 'CBB governance access, staleness, terminology, impact and owner-approved rollback contract passed';
 END $$;
+
+
+-- Exercise the actual feedback row guards using a disposable fixture. The
+-- transaction is rolled back so this contract never retains test data.
+BEGIN;
+DO $business_feedback_append_only_contract$
+DECLARE
+  v_feedback_id uuid;
+  v_update_rejected boolean := false;
+  v_delete_rejected boolean := false;
+  v_payload jsonb;
+  v_exists boolean;
+BEGIN
+  INSERT INTO business_feedback (
+    tenant_id, factory_id, subject_type, subject_id, feedback_type, payload_json, created_by
+  ) VALUES (
+    gen_random_uuid(), gen_random_uuid(), 'ENTITY', gen_random_uuid(),
+    'APPEND_ONLY_CONTRACT', jsonb_build_object('note', 'original'), NULL
+  )
+  RETURNING id INTO v_feedback_id;
+
+  BEGIN
+    UPDATE business_feedback
+    SET payload_json=jsonb_build_object('note', 'tampered')
+    WHERE id=v_feedback_id;
+  EXCEPTION WHEN SQLSTATE '55000' THEN
+    v_update_rejected := true;
+  END;
+  IF NOT v_update_rejected THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_UPDATE_WAS_NOT_BLOCKED';
+  END IF;
+
+  SELECT payload_json INTO v_payload
+  FROM business_feedback
+  WHERE id=v_feedback_id;
+  IF v_payload IS DISTINCT FROM jsonb_build_object('note', 'original') THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_UPDATE_CHANGED_IMMUTABLE_PAYLOAD';
+  END IF;
+
+  BEGIN
+    DELETE FROM business_feedback WHERE id=v_feedback_id;
+  EXCEPTION WHEN SQLSTATE '55000' THEN
+    v_delete_rejected := true;
+  END;
+  IF NOT v_delete_rejected THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_DELETE_WAS_NOT_BLOCKED';
+  END IF;
+
+  SELECT EXISTS(SELECT 1 FROM business_feedback WHERE id=v_feedback_id)
+    INTO v_exists;
+  IF NOT v_exists THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_DELETE_REMOVED_APPEND_ONLY_ROW';
+  END IF;
+
+  -- The existing users(id) ON DELETE SET NULL anonymization is allowed only
+  -- when no other feedback column changes.
+  UPDATE business_feedback SET created_by=NULL WHERE id=v_feedback_id;
+
+  RAISE NOTICE 'CBB feedback append-only row guards and creator-anonymization exception passed';
+END;
+$business_feedback_append_only_contract$;
+ROLLBACK;
