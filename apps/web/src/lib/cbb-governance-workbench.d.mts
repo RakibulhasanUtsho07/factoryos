@@ -78,6 +78,9 @@ export interface CbbGovernanceClient {
   rollbackToVersion(input: CbbRollbackInput): Promise<unknown>;
   createBusinessFeedback(input: CbbCreateBusinessFeedbackInput): Promise<unknown>;
   listOwnFeedback(query?: CbbFeedbackQuery): Promise<unknown>;
+  listFeedbackReviewInbox(query?: CbbFeedbackReviewInboxQuery): Promise<unknown>;
+  getFeedbackReviewHistory(query: CbbFeedbackReviewHistoryQuery): Promise<unknown>;
+  decideFeedbackReview(input: CbbDecideFeedbackReviewInput): Promise<unknown>;
   getConflictHistory(input: CbbConflictHistoryQuery): Promise<unknown>;
   decideConflict(input: CbbDecideConflictInput): Promise<unknown>;
   scanStaleness(): Promise<unknown>;
@@ -299,6 +302,30 @@ export interface CbbCreateBusinessFeedbackInput {
 }
 
 export const cbbFeedbackSubjectTypes: readonly CbbFeedbackSubjectType[];
+
+export type CbbFeedbackReviewStatus = "OPEN" | "ACKNOWLEDGED" | "IN_PROGRESS" | "RESOLVED" | "DISMISSED";
+export type CbbFeedbackReviewDecision = Exclude<CbbFeedbackReviewStatus, "OPEN">;
+
+export interface CbbFeedbackReviewInboxQuery {
+  status?: CbbFeedbackReviewStatus;
+  limit?: number;
+  offset?: number;
+}
+export interface CbbFeedbackReviewHistoryQuery {
+  feedbackId: string;
+  limit?: number;
+  offset?: number;
+}
+export interface CbbDecideFeedbackReviewInput {
+  feedbackId: string;
+  reviewStatus: CbbFeedbackReviewDecision;
+  expectedVersion: number;
+  decisionReason: string;
+  submitterResponse?: string;
+}
+
+export const cbbFeedbackReviewStatuses: readonly CbbFeedbackReviewStatus[];
+export const cbbFeedbackReviewDecisions: readonly CbbFeedbackReviewDecision[];
 
 export interface CbbImportResearchEvidenceInput {
   sourceId: string;

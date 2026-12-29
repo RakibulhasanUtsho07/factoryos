@@ -93,9 +93,13 @@ const auditRecordMock =
     ) => Promise<void>
   >();
 
+const auditRecordWithClientMock = jest.fn(async (_client: unknown, _input: unknown) => 'audit-event-id');
+
 const auditService = {
   record:
     auditRecordMock,
+  recordWithClient:
+    auditRecordWithClientMock,
 };
 
 const evidenceAdmissibilityService = {
@@ -957,6 +961,7 @@ describe(
         expect(queryMock.mock.calls[0]?.[0]).toContain('f.factory_id = $2');
         expect(queryMock.mock.calls[0]?.[1]).toEqual([
           tenantId, factoryId, userId, 'ENTITY', 'INCORRECT', 1, 0,
+          ['ACKNOWLEDGED', 'IN_PROGRESS', 'RESOLVED', 'DISMISSED'],
         ]);
         expect(result).toEqual({
           items: [{
@@ -966,6 +971,9 @@ describe(
             feedbackType: 'INCORRECT',
             payload: { note: 'Wrong name' },
             createdAt: '2026-10-06T00:00:00.000Z',
+            reviewStatus: 'OPEN',
+            reviewVersion: 0,
+            submitterResponse: null,
           }],
           total: 2,
           limit: 1,
@@ -991,6 +999,209 @@ describe(
         service.listOwnFeedback(tenantId, factoryId, userId, { offset: 100001 }),
       ).rejects.toThrow('Feedback history offset must not exceed 100000');
       expect(queryMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('lists the authenticated factory feedback review inbox with OPEN as the default state and hides reviewer own submissions', async () => {
+      queryMock.mockResolvedValueOnce({
+        rows: [{
+          id: feedbackId,
+          subject_type: 'ENTITY',
+          subject_id: entityId,
+          feedback_type: 'INCORRECT',
+          payload_json: { note: 'Wrong name' },
+          created_by: 'a0000000-0000-4000-8000-000000000099',
+          created_at: '2026-10-06T00:00:00.000Z',
+          review_status: 'OPEN',
+          review_version: 0,
+          reviewer_user_id: null,
+          reviewed_at: null,
+          decision_reason: null,
+          submitter_response: null,
+          total_count: '1',
+        }],
+      });
+
+      const result = await service.listFeedbackReviewInbox(tenantId, factoryId, userId);
+      const sql = String(queryMock.mock.calls[0]?.[0]);
+      expect(sql).toContain('f.tenant_id = $1');
+      expect(sql).toContain('f.factory_id = $2');
+      expect(sql).toContain("f.created_by IS NULL OR f.created_by <> $7::uuid");
+      expect(queryMock.mock.calls[0]?.[1]).toEqual([
+        tenantId, factoryId, 'OPEN', ['ACKNOWLEDGED', 'IN_PROGRESS', 'RESOLVED', 'DISMISSED'], 50, 0, userId,
+      ]);
+      expect(result.items).toEqual([expect.objectContaining({
+        id: feedbackId, reviewStatus: 'OPEN', reviewVersion: 0, decisionReason: null,
+      })]);
+      expect(result).toEqual(expect.objectContaining({ total: 1, limit: 50, offset: 0, hasMore: false }));
+    });
+
+    it('rejects unsupported reviewer inbox statuses before database access', async () => {
+      await expect(service.listFeedbackReviewInbox(tenantId, factoryId, userId, { status: 'PENDING' }))
+        .rejects.toThrow('Feedback review status is invalid');
+      expect(queryMock).not.toHaveBeenCalled();
+    });
+
+    it('lists append-only review history only after confirming the feedback is in the requested factory', async () => {
+      queryMock
+        .mockResolvedValueOnce({ rows: [{ id: feedbackId }] })
+        .mockResolvedValueOnce({ rows: [{
+          id: 'd0000000-0000-4000-8000-000000000001',
+          action: 'ACKNOWLEDGED',
+          actor_user_id: 'a0000000-0000-4000-8000-000000000099',
+          created_at: '2026-10-07T00:00:00.000Z',
+          payload: { reviewVersion: 1, decisionReason: 'Reviewed the reported issue in the process context.', submitterResponse: 'We acknowledged your report and started review.' },
+          total_count: '1',
+        }] });
+
+      const result = await service.listFeedbackReviewHistory(tenantId, factoryId, userId, feedbackId, { limit: 25, offset: 0 });
+      expect(queryMock.mock.calls[0]?.[1]).toEqual([tenantId, factoryId, feedbackId]);
+      expect(queryMock.mock.calls[1]?.[1]).toEqual([
+        tenantId, factoryId, feedbackId, ['ACKNOWLEDGED', 'IN_PROGRESS', 'RESOLVED', 'DISMISSED'], 25, 0,
+      ]);
+      expect(result.items).toEqual([expect.objectContaining({
+        reviewStatus: 'ACKNOWLEDGED', reviewVersion: 1,
+        decisionReason: 'Reviewed the reported issue in the process context.',
+        submitterResponse: 'We acknowledged your report and started review.',
+      })]);
+    });
+
+    it('rejects reviewer history lookup outside the selected tenant/factory scope', async () => {
+      queryMock.mockResolvedValueOnce({ rows: [] });
+      await expect(service.listFeedbackReviewHistory(tenantId, factoryId, userId, feedbackId))
+        .rejects.toBeInstanceOf(NotFoundException);
+      expect(queryMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects feedback review by the original submitter', async () => {
+      queryMock
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({
+          rows: [{
+            id: feedbackId, tenant_id: tenantId, factory_id: factoryId,
+            subject_type: 'ENTITY', subject_id: entityId, feedback_type: 'INCORRECT',
+            payload_json: {}, created_by: userId, created_at: '2026-10-06T00:00:00.000Z',
+          }],
+        });
+      await expect(service.decideBusinessFeedbackReview(tenantId, factoryId, userId, feedbackId, {
+        reviewStatus: 'ACKNOWLEDGED', expectedVersion: 0,
+        decisionReason: 'Reviewed the reported issue in the process context.',
+      })).rejects.toThrow('A feedback submitter cannot review their own submission');
+      expect(queryMock).toHaveBeenCalledTimes(2);
+      expect(auditRecordWithClientMock).not.toHaveBeenCalled();
+    });
+
+    it('appends an initial ACKNOWLEDGED decision transactionally with version and public response', async () => {
+      queryMock
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({
+          rows: [{
+            id: feedbackId, tenant_id: tenantId, factory_id: factoryId,
+            subject_type: 'ENTITY', subject_id: entityId, feedback_type: 'INCORRECT',
+            payload_json: { note: 'Wrong name' }, created_by: 'a0000000-0000-4000-8000-000000000099',
+            created_at: '2026-10-06T00:00:00.000Z',
+          }],
+        })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] });
+
+      const result = await service.decideBusinessFeedbackReview(tenantId, factoryId, userId, feedbackId, {
+        reviewStatus: 'ACKNOWLEDGED',
+        expectedVersion: 0,
+        decisionReason: 'Reviewed the reported issue and confirmed it needs follow-up.',
+        submitterResponse: 'Your report is acknowledged and has entered the review queue.',
+      });
+
+      expect(transactionMock).toHaveBeenCalledTimes(1);
+      expect(String(queryMock.mock.calls[0]?.[0])).toContain('pg_advisory_xact_lock');
+      expect(String(queryMock.mock.calls[1]?.[0])).toContain('FROM business_feedback');
+      expect(auditRecordWithClientMock).toHaveBeenCalledTimes(1);
+      expect(auditRecordWithClientMock.mock.calls[0]?.[1]).toEqual(expect.objectContaining({
+        tenantId, factoryId, actorUserId: userId,
+        eventType: 'BUSINESS_MODEL_FEEDBACK',
+        action: 'ACKNOWLEDGED',
+        resourceType: 'BUSINESS_FEEDBACK',
+        resourceId: feedbackId,
+        dataClass: 'INTERNAL',
+        payload: expect.objectContaining({
+          reviewVersion: 1,
+          decisionReason: 'Reviewed the reported issue and confirmed it needs follow-up.',
+          submitterResponse: 'Your report is acknowledged and has entered the review queue.',
+          result: 'REVIEWED',
+        }),
+      }));
+      expect(result).toEqual(expect.objectContaining({
+        id: 'audit-event-id', feedbackId, reviewStatus: 'ACKNOWLEDGED', reviewVersion: 1, replayed: false,
+      }));
+    });
+
+    it('rejects stale review versions and does not append a decision event', async () => {
+      queryMock
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({
+          rows: [{
+            id: feedbackId, tenant_id: tenantId, factory_id: factoryId,
+            subject_type: 'ENTITY', subject_id: entityId, feedback_type: 'INCORRECT',
+            payload_json: {}, created_by: 'a0000000-0000-4000-8000-000000000099',
+            created_at: '2026-10-06T00:00:00.000Z',
+          }],
+        })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{
+          id: 'd0000000-0000-4000-8000-000000000001',
+          action: 'ACKNOWLEDGED', actor_user_id: userId,
+          created_at: '2026-10-07T00:00:00.000Z', payload: { reviewVersion: 2 },
+        }] });
+
+      await expect(service.decideBusinessFeedbackReview(tenantId, factoryId, userId, feedbackId, {
+        reviewStatus: 'IN_PROGRESS', expectedVersion: 1,
+        decisionReason: 'The review is being progressed after validating the source record.',
+      })).rejects.toThrow('Feedback review version is stale');
+      expect(auditRecordWithClientMock).not.toHaveBeenCalled();
+    });
+
+    it('replays an identical review decision without appending a duplicate audit event', async () => {
+      const decision = {
+        reviewStatus: 'ACKNOWLEDGED',
+        expectedVersion: 0,
+        decisionReason: 'Reviewed the reported issue and confirmed it needs follow-up.',
+        submitterResponse: 'Your report is acknowledged and has entered the review queue.',
+      };
+      const crypto = await import('node:crypto');
+      const requestHash = crypto.createHash('sha256').update(JSON.stringify({
+        tenantId, factoryId, actorUserId: userId, feedbackId,
+        reviewStatus: decision.reviewStatus, expectedVersion: decision.expectedVersion,
+        decisionReason: decision.decisionReason, submitterResponse: decision.submitterResponse,
+      })).digest('hex');
+      const idempotencyKey = `feedback-review:${feedbackId}:${userId}:0:ACKNOWLEDGED`;
+      queryMock
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({
+          rows: [{
+            id: feedbackId, tenant_id: tenantId, factory_id: factoryId,
+            subject_type: 'ENTITY', subject_id: entityId, feedback_type: 'INCORRECT',
+            payload_json: {}, created_by: 'a0000000-0000-4000-8000-000000000099',
+            created_at: '2026-10-06T00:00:00.000Z',
+          }],
+        })
+        .mockResolvedValueOnce({ rows: [{
+          id: 'd0000000-0000-4000-8000-000000000001',
+          action: 'ACKNOWLEDGED', actor_user_id: userId, created_at: '2026-10-07T00:00:00.000Z',
+          payload: { idempotencyKey, requestHash, reviewVersion: 1 },
+        }] });
+
+      const result = await service.decideBusinessFeedbackReview(tenantId, factoryId, userId, feedbackId, decision);
+      expect(result).toEqual(expect.objectContaining({ reviewStatus: 'ACKNOWLEDGED', reviewVersion: 1, replayed: true }));
+      expect(queryMock).toHaveBeenCalledTimes(3);
+      expect(auditRecordWithClientMock).not.toHaveBeenCalled();
+    });
+
+    it('requires a public response when resolving or dismissing feedback', async () => {
+      await expect(service.decideBusinessFeedbackReview(tenantId, factoryId, userId, feedbackId, {
+        reviewStatus: 'RESOLVED',
+        expectedVersion: 0,
+        decisionReason: 'Reviewed the issue and confirmed the corrective action.',
+      })).rejects.toThrow('A submitterResponse of at least 10 characters is required');
+      expect(transactionMock).not.toHaveBeenCalled();
     });
 
     // ==========================================================

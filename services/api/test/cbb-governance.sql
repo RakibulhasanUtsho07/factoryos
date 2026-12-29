@@ -53,7 +53,9 @@ BEGIN
     'idx_cbb_rollback_owner_requirements_request',
     'idx_cbb_rollback_approvals_request',
     'idx_business_acl_history_scope',
-    'idx_business_feedback_author_history'
+    'idx_business_feedback_author_history',
+    'idx_audit_cbb_feedback_review_history',
+    'uq_audit_cbb_feedback_review_idempotency'
   ] LOOP
     IF to_regclass('public.' || required_index) IS NULL THEN
       RAISE EXCEPTION 'CBB_GOVERNANCE_REQUIRED_INDEX_MISSING: %', required_index;
@@ -75,7 +77,9 @@ BEGIN
     'business_cbb_rollback_approvals_actor_guard',
     'business_cbb_impact_links_immutable',
     'business_feedback_append_only',
-    'business_feedback_no_truncate'
+    'business_feedback_no_truncate',
+    'cbb_feedback_review_event_insert_guard',
+    'cbb_feedback_review_event_append_only'
   ] LOOP
     IF NOT EXISTS (
       SELECT 1 FROM pg_trigger t
@@ -97,6 +101,10 @@ BEGIN
     SELECT 1 FROM schema_migrations WHERE version='249_cbb_feedback_append_only'
   ) OR NOT EXISTS (
     SELECT 1 FROM schema_migrations WHERE version='250_cbb_feedback_reviewed_erasure_adapter'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM schema_migrations WHERE version='251_cbb_feedback_preservation_attester_separation'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM schema_migrations WHERE version='252_cbb_feedback_review_decision_workflow'
   ) THEN
     RAISE EXCEPTION 'CBB_GOVERNANCE_MIGRATION_REGISTRATION_MISSING';
   END IF;
@@ -457,3 +465,63 @@ BEGIN
   RAISE NOTICE 'CBB feedback preservation attester/requester/reviewer/executor separation contract passed';
 END;
 $business_feedback_preservation_attester_separation_contract$;
+
+
+-- Review decisions are immutable audit-event transitions, not edits to the
+-- business_feedback source row. The database enforces the state machine too.
+DO $business_feedback_review_workflow_contract$
+DECLARE
+  v_insert_definition text := pg_get_functiondef(
+    'public.factoryos_guard_cbb_feedback_review_event_insert()'::regprocedure
+  );
+  v_mutation_definition text := pg_get_functiondef(
+    'public.factoryos_guard_cbb_feedback_review_event_mutation()'::regprocedure
+  );
+BEGIN
+  IF to_regclass('public.idx_audit_cbb_feedback_review_history') IS NULL
+     OR to_regclass('public.uq_audit_cbb_feedback_review_idempotency') IS NULL THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_REVIEW_INDEXES_MISSING';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger t
+    WHERE t.tgname='cbb_feedback_review_event_insert_guard'
+      AND t.tgrelid='public.audit_events'::regclass AND NOT t.tgisinternal AND t.tgenabled <> 'D'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM pg_trigger t
+    WHERE t.tgname='cbb_feedback_review_event_append_only'
+      AND t.tgrelid='public.audit_events'::regclass AND NOT t.tgisinternal AND t.tgenabled <> 'D'
+  ) THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_REVIEW_EVENT_TRIGGERS_MISSING';
+  END IF;
+
+  IF position('CBB_FEEDBACK_SUBMITTER_CANNOT_REVIEW_OWN_FEEDBACK' IN v_insert_definition)=0
+     OR position('ai.business.review' IN v_insert_definition)=0
+     OR position('CBB_FEEDBACK_REVIEW_VERSION_CONFLICT' IN v_insert_definition)=0
+     OR position('CBB_FEEDBACK_REVIEW_INVALID_STATE_TRANSITION' IN v_insert_definition)=0
+     OR position('CBB_FEEDBACK_REVIEW_TERMINAL_DECISION_REQUIRES_SUBMITTER_RESPONSE' IN v_insert_definition)=0
+     OR position('app.tenant_id' IN v_insert_definition)=0
+     OR position('app.user_id' IN v_insert_definition)=0 THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_REVIEW_INSERT_GUARD_INCOMPLETE';
+  END IF;
+
+  IF position('CBB_FEEDBACK_REVIEW_EVENTS_ARE_APPEND_ONLY' IN v_mutation_definition)=0 THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_REVIEW_APPEND_ONLY_GUARD_MISSING';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_class c
+    WHERE c.oid='public.audit_events'::regclass AND c.relrowsecurity AND c.relforcerowsecurity
+  ) THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_REVIEW_AUDIT_RLS_NOT_FORCED';
+  END IF;
+
+  IF has_table_privilege('factoryos_app','public.audit_events','UPDATE')
+     OR has_table_privilege('factoryos_app','public.audit_events','DELETE')
+     OR has_table_privilege('factoryos_app','public.audit_events','TRUNCATE') THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_REVIEW_AUDIT_RUNTIME_MUTATION_PRIVILEGE_PRESENT';
+  END IF;
+
+  RAISE NOTICE 'CBB feedback review state machine, IAM, version fence, idempotency and append-only audit contract passed';
+END;
+$business_feedback_review_workflow_contract$;

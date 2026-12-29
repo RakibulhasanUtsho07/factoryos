@@ -39,8 +39,9 @@ BEGIN
      OR to_regclass('public.business_cbb_owner_reconfirmation_events') IS NULL
      OR to_regclass('public.business_cbb_staleness_review_history') IS NULL
      OR to_regclass('public.business_feedback') IS NULL
-     OR NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version='250_cbb_feedback_reviewed_erasure_adapter') THEN
-    RAISE EXCEPTION 'CBB_GOVERNANCE_MIGRATIONS_245_250_MUST_BE_APPLIED_FIRST';
+     OR NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version='250_cbb_feedback_reviewed_erasure_adapter')
+     OR NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version='252_cbb_feedback_review_decision_workflow') THEN
+    RAISE EXCEPTION 'CBB_GOVERNANCE_MIGRATIONS_245_252_MUST_BE_APPLIED_FIRST';
   END IF;
 
   IF EXISTS (
@@ -85,6 +86,16 @@ BEGIN
   -- API feedback is read/insert only. DB triggers are a second fence.
   EXECUTE 'REVOKE ALL PRIVILEGES ON TABLE public.business_feedback FROM factoryos_app';
   EXECUTE 'GRANT SELECT,INSERT,DELETE ON TABLE public.business_feedback TO factoryos_app';
+
+  -- All API audit records, including CBB feedback decisions, are append-only.
+  EXECUTE 'REVOKE UPDATE,DELETE,TRUNCATE ON TABLE public.audit_events FROM factoryos_app';
+  IF has_table_privilege('factoryos_app','public.audit_events','UPDATE')
+     OR has_table_privilege('factoryos_app','public.audit_events','DELETE')
+     OR has_table_privilege('factoryos_app','public.audit_events','TRUNCATE')
+     OR NOT has_table_privilege('factoryos_app','public.audit_events','SELECT')
+     OR NOT has_table_privilege('factoryos_app','public.audit_events','INSERT') THEN
+    RAISE EXCEPTION 'CBB_GOVERNANCE_AUDIT_RUNTIME_PRIVILEGES_INVALID';
+  END IF;
 
   IF NOT has_table_privilege('factoryos_app','public.business_cbb_rollback_requests','SELECT')
      OR NOT has_table_privilege('factoryos_app','public.business_cbb_rollback_requests','INSERT')
