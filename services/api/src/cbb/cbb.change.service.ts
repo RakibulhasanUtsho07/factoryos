@@ -1009,7 +1009,7 @@ export class CbbChangeService {
           AND e.action=ANY($4::text[])
       ),
       page AS (
-        SELECT * FROM scoped ORDER BY sort_created_at ASC, id ASC LIMIT $5 OFFSET $6
+        SELECT * FROM scoped ORDER BY (payload->>'reviewVersion')::integer ASC, sort_created_at ASC, id ASC LIMIT $5 OFFSET $6
       ),
       totals AS (SELECT COUNT(*)::bigint AS total_count FROM scoped)
       SELECT page.id,page.action,page.actor_user_id,page.created_at,page.payload,
