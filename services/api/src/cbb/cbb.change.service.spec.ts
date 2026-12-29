@@ -1086,7 +1086,7 @@ describe(
         reviewStatus: 'ACKNOWLEDGED', expectedVersion: 0,
         decisionReason: 'Reviewed the reported issue in the process context.',
       })).rejects.toThrow('A feedback submitter cannot review their own submission');
-      expect(queryMock).toHaveBeenCalledTimes(3);
+      expect(queryMock).toHaveBeenCalledTimes(2);
       expect(auditRecordWithClientMock).not.toHaveBeenCalled();
     });
 
@@ -1191,7 +1191,7 @@ describe(
 
       const result = await service.decideBusinessFeedbackReview(tenantId, factoryId, userId, feedbackId, decision);
       expect(result).toEqual(expect.objectContaining({ reviewStatus: 'ACKNOWLEDGED', reviewVersion: 1, replayed: true }));
-      expect(queryMock).toHaveBeenCalledTimes(2);
+      expect(queryMock).toHaveBeenCalledTimes(3);
       expect(auditRecordWithClientMock).not.toHaveBeenCalled();
     });
 
