@@ -117,8 +117,13 @@ export default function NotificationInboxPage() {
   const [historyPagination, setHistoryPagination] = useState({ limit: 50, offset: 0, total: 0, has_more: false });
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
+  const [historyLoadedKey, setHistoryLoadedKey] = useState("");
   const selectedIdRef = useRef(selectedId);
-  selectedIdRef.current = selectedId;
+  const historyScopeKey = selectedId ? String(activeFactoryId) + ":" + selectedId : "";
+
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
 
   useEffect(() => {
     let live = true;
@@ -148,29 +153,23 @@ export default function NotificationInboxPage() {
 
   useEffect(() => {
     let live = true;
-    if (!connected || !canRead || !selectedId) {
-      setHistoryItems([]);
-      setHistoryPagination({ limit: 50, offset: 0, total: 0, has_more: false });
-      setHistoryError("");
-      setHistoryLoading(false);
-      return () => { live = false; };
+    if (connected && canRead && selectedId) {
+      const scopeKey = String(activeFactoryId) + ":" + selectedId;
+      void client.listHistory(selectedId, { limit: 50, offset: 0 })
+        .then((response) => {
+          if (!live) return;
+          const page = normalizeOperationalNotificationHistoryPage(response);
+          setHistoryItems(page.items.map(row));
+          setHistoryPagination(page.pagination);
+          setHistoryLoadedKey(scopeKey);
+          setHistoryError("");
+        })
+        .catch((cause) => {
+          if (!live) return;
+          setHistoryLoadedKey(scopeKey);
+          setHistoryError(errorOf(cause));
+        });
     }
-    setHistoryItems([]);
-    setHistoryLoading(true);
-    setHistoryError("");
-    void client.listHistory(selectedId, { limit: 50, offset: 0 })
-      .then((response) => {
-        if (!live) return;
-        const page = normalizeOperationalNotificationHistoryPage(response);
-        setHistoryItems(page.items.map(row));
-        setHistoryPagination(page.pagination);
-      })
-      .catch((cause) => {
-        if (live) setHistoryError(errorOf(cause));
-      })
-      .finally(() => {
-        if (live) setHistoryLoading(false);
-      });
     return () => { live = false; };
   }, [connected, canRead, client, activeFactoryId, selectedId, refreshTick]);
 
@@ -188,7 +187,8 @@ export default function NotificationInboxPage() {
   const cbbPayload = selected && getCategory(selected) === 'CBB_STALENESS' ? row(payload) : null;
 
   async function loadOlderHistory() {
-    if (!selected || historyLoading || !historyPagination.has_more) return;
+    if (!selected || historyLoading || !historyPagination.has_more
+      || historyLoadedKey !== String(activeFactoryId) + ":" + String(selected.id)) return;
     const notificationId = String(selected.id);
     const offset = historyItems.length;
     setHistoryLoading(true);
@@ -314,11 +314,11 @@ export default function NotificationInboxPage() {
               <section aria-label="Notification audit history" className="rounded-xl border border-slate-200 p-3">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-xs font-bold text-slate-900">Notification audit history</h3>
-                  <span className="text-[10px] text-slate-500">{historyPagination.total} recorded events</span>
+                  <span className="text-[10px] text-slate-500">{historyLoadedKey === historyScopeKey ? historyPagination.total : "—"} recorded events</span>
                 </div>
-                {historyError ? <p role="alert" className="mt-2 text-xs text-rose-700">{historyError}</p> : null}
-                {historyLoading && !historyItems.length ? <p className="mt-3 text-xs text-slate-500">Loading immutable notification history…</p> : null}
-                {historyItems.length ? <ol className="mt-3 space-y-3 border-l border-slate-200 pl-4">
+                {historyLoadedKey === historyScopeKey && historyError ? <p role="alert" className="mt-2 text-xs text-rose-700">{historyError}</p> : null}
+                {selectedId && historyLoadedKey !== historyScopeKey ? <p className="mt-3 text-xs text-slate-500">Loading immutable notification history…</p> : null}
+                {historyLoadedKey === historyScopeKey && historyItems.length ? <ol className="mt-3 space-y-3 border-l border-slate-200 pl-4">
                   {historyItems.map((entry, index) => <li key={valueOf(entry.id, String(index))} className="relative">
                     <span className="absolute -left-[21px] top-1 size-2.5 rounded-full border-2 border-white bg-blue-600" />
                     <div className="flex flex-wrap items-center gap-2">
@@ -330,8 +330,8 @@ export default function NotificationInboxPage() {
                     <p className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-5 text-slate-700">{valueOf(entry.reason, "No reason recorded.")}</p>
                   </li>)}
                 </ol> : null}
-                {!historyLoading && !historyError && !historyItems.length ? <p className="mt-3 text-xs text-slate-500">No immutable history events are available for this notification.</p> : null}
-                {historyPagination.has_more ? <button type="button" className={SECONDARY + " mt-3"} disabled={historyLoading}
+                {historyLoadedKey === historyScopeKey && !historyLoading && !historyError && !historyItems.length ? <p className="mt-3 text-xs text-slate-500">No immutable history events are available for this notification.</p> : null}
+                {historyLoadedKey === historyScopeKey && historyPagination.has_more ? <button type="button" className={SECONDARY + " mt-3"} disabled={historyLoading}
                   onClick={() => void loadOlderHistory()}>{historyLoading ? "Loading…" : "Load older history"}</button> : null}
               </section>
               {payload && typeof payload === "object" ? <details className="rounded-lg border border-slate-200 p-3"><summary className="cursor-pointer text-xs font-semibold text-blue-700">Source payload evidence</summary><pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-slate-950 p-3 text-[10px] leading-5 text-slate-100">{JSON.stringify(payload, null, 2)}</pre></details> : null}
