@@ -1083,7 +1083,7 @@ export class CbbChangeService {
       throw new BadRequestException('A submitterResponse of at least 10 characters is required to close feedback');
     }
 
-    const idempotencyKey = `feedback-review:${feedbackIdValue}:${actorUserId}:${expectedVersion}`;
+    const idempotencyKey = `feedback-review:${feedbackIdValue}:${actorUserId}:${expectedVersion}:${reviewStatus}`;
     const requestHash = createHash('sha256').update(JSON.stringify({
       tenantId, factoryId, actorUserId, feedbackId: feedbackIdValue,
       reviewStatus, expectedVersion, decisionReason, submitterResponse,
