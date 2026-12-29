@@ -187,11 +187,35 @@ BEGIN
 END;
 $$;
 
+-- Runtime audit_events access is append-only. The generic CI/database
+-- provisioning baseline may grant broad table DML; explicitly remove mutation
+-- privileges for the application role while retaining existing SELECT/INSERT.
+DO $feedback_review_audit_runtime_privileges$
+DECLARE
+  v_app_role oid;
+BEGIN
+  SELECT oid INTO v_app_role FROM pg_roles WHERE rolname='factoryos_app';
+  IF v_app_role IS NOT NULL THEN
+    EXECUTE 'REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.audit_events FROM factoryos_app';
+
+    IF has_table_privilege('factoryos_app','public.audit_events','UPDATE')
+       OR has_table_privilege('factoryos_app','public.audit_events','DELETE')
+       OR has_table_privilege('factoryos_app','public.audit_events','TRUNCATE') THEN
+      RAISE EXCEPTION 'CBB_FEEDBACK_REVIEW_AUDIT_RUNTIME_MUTATION_PRIVILEGE_PRESENT';
+    END IF;
+    IF NOT has_table_privilege('factoryos_app','public.audit_events','SELECT')
+       OR NOT has_table_privilege('factoryos_app','public.audit_events','INSERT') THEN
+      RAISE EXCEPTION 'CBB_FEEDBACK_REVIEW_AUDIT_RUNTIME_READ_INSERT_PRIVILEGE_MISSING';
+    END IF;
+  END IF;
+END;
+$feedback_review_audit_runtime_privileges$;
+
 CREATE OR REPLACE FUNCTION public.factoryos_guard_cbb_feedback_review_event_mutation()
 RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, public
-AS $$
+AS $
 BEGIN
   IF (OLD.event_type = 'BUSINESS_MODEL_FEEDBACK'
       AND OLD.resource_type = 'BUSINESS_FEEDBACK'
