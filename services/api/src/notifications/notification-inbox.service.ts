@@ -332,13 +332,13 @@ export class NotificationInboxService {
          SELECT * FROM history ORDER BY created_at DESC,id DESC LIMIT $5 OFFSET $6
        ), totals AS (
          SELECT COUNT(*)::int AS total FROM history
-       ), authorization AS (
+       ), access_gate AS (
          SELECT EXISTS(SELECT 1 FROM authorized_notification) AS authorized
        )
-       SELECT authorization.authorized,totals.total,page.id,page.notification_version,page.action,
+       SELECT access_gate.authorized,totals.total,page.id,page.notification_version,page.action,
          page.from_status,page.to_status,page.actor_user_id,page.reason,page.correlation_id,
          page.created_at::text AS created_at
-       FROM authorization CROSS JOIN totals LEFT JOIN page ON TRUE
+       FROM access_gate CROSS JOIN totals LEFT JOIN page ON TRUE
        ORDER BY page.created_at DESC NULLS LAST,page.id DESC NULLS LAST`,
       [id,c.tenantId,c.factoryId,c.userId,limit,offset],{tenantId:c.tenantId,userId:c.userId});
     const first=result.rows[0];
