@@ -78,6 +78,13 @@ const createFeedback =
     ) => Promise<unknown>
   >();
 
+const listOwnFeedback =
+  jest.fn<
+    (
+      ...args: unknown[]
+    ) => Promise<unknown>
+  >();
+
 const promoteApprovedChange =
   jest.fn<
     (
@@ -109,6 +116,7 @@ const cbbChangeService = {
   approveChangeProposal,
   rejectChangeProposal,
   createFeedback,
+  listOwnFeedback,
 };
 
 const filterBusinessMap = jest.fn(async (_tenantId: string, _factoryId: string, _userId: string, map: unknown) => map);
@@ -700,6 +708,23 @@ describe(
         );
       },
     );
+
+    it('lists only the current submitter feedback in authenticated factory scope', async () => {
+      const result = { items: [{ id: proposalId }], total: 1, limit: 25, offset: 50, hasMore: false };
+      listOwnFeedback.mockResolvedValue(result);
+      await expect(controller.listOwnFeedback(request, {
+        subject_type: 'ENTITY',
+        feedback_type: 'INCORRECT',
+        limit: 25,
+        offset: 50,
+      })).resolves.toBe(result);
+      expect(listOwnFeedback).toHaveBeenCalledWith(tenantId, factoryId, userId, {
+        subjectType: 'ENTITY',
+        feedbackType: 'INCORRECT',
+        limit: 25,
+        offset: 50,
+      });
+    });
 
     // ==========================================================
     // AUTH CONTEXT

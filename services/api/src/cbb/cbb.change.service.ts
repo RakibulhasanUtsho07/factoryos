@@ -131,6 +131,16 @@ interface FeedbackRow
   created_at: string;
 }
 
+interface OwnFeedbackHistoryRow extends QueryResultRow {
+  id: string | null;
+  subject_type: string | null;
+  subject_id: string | null;
+  feedback_type: string | null;
+  payload_json: Record<string, unknown> | null;
+  created_at: string | null;
+  total_count: string | number;
+}
+
 @Injectable()
 export class CbbChangeService {
   constructor(
@@ -657,6 +667,98 @@ export class CbbChangeService {
   // ============================================================
   // FEEDBACK
   // ============================================================
+
+  async listOwnFeedback(
+    tenantId: string,
+    factoryId: string,
+    actorUserId: string,
+    options: {
+      subjectType?: string;
+      feedbackType?: string;
+      limit?: number;
+      offset?: number;
+    } = {},
+  ) {
+    this.validateScope(tenantId, factoryId);
+    this.validateUuid(actorUserId, 'actorUserId');
+
+    const subjectType = options.subjectType === undefined
+      ? null
+      : this.normalizeSubjectType(options.subjectType);
+    const feedbackType = options.feedbackType === undefined
+      ? null
+      : this.normalizeRequiredString(options.feedbackType, 'feedbackType', 100);
+    const limit = this.normalizeLimit(options.limit);
+    const offset = this.normalizeOffset(options.offset);
+
+    if (offset > 100000) {
+      throw new BadRequestException('Feedback history offset must not exceed 100000');
+    }
+
+    const result = await this.database.query<OwnFeedbackHistoryRow>(
+      `
+      WITH scoped AS MATERIALIZED (
+        SELECT
+          f.id,
+          f.subject_type,
+          f.subject_id,
+          f.feedback_type,
+          f.payload_json,
+          f.created_at
+        FROM business_feedback f
+        WHERE f.tenant_id = $1
+          AND f.factory_id = $2
+          AND f.created_by = $3
+          AND ($4::varchar IS NULL OR f.subject_type = $4)
+          AND ($5::varchar IS NULL OR f.feedback_type = $5)
+      ),
+      page AS (
+        SELECT *
+        FROM scoped
+        ORDER BY created_at DESC, id DESC
+        LIMIT $6
+        OFFSET $7
+      ),
+      totals AS (
+        SELECT COUNT(*)::bigint AS total_count
+        FROM scoped
+      )
+      SELECT
+        page.id::text AS id,
+        page.subject_type,
+        page.subject_id::text AS subject_id,
+        page.feedback_type,
+        page.payload_json,
+        page.created_at::text AS created_at,
+        totals.total_count::text AS total_count
+      FROM totals
+      LEFT JOIN page ON TRUE
+      ORDER BY page.created_at DESC NULLS LAST, page.id DESC NULLS LAST
+      `,
+      [tenantId, factoryId, actorUserId, subjectType, feedbackType, limit, offset],
+      { tenantId, userId: actorUserId },
+    );
+
+    const total = Number(result.rows[0]?.total_count ?? 0);
+    const items = result.rows
+      .filter((row) => row.id !== null)
+      .map((row) => ({
+        id: row.id as string,
+        subjectType: row.subject_type as string,
+        subjectId: row.subject_id as string,
+        feedbackType: row.feedback_type as string,
+        payload: row.payload_json ?? {},
+        createdAt: row.created_at as string,
+      }));
+
+    return {
+      items,
+      total,
+      limit,
+      offset,
+      hasMore: offset + items.length < total,
+    };
+  }
 
   async createFeedback(
     tenantId: string,

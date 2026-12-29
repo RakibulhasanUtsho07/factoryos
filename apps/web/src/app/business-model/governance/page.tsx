@@ -40,6 +40,7 @@ type PageData = {
 type ConflictInput = { reason?: string; reference?: string; evidenceId?: string };
 type HistoryState = { id: string; items: Row[]; error: string };
 type StalenessHistoryState = { id: string; items: Row[]; error: string; hasMore: boolean };
+type FeedbackHistoryState = { factoryId: string; items: Row[]; total: number; nextOffset: number; hasMore: boolean };
 
 const PAGE_SIZE = 50;
 const FIELD = "min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50 disabled:text-slate-400";
@@ -167,6 +168,9 @@ export default function BusinessModelGovernanceActionsPage() {
   const [feedbackSubjectId, setFeedbackSubjectId] = useState("");
   const [feedbackType, setFeedbackType] = useState("GOVERNANCE_FEEDBACK");
   const [feedbackPayload, setFeedbackPayload] = useState("{}");
+  const [feedbackHistory, setFeedbackHistory] = useState<FeedbackHistoryState | null>(null);
+  const [feedbackHistoryLoading, setFeedbackHistoryLoading] = useState(false);
+  const [feedbackHistoryError, setFeedbackHistoryError] = useState("");
 
   const client = useMemo(() => createCbbGovernanceClient({ request }), [request]);
   const queryKey = [activeFactoryId, permissionKey, conflictStatus, conflictPage, refreshVersion].join("|");
@@ -544,6 +548,37 @@ export default function BusinessModelGovernanceActionsPage() {
     });
   }
 
+  async function loadFeedbackHistory(offset = 0) {
+    if (!canFeedback || !activeFactoryId) return;
+    const factoryId = activeFactoryId;
+    setFeedbackHistoryLoading(true);
+    setFeedbackHistoryError("");
+    try {
+      const response = object(await client.listOwnFeedback({
+        limit: PAGE_SIZE,
+        offset,
+      }));
+      const nextItems = records(response.items);
+      const previous = feedbackHistory?.factoryId === factoryId ? feedbackHistory.items : [];
+      const items = offset > 0 ? [...previous, ...nextItems] : nextItems;
+      const totalValue = Number(response.total ?? response.count ?? items.length);
+      const total = Number.isFinite(totalValue) && totalValue >= 0 ? totalValue : items.length;
+      const hasMore = response.hasMore === true || response.has_more === true
+        || offset + nextItems.length < total;
+      setFeedbackHistory({
+        factoryId,
+        items,
+        total,
+        nextOffset: offset + nextItems.length,
+        hasMore,
+      });
+    } catch (error) {
+      setFeedbackHistoryError(errorText(error));
+    } finally {
+      setFeedbackHistoryLoading(false);
+    }
+  }
+
   async function submitFeedback(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     let payload: unknown;
@@ -564,8 +599,11 @@ export default function BusinessModelGovernanceActionsPage() {
     if (result !== null) {
       setFeedbackSubjectId("");
       setFeedbackPayload("{}");
+      await loadFeedbackHistory(0);
     }
   }
+
+  const visibleFeedbackHistory = feedbackHistory?.factoryId === activeFactoryId ? feedbackHistory : null;
 
   const tabs: { id: Tab; label: string }[] = [
     { id: "conflicts", label: "Conflicts" },
@@ -1206,9 +1244,54 @@ export default function BusinessModelGovernanceActionsPage() {
                   <p className="text-xs text-slate-500">The current IAM permission snapshot does not grant <code>ai.business.feedback</code>. This is separate from <code>ai.business.review</code>.</p>
                 )}
               </Panel>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs leading-5 text-slate-600">
-                Feedback is append-only and attributed by the backend to the authenticated user, tenant and factory. This endpoint does not expose a feedback listing or decision workflow; this UI only submits a new feedback record.
-              </div>
+              <Panel
+                title="My feedback history"
+                description="Read-only history of feedback submitted by your current identity in the selected factory. Other submitters' records are never included."
+                action={<button type="button" className={SECONDARY} onClick={() => void loadFeedbackHistory(0)} disabled={!canFeedback || feedbackHistoryLoading || Boolean(busy)}>{feedbackHistoryLoading ? "Loading…" : visibleFeedbackHistory ? "Refresh history" : "Load my feedback"}</button>}
+              >
+                {!canFeedback ? (
+                  <p className="text-xs text-slate-500">The current IAM permission snapshot does not grant <code>ai.business.feedback</code>.</p>
+                ) : null}
+                {canFeedback && feedbackHistoryError ? (
+                  <p role="alert" className="mb-3 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">{feedbackHistoryError}</p>
+                ) : null}
+                {canFeedback && !visibleFeedbackHistory && !feedbackHistoryLoading ? (
+                  <p className="text-xs text-slate-500">Load the history to view your submissions. The register is append-only; this page cannot edit or delete a submission.</p>
+                ) : null}
+                {visibleFeedbackHistory ? (
+                  <>
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                      <span>{visibleFeedbackHistory.total} submission(s) in this factory</span>
+                      <span>Showing {visibleFeedbackHistory.items.length}</span>
+                    </div>
+                    {visibleFeedbackHistory.items.length === 0 ? (
+                      <p className="rounded-lg border border-dashed border-slate-300 p-5 text-center text-xs text-slate-500">No feedback has been submitted by this identity in the selected factory.</p>
+                    ) : (
+                      <div className="space-y-3">
+                        {visibleFeedbackHistory.items.map((item, index) => (
+                          <article key={display(item.id, String(index))} className="rounded-xl border border-slate-200 p-3">
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div>
+                                <p className="text-xs font-semibold text-slate-900">{display(field(item, "feedbackType", "feedback_type"), "Feedback")} · {display(field(item, "subjectType", "subject_type"))}</p>
+                                <p className="mt-1 break-all font-mono text-[10px] text-slate-500">{display(field(item, "subjectId", "subject_id"))}</p>
+                              </div>
+                              <time className="text-[10px] text-slate-500">{dateTime(field(item, "createdAt", "created_at"))}</time>
+                            </div>
+                            <pre className="mt-3 overflow-x-auto rounded-lg bg-slate-50 p-3 text-[10px] leading-4 text-slate-700">{JSON.stringify(field(item, "payload", "payload_json") ?? {}, null, 2)}</pre>
+                          </article>
+                        ))}
+                      </div>
+                    )}
+                    {visibleFeedbackHistory.hasMore ? (
+                      <div className="mt-4">
+                        <button type="button" className={SECONDARY} onClick={() => void loadFeedbackHistory(visibleFeedbackHistory.nextOffset)} disabled={feedbackHistoryLoading || Boolean(busy)}>
+                          {feedbackHistoryLoading ? "Loading…" : "Load older feedback"}
+                        </button>
+                      </div>
+                    ) : null}
+                  </>
+                ) : null}
+              </Panel>
             </div>
           ) : null}
         </>

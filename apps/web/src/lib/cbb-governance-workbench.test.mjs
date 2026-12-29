@@ -1077,6 +1077,32 @@ test("business feedback rejects unsupported subjects, missing UUID, feedback typ
 });
 
 
+test("own business feedback history uses bounded author-scoped filters", async () => {
+  const { client, calls } = createClient();
+  await client.listOwnFeedback({
+    subjectType: "entity",
+    feedbackType: "INCORRECT",
+    limit: 25,
+    offset: 50,
+  });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/feedback?subject_type=ENTITY&feedback_type=INCORRECT&limit=25&offset=50",
+    options: {},
+  }]);
+});
+
+test("own business feedback history rejects invalid filters and pagination before requesting", async () => {
+  const { client, calls } = createClient();
+  await assert.rejects(client.listOwnFeedback({ subjectType: "CUSTOMER" }), /Business feedback subject type/i);
+  await assert.rejects(client.listOwnFeedback({ feedbackType: " " }), /1-100 characters/i);
+  await assert.rejects(client.listOwnFeedback({ feedbackType: "x".repeat(101) }), /1-100 characters/i);
+  await assert.rejects(client.listOwnFeedback({ limit: 0 }), /between 1 and 100/i);
+  await assert.rejects(client.listOwnFeedback({ limit: 101 }), /between 1 and 100/i);
+  await assert.rejects(client.listOwnFeedback({ offset: -1 }), /between 0 and 100000/i);
+  await assert.rejects(client.listOwnFeedback({ offset: 100001 }), /between 0 and 100000/i);
+  assert.equal(calls.length, 0);
+});
+
 test("approved change promotion uses the guarded backend promotion route", async () => {
   const { client, calls } = createClient();
   await client.promoteChangeProposal({ proposalId: VERSION_ID });
