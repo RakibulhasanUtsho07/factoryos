@@ -143,3 +143,6 @@ All three tables use forced RLS and restrictive tenant policies. The governance 
 
 Migration 219 establishes the durable schema/transition guards and the external propagation saga is now wired to populate/seal resource manifests and append per-resource intents/outcomes. The WMS POD S3 and tenant Redis cache adapters are registered with strict configuration, identity, content-digest and residual-check boundaries. The Redis adapter is limited to the newly introduced TenantCacheService namespace and one standalone primary without replicas; it is not certification of any previously deployed cache provider or an external backup/replica. Do not interpret target-level receipts as proof every external copy has been erased. Keep AS-137 / NFR-PROD-14 Partial until search/vector, learning-artifact, external-provider, replica and backup adapters plus controlled staging evidence pass.
 
+
+
+CBB `business_feedback` is explicitly recorded as `BOUNDED_ADAPTER` after migration 250. Its row trigger denies generic DELETE and accepts only the exact approved tenant-erasure context; broad retention continues to fail closed.

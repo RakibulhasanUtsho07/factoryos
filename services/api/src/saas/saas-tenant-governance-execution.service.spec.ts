@@ -451,4 +451,133 @@ describe('SaasTenantGovernanceExecutionService', () => {
       }),
     );
   });
+  it('uses only the reviewed CBB feedback erasure adapter and binds its identity into the immutable receipt', async () => {
+    clientQuery.mockImplementation(async (...args: unknown[]) => {
+      const sql = String(args[0]);
+      const values = Array.isArray(args[1]) ? args[1] as unknown[] : [];
+      if (sql.includes('FROM tenants')) return { rows: [{ id: tenant }] };
+      if (sql.includes('FROM saas_tenant_data_erasure_runs') && sql.includes('idempotency_key')) return { rows: [] };
+      if (sql.includes('FROM saas_tenant_data_erasure_requests') && sql.includes('FOR UPDATE')) return { rows: [erasureRow()] };
+      if (sql.includes('FROM saas_tenant_data_export_preservation_attestations')) return { rows: [{ id: 'preservation-evidence' }] };
+      if (sql.includes('FROM saas_tenant_data_legal_holds')) return { rows: [] };
+      if (sql.includes('has_tenant_policy')) {
+        const table = String(values[0]);
+        return { rows: [{
+          table_exists: true,
+          has_tenant_id: true,
+          has_id: true,
+          forced_rls: true,
+          has_tenant_policy: true,
+          deletion_guarded: table === 'business_feedback',
+          feedback_erasure_guarded: table === 'business_feedback',
+          time_column: null,
+        }] };
+      }
+      if (sql.includes('SELECT c.oid::text AS')) return { rows: [] };
+      if (sql.includes('SELECT COUNT(*)::text AS count')) {
+        return { rows: [{ count: sql.includes('public."business_feedback"') ? '2' : '0' }] };
+      }
+      if (sql.includes("SET status='EXECUTING'")) {
+        return { rows: [erasureRow({ status: 'EXECUTING', row_version: 3 })] };
+      }
+      if (sql.includes("set_config('app.business_feedback_erasure_request_id'")) return { rows: [] };
+      if (sql.includes('WITH deleted AS')) {
+        return { rows: [{ deleted: sql.includes('public."business_feedback"') ? '2' : '0' }] };
+      }
+      if (sql.includes('INSERT INTO saas_tenant_data_erasure_runs')) {
+        const params = args[1] as unknown[];
+        const insertedDigest = String(params[7]);
+        const receiptCategories = JSON.parse(String(params[4])) as string[];
+        return { rows: [completedRun({
+          manifest_digest: insertedDigest,
+          categories: receiptCategories,
+          table_manifest: JSON.parse(String(params[6])) as Record<string, unknown>,
+          deleted_rows: String(params[5]),
+        })] };
+      }
+      if (sql.includes("SET status='PROPAGATION_PENDING'")) {
+        const params = args[1] as unknown[];
+        return { rows: [erasureRow({
+          status: 'PROPAGATION_PENDING',
+          row_version: 4,
+          execution_manifest_digest: String(params[3]),
+          execution_completed_at: '2026-10-19T13:00:00.000Z',
+        })] };
+      }
+      throw new Error('unexpected query: ' + sql);
+    });
+
+    const result = await service.executeErasure(tenant, executor, erasureRequestId, {
+      expected_version: 2,
+      reason: 'Execute approved CBB feedback erasure',
+      idempotency_key: 'execute-cbb-feedback-erasure-v1',
+    });
+
+    expect(result.run.status).toBe('COMPLETED');
+    expect(result.run.deletedRows).toBe('2');
+    expect(result.run.tableManifest).toMatchObject({
+      tables: { business_feedback: '2' },
+      deletionAdapters: { business_feedback: 'CBB_FEEDBACK_APPROVED_ERASURE_V1' },
+      receiptScope: 'POSTGRESQL_ONLY',
+      wholeTenantErasureVerified: false,
+      requiresExternalPropagation: true,
+    });
+    expect(clientQuery.mock.calls.some((call) =>
+      String(call[0]).includes("set_config('app.business_feedback_erasure_request_id', $1, true)")
+      && (call[1] as unknown[])[0] === erasureRequestId,
+    )).toBe(true);
+    expect(clientQuery.mock.calls.some((call) =>
+      String(call[0]).includes("set_config('app.business_feedback_erasure_request_id', '', true)"),
+    )).toBe(true);
+    expect(clientQuery.mock.calls.some((call) =>
+      String(call[0]).includes('DELETE FROM public."business_feedback"'),
+    )).toBe(true);
+    expect(audit.recordWithClient).toHaveBeenCalledWith(
+      expect.objectContaining({ query: clientQuery }),
+      expect.objectContaining({
+        action: 'TENANT_ERASURE_POSTGRESQL_COMPLETED',
+        payload: expect.objectContaining({
+          deletedRows: '2',
+          manifestDigest: result.run.manifestDigest,
+        }),
+      }),
+    );
+  });
+
+  it('fails closed when CBB feedback rows exist but the exact reviewed DELETE trigger is absent', async () => {
+    clientQuery.mockImplementation(async (...args: unknown[]) => {
+      const sql = String(args[0]);
+      const values = Array.isArray(args[1]) ? args[1] as unknown[] : [];
+      if (sql.includes('FROM tenants')) return { rows: [{ id: tenant }] };
+      if (sql.includes('FROM saas_tenant_data_erasure_runs') && sql.includes('idempotency_key')) return { rows: [] };
+      if (sql.includes('FROM saas_tenant_data_erasure_requests') && sql.includes('FOR UPDATE')) return { rows: [erasureRow()] };
+      if (sql.includes('FROM saas_tenant_data_export_preservation_attestations')) return { rows: [{ id: 'preservation-evidence' }] };
+      if (sql.includes('FROM saas_tenant_data_legal_holds')) return { rows: [] };
+      if (sql.includes('has_tenant_policy')) {
+        const table = String(values[0]);
+        return { rows: [{
+          table_exists: true, has_tenant_id: true, has_id: true,
+          forced_rls: true, has_tenant_policy: true,
+          deletion_guarded: table === 'business_feedback',
+          feedback_erasure_guarded: false,
+          time_column: null,
+        }] };
+      }
+      if (sql.includes('SELECT COUNT(*)::text AS count')) {
+        return { rows: [{ count: sql.includes('public."business_feedback"') ? '1' : '0' }] };
+      }
+      throw new Error('unexpected query: ' + sql);
+    });
+
+    await expect(service.executeErasure(tenant, executor, erasureRequestId, {
+      expected_version: 2,
+      reason: 'Execute approved CBB feedback erasure',
+      idempotency_key: 'execute-cbb-feedback-erasure-v1',
+    })).rejects.toBeInstanceOf(ConflictException);
+
+    expect(clientQuery.mock.calls.some((call) =>
+      String(call[0]).includes('DELETE FROM public."business_feedback"'),
+    )).toBe(false);
+  });
+
 });

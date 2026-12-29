@@ -94,6 +94,7 @@ interface TenantTableMetadata {
   table: string;
   safe: boolean;
   deletionGuarded: boolean;
+  feedbackErasureGuarded: boolean;
   timeColumn: string | null;
 }
 
@@ -455,7 +456,18 @@ export class SaasTenantGovernanceExecutionService {
           retainedRows += count;
           retainedCounts[table.table] = count.toString();
         }
-        if (mapped.some((item) => item.deletionGuarded && BigInt(counts[item.table] ?? '0') > 0n)) {
+        const feedbackTable = mapped.find((item) => item.table === 'business_feedback');
+        const feedbackRows = BigInt(counts.business_feedback ?? '0');
+        if (feedbackRows > 0n && (!feedbackTable?.deletionGuarded
+          || !feedbackTable.feedbackErasureGuarded
+          || !categories.includes(SaasTransferDatasetCategory.BUSINESS_DATA))) {
+          throw new ConflictException('CBB feedback erasure requires the reviewed, active database erasure guard; no rows were deleted');
+        }
+        const unreviewedGuardedTable = mapped.find((item) =>
+          item.deletionGuarded
+          && BigInt(counts[item.table] ?? '0') > 0n
+          && !this.reviewedErasureAdapter(item, categories));
+        if (unreviewedGuardedTable) {
           throw new ConflictException('An erasure table has existing rows protected by an unreviewed DELETE trigger; no rows were deleted');
         }
         if (totalRows > BigInt(MAX_ROWS_PER_SYNC_RUN)) {
@@ -477,6 +489,16 @@ export class SaasTenantGovernanceExecutionService {
         const deletedCounts: Record<string, string> = {};
         let deletedRows = 0n;
         for (const tableName of orderedTables) {
+          const isFeedbackAdapter = tableName === 'business_feedback'
+            && BigInt(counts[tableName] ?? '0') > 0n;
+          if (isFeedbackAdapter) {
+            // The DB trigger accepts this request ID only while its reviewed,
+            // three-person erasure request is EXECUTING in this same transaction.
+            await client.query(
+              "SELECT set_config('app.business_feedback_erasure_request_id', $1, true)",
+              [requestId],
+            );
+          }
           const resultDelete = await client.query<{ deleted: string }>(
             `WITH deleted AS (
                DELETE FROM public.${this.quoteIdentifier(tableName)} WHERE tenant_id=$1::uuid
@@ -484,6 +506,11 @@ export class SaasTenantGovernanceExecutionService {
              ) SELECT COUNT(*)::text AS deleted FROM deleted`,
             [tenantId],
           );
+          if (isFeedbackAdapter) {
+            await client.query(
+              "SELECT set_config('app.business_feedback_erasure_request_id', '', true)",
+            );
+          }
           const count = BigInt(resultDelete.rows[0]?.deleted ?? '0');
           if (count !== BigInt(counts[tableName] ?? '0')) {
             throw new ConflictException('Erasure count changed during execution; all changes have been rolled back');
@@ -491,6 +518,10 @@ export class SaasTenantGovernanceExecutionService {
           deletedRows += count;
           deletedCounts[tableName] = count.toString();
         }
+        const deletionAdapters = Object.fromEntries(mapped
+          .map((table) => [table.table, this.reviewedErasureAdapter(table, categories)] as const)
+          .filter(([tableName, adapter]) => adapter !== null && BigInt(counts[tableName] ?? '0') > 0n)
+          .map(([tableName, adapter]) => [tableName, adapter as string]));
         const manifest = {
           version: 1,
           requestId,
@@ -498,6 +529,7 @@ export class SaasTenantGovernanceExecutionService {
           categories: [...categories].sort(),
           sourceExportDigest: current.export_bundle_digest,
           tables: deletedCounts,
+          deletionAdapters,
           deletedRows: deletedRows.toString(),
           retainedTables: retainedCounts,
           retainedRows: retainedRows.toString(),
@@ -718,6 +750,7 @@ export class SaasTenantGovernanceExecutionService {
         forced_rls: boolean;
         has_tenant_policy: boolean;
         deletion_guarded: boolean;
+        feedback_erasure_guarded: boolean;
         time_column: string | null;
       }>(
         `SELECT
@@ -738,6 +771,18 @@ export class SaasTenantGovernanceExecutionService {
              WHERE tr.tgrelid=c.oid AND NOT tr.tgisinternal AND tr.tgenabled <> 'D'
                AND (tr.tgtype::integer & 8) = 8
            ) AS deletion_guarded,
+           EXISTS (
+             SELECT 1
+             FROM pg_trigger tr
+             JOIN pg_proc fn ON fn.oid=tr.tgfoid
+             WHERE tr.tgrelid=c.oid
+               AND tr.tgname='business_feedback_append_only'
+               AND fn.proname='factoryos_cbb_guard_business_feedback_mutation'
+               AND NOT tr.tgisinternal AND tr.tgenabled <> 'D'
+               AND (tr.tgtype::integer & 1) = 1
+               AND (tr.tgtype::integer & 2) = 2
+               AND (tr.tgtype::integer & 8) = 8
+           ) AS feedback_erasure_guarded,
            (SELECT a.attname::text FROM pg_attribute a
              WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
                AND a.attname=ANY($2::text[])
@@ -749,7 +794,13 @@ export class SaasTenantGovernanceExecutionService {
       );
       const row = meta.rows[0];
       const safe = Boolean(row?.table_exists && row.has_tenant_id && row.has_id && row.forced_rls && row.has_tenant_policy);
-      result.push({ table, safe, deletionGuarded: Boolean(row?.deletion_guarded), timeColumn: requireTimeColumn ? row?.time_column ?? null : null });
+      result.push({
+        table,
+        safe,
+        deletionGuarded: Boolean(row?.deletion_guarded),
+        feedbackErasureGuarded: Boolean(row?.feedback_erasure_guarded),
+        timeColumn: requireTimeColumn ? row?.time_column ?? null : null,
+      });
     }
     return result;
   }
@@ -877,6 +928,19 @@ export class SaasTenantGovernanceExecutionService {
       throw new ConflictException('Cyclic foreign-key dependencies require a reviewed category-specific deletion plan');
     }
     return ordered;
+  }
+
+  private reviewedErasureAdapter(
+    table: TenantTableMetadata,
+    categories: SaasTransferDatasetCategory[],
+  ): string | null {
+    if (table.table === 'business_feedback'
+      && table.deletionGuarded
+      && table.feedbackErasureGuarded
+      && categories.includes(SaasTransferDatasetCategory.BUSINESS_DATA)) {
+      return 'CBB_FEEDBACK_APPROVED_ERASURE_V1';
+    }
+    return null;
   }
 
   private resolveTables(category: SaasTransferDatasetCategory): string[] {
