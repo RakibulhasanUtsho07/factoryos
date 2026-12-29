@@ -848,7 +848,7 @@ export class CbbChangeService {
     this.validateScope(tenantId, factoryId);
     this.validateUuid(actorUserId, 'actorUserId');
 
-    const status = options.status === undefined || options.status === ''
+    const status = options.status === undefined || options.status === null || options.status === ''
       ? 'OPEN'
       : this.normalizeRequiredString(options.status, 'status', 20).toUpperCase();
     if (status !== null && !['OPEN', ...FEEDBACK_REVIEW_STATUSES].includes(status)) {
@@ -1068,7 +1068,7 @@ export class CbbChangeService {
     if (decisionReason.length < 10) {
       throw new BadRequestException('decisionReason must contain at least 10 characters');
     }
-    const submitterResponse = input?.submitterResponse === undefined
+    const submitterResponse = input?.submitterResponse === undefined || input?.submitterResponse === null
       ? null
       : this.normalizeRequiredString(input.submitterResponse, 'submitterResponse', 2000);
     if (submitterResponse !== null && submitterResponse.length < 10) {
@@ -1085,13 +1085,19 @@ export class CbbChangeService {
     })).digest('hex');
 
     const outcome = await this.database.transaction(async (client: PoolClient) => {
+      // Use the same tenant/factory/resource advisory lock in the database
+      // trigger. SELECT FOR UPDATE would require UPDATE privilege on the
+      // append-only business_feedback source row.
+      await client.query(
+        'SELECT pg_advisory_xact_lock(hashtextextended($1,252))',
+        [tenantId + ':' + factoryId + ':' + feedbackIdValue],
+      );
       const feedback = await client.query<FeedbackRow>(
         `SELECT id::text AS id,tenant_id::text AS tenant_id,factory_id::text AS factory_id,
            subject_type,subject_id::text AS subject_id,feedback_type,payload_json,
            created_by::text AS created_by,created_at::text AS created_at
          FROM business_feedback
-         WHERE tenant_id=$1 AND factory_id=$2 AND id=$3
-         FOR UPDATE`,
+         WHERE tenant_id=$1 AND factory_id=$2 AND id=$3`,
         [tenantId, factoryId, feedbackIdValue],
       );
       const source = feedback.rows[0];
