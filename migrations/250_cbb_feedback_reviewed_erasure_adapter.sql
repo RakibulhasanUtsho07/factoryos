@@ -11,6 +11,11 @@ AS $$
 DECLARE
   v_request_id text;
   v_actor_user_id text;
+  v_request_context_ok boolean := false;
+  v_erasure_request_ok boolean := false;
+  v_preserved_export_ok boolean := false;
+  v_preservation_attestation_ok boolean := false;
+  v_no_active_business_hold boolean := false;
 BEGIN
   IF TG_OP = 'UPDATE'
      AND NEW.created_by IS NULL
@@ -21,56 +26,81 @@ BEGIN
   IF TG_OP = 'DELETE' THEN
     v_request_id := nullif(current_setting('app.business_feedback_erasure_request_id', true), '');
     v_actor_user_id := nullif(current_setting('app.user_id', true), '');
+    v_request_context_ok :=
+      v_request_id IS NOT NULL
+      AND v_actor_user_id IS NOT NULL
+      AND nullif(current_setting('app.tenant_id', true), '') = OLD.tenant_id::text;
 
-    IF v_request_id IS NOT NULL
-       AND v_actor_user_id IS NOT NULL
-       AND nullif(current_setting('app.tenant_id', true), '') = OLD.tenant_id::text
-       AND EXISTS (
-         SELECT 1
-         FROM public.saas_tenant_data_erasure_requests er
-         WHERE er.tenant_id = OLD.tenant_id
-           AND er.request_id::text = v_request_id
-           AND er.status = 'EXECUTING'
-           AND er.categories @> '["BUSINESS_DATA"]'::jsonb
-           AND er.execution_started_by_user_id::text = v_actor_user_id
-           AND er.requested_by_user_id <> er.execution_started_by_user_id
-           AND er.reviewed_by_user_id IS NOT NULL
-           AND er.reviewed_by_user_id <> er.requested_by_user_id
-           AND er.reviewed_by_user_id <> er.execution_started_by_user_id
-           AND er.reviewed_at IS NOT NULL
-           AND EXISTS (
-             SELECT 1
-             FROM public.saas_tenant_data_transfers t
-             WHERE t.tenant_id = er.tenant_id
-               AND t.transfer_id = er.export_transfer_id
-               AND t.version = er.export_transfer_version
-               AND t.operation_type = 'EXPORT'
-               AND t.status = 'COMPLETED'
-               AND t.preservation_verified = true
-               AND t.source_bundle_digest = er.export_bundle_digest
-           )
-           AND EXISTS (
-             SELECT 1
-             FROM public.saas_tenant_data_export_preservation_attestations pa
-             WHERE pa.tenant_id = er.tenant_id
-               AND pa.transfer_id = er.export_transfer_id
-               AND pa.transfer_version = er.export_transfer_version
-               AND pa.bundle_digest = er.export_bundle_digest
-               AND pa.verified_by_user_id <> er.requested_by_user_id
-           )
-           AND NOT EXISTS (
-             SELECT 1
-             FROM public.saas_tenant_data_legal_holds h
-             WHERE h.tenant_id = er.tenant_id
-               AND h.status = 'ACTIVE'
-               AND h.categories @> '["BUSINESS_DATA"]'::jsonb
-           )
-       ) THEN
-      RETURN OLD;
+    IF v_request_context_ok THEN
+      SELECT EXISTS (
+        SELECT 1
+        FROM public.saas_tenant_data_erasure_requests er
+        WHERE er.tenant_id = OLD.tenant_id
+          AND er.request_id::text = v_request_id
+          AND er.status = 'EXECUTING'
+          AND er.categories @> '["BUSINESS_DATA"]'::jsonb
+          AND er.execution_started_by_user_id::text = v_actor_user_id
+          AND er.requested_by_user_id <> er.execution_started_by_user_id
+          AND er.reviewed_by_user_id IS NOT NULL
+          AND er.reviewed_by_user_id <> er.requested_by_user_id
+          AND er.reviewed_by_user_id <> er.execution_started_by_user_id
+          AND er.reviewed_at IS NOT NULL
+      ) INTO v_erasure_request_ok;
+
+      IF v_erasure_request_ok THEN
+        SELECT EXISTS (
+          SELECT 1
+          FROM public.saas_tenant_data_transfers t
+          JOIN public.saas_tenant_data_erasure_requests er
+            ON er.tenant_id = t.tenant_id
+           AND er.export_transfer_id = t.transfer_id
+           AND er.export_transfer_version = t.version
+          WHERE er.tenant_id = OLD.tenant_id
+            AND er.request_id::text = v_request_id
+            AND t.operation_type = 'EXPORT'
+            AND t.status = 'COMPLETED'
+            AND t.preservation_verified = true
+            AND t.source_bundle_digest = er.export_bundle_digest
+        ) INTO v_preserved_export_ok;
+
+        SELECT EXISTS (
+          SELECT 1
+          FROM public.saas_tenant_data_export_preservation_attestations pa
+          JOIN public.saas_tenant_data_erasure_requests er
+            ON er.tenant_id = pa.tenant_id
+           AND er.export_transfer_id = pa.transfer_id
+           AND er.export_transfer_version = pa.transfer_version
+           AND er.export_bundle_digest = pa.bundle_digest
+          WHERE er.tenant_id = OLD.tenant_id
+            AND er.request_id::text = v_request_id
+            AND pa.verified_by_user_id <> er.requested_by_user_id
+        ) INTO v_preservation_attestation_ok;
+
+        SELECT NOT EXISTS (
+          SELECT 1
+          FROM public.saas_tenant_data_legal_holds h
+          WHERE h.tenant_id = OLD.tenant_id
+            AND h.status = 'ACTIVE'
+            AND h.categories @> '["BUSINESS_DATA"]'::jsonb
+        ) INTO v_no_active_business_hold;
+      END IF;
+
+      IF v_erasure_request_ok
+         AND v_preserved_export_ok
+         AND v_preservation_attestation_ok
+         AND v_no_active_business_hold THEN
+        RETURN OLD;
+      END IF;
     END IF;
   END IF;
 
-  RAISE EXCEPTION 'BUSINESS_FEEDBACK_IS_APPEND_ONLY: CBB_FEEDBACK_APPROVED_ERASURE_V1'
+  RAISE EXCEPTION
+    'BUSINESS_FEEDBACK_IS_APPEND_ONLY: CBB_FEEDBACK_APPROVED_ERASURE_V1 (request_context=%, executing_request=%, preserved_export=%, preservation_attestation=%, no_active_hold=%)',
+    v_request_context_ok,
+    v_erasure_request_ok,
+    v_preserved_export_ok,
+    v_preservation_attestation_ok,
+    v_no_active_business_hold
     USING ERRCODE = '55000';
 END;
 $$;
