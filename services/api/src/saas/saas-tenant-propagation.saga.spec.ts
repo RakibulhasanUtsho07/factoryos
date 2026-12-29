@@ -24,7 +24,7 @@ const requester = '16010000-0000-4000-8000-000000000001';
 const reviewer = '16010000-0000-4000-8000-000000000002';
 const postgresExecutor = '16010000-0000-4000-8000-000000000003';
 const propagationExecutor = '16010000-0000-4000-8000-000000000004';
-const independentAttestor = '16010000-0000-4000-8000-000000000005';
+let independentAttestor = '16010000-0000-4000-8000-000000000005';
 const priorInventorySourceTrust = process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON;
 const priorPostgresqlWalPitrSourceTrust = process.env.FACTORYOS_POSTGRESQL_WAL_PITR_SOURCE_TRUSTED_KEYS_JSON;
 const postgresqlWalPitrCollectorKeys = new Map(REQUIRED_POSTGRESQL_WAL_PITR_SOURCES.map((sourceKind) => {
@@ -312,6 +312,7 @@ describe('SaasTenantPropagationService external saga', () => {
     process.env.FACTORYOS_BACKUP_COPY_EVIDENCE_TRUSTED_KEYS_JSON = backupEvidenceTrust;
     process.env.FACTORYOS_BACKUP_COPY_EVIDENCE_ROOT_DIR = backupEvidenceRoot;
     jest.resetAllMocks();
+    independentAttestor = '16010000-0000-4000-8000-000000000005';
     storedReceipts.length = 0;
     storedResourceManifests.length = 0;
     storedResourceItems.length = 0;
@@ -514,6 +515,19 @@ describe('SaasTenantPropagationService external saga', () => {
     });
     const testMountVerifier: BackupCopyEvidenceMountVerifier = { assertPathMountedReadOnly: async () => undefined };
     service = new SaasTenantPropagationService(database as never, iam as never, audit as never, new BackupCopyClassEvidenceArtifactReader(testMountVerifier as never), adapterMocks as never, backupFenceCoordinator as never);
+  });
+
+  it('blocks propagation when the preservation attester is also the PostgreSQL erasure executor', async () => {
+    independentAttestor = postgresExecutor;
+    await expect(service.propagateErasure(tenant, propagationExecutor, requestId, {
+      expected_version: 4,
+      reason: 'The PostgreSQL executor cannot attest to preservation of its own erasure source',
+      idempotency_key: 'external-propagation-attester-is-postgresql-executor',
+    })).rejects.toThrow(
+      'Independent preservation attestation must be separate from requester, reviewer, PostgreSQL executor and propagation actor',
+    );
+    expect(adapterMocks.every((adapter) => adapter.prepare.mock.calls.length === 0)).toBe(true);
+    expect(adapterMocks.every((adapter) => adapter.erase.mock.calls.length === 0)).toBe(true);
   });
 
   it('blocks propagation when an accepted external copy-coverage signature is tampered with', async () => {
