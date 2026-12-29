@@ -961,6 +961,7 @@ describe(
         expect(queryMock.mock.calls[0]?.[0]).toContain('f.factory_id = $2');
         expect(queryMock.mock.calls[0]?.[1]).toEqual([
           tenantId, factoryId, userId, 'ENTITY', 'INCORRECT', 1, 0,
+          ['ACKNOWLEDGED', 'IN_PROGRESS', 'RESOLVED', 'DISMISSED'],
         ]);
         expect(result).toEqual({
           items: [{
@@ -970,6 +971,9 @@ describe(
             feedbackType: 'INCORRECT',
             payload: { note: 'Wrong name' },
             createdAt: '2026-10-06T00:00:00.000Z',
+            reviewStatus: 'OPEN',
+            reviewVersion: 0,
+            submitterResponse: null,
           }],
           total: 2,
           limit: 1,
