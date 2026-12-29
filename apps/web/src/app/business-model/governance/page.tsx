@@ -41,6 +41,9 @@ type ConflictInput = { reason?: string; reference?: string; evidenceId?: string 
 type HistoryState = { id: string; items: Row[]; error: string };
 type StalenessHistoryState = { id: string; items: Row[]; error: string; hasMore: boolean };
 type FeedbackHistoryState = { factoryId: string; items: Row[]; total: number; nextOffset: number; hasMore: boolean };
+type FeedbackReviewInboxState = { factoryId: string; items: Row[]; total: number; nextOffset: number; hasMore: boolean };
+type FeedbackReviewDraft = { status: string; reason: string; response: string };
+type FeedbackReviewHistoryState = { id: string; items: Row[]; error: string };
 
 const PAGE_SIZE = 50;
 const FIELD = "min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50 disabled:text-slate-400";
@@ -171,6 +174,12 @@ export default function BusinessModelGovernanceActionsPage() {
   const [feedbackHistory, setFeedbackHistory] = useState<FeedbackHistoryState | null>(null);
   const [feedbackHistoryLoading, setFeedbackHistoryLoading] = useState(false);
   const [feedbackHistoryError, setFeedbackHistoryError] = useState("");
+  const [feedbackReviewStatus, setFeedbackReviewStatus] = useState("OPEN");
+  const [feedbackReviewInbox, setFeedbackReviewInbox] = useState<FeedbackReviewInboxState | null>(null);
+  const [feedbackReviewLoading, setFeedbackReviewLoading] = useState(false);
+  const [feedbackReviewError, setFeedbackReviewError] = useState("");
+  const [feedbackReviewDrafts, setFeedbackReviewDrafts] = useState<Record<string, FeedbackReviewDraft>>({});
+  const [feedbackReviewHistory, setFeedbackReviewHistory] = useState<FeedbackReviewHistoryState | null>(null);
 
   const client = useMemo(() => createCbbGovernanceClient({ request }), [request]);
   const queryKey = [activeFactoryId, permissionKey, conflictStatus, conflictPage, refreshVersion].join("|");
