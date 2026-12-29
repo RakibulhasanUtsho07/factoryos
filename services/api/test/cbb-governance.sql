@@ -345,16 +345,28 @@ BEGIN;
 DO $business_feedback_append_only_contract$
 DECLARE
   v_feedback_id uuid;
+  v_actor_id uuid := gen_random_uuid();
   v_update_rejected boolean := false;
   v_delete_rejected boolean := false;
+  v_truncate_rejected boolean := false;
   v_payload jsonb;
+  v_created_by uuid;
   v_exists boolean;
 BEGIN
+  INSERT INTO users (id, external_subject, email, display_name, status)
+  VALUES (
+    v_actor_id,
+    'cbb-feedback-contract-' || v_actor_id::text,
+    'cbb-feedback-contract-' || v_actor_id::text || '@factoryos.test',
+    'CBB Feedback Contract User',
+    'ACTIVE'
+  );
+
   INSERT INTO business_feedback (
     tenant_id, factory_id, subject_type, subject_id, feedback_type, payload_json, created_by
   ) VALUES (
     gen_random_uuid(), gen_random_uuid(), 'ENTITY', gen_random_uuid(),
-    'APPEND_ONLY_CONTRACT', jsonb_build_object('note', 'original'), NULL
+    'APPEND_ONLY_CONTRACT', jsonb_build_object('note', 'original'), v_actor_id
   )
   RETURNING id INTO v_feedback_id;
 
@@ -391,11 +403,27 @@ BEGIN
     RAISE EXCEPTION 'CBB_FEEDBACK_DELETE_REMOVED_APPEND_ONLY_ROW';
   END IF;
 
-  -- The existing users(id) ON DELETE SET NULL anonymization is allowed only
-  -- when no other feedback column changes.
-  UPDATE business_feedback SET created_by=NULL WHERE id=v_feedback_id;
+  BEGIN
+    TRUNCATE business_feedback;
+  EXCEPTION WHEN SQLSTATE '55000' THEN
+    v_truncate_rejected := true;
+  END;
+  IF NOT v_truncate_rejected THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_TRUNCATE_WAS_NOT_BLOCKED';
+  END IF;
 
-  RAISE NOTICE 'CBB feedback append-only row guards and creator-anonymization exception passed';
+  -- Exercise the actual users(id) ON DELETE SET NULL action. The feedback row
+  -- and payload must survive while only the creator reference is anonymized.
+  DELETE FROM users WHERE id=v_actor_id;
+  SELECT payload_json, created_by
+    INTO v_payload, v_created_by
+  FROM business_feedback WHERE id=v_feedback_id;
+  IF v_payload IS DISTINCT FROM jsonb_build_object('note', 'original')
+     OR v_created_by IS NOT NULL THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_CREATOR_ANONYMIZATION_CONTRACT_FAILED';
+  END IF;
+
+  RAISE NOTICE 'CBB feedback UPDATE/DELETE/TRUNCATE guards and FK creator-anonymization exception passed';
 END;
 $business_feedback_append_only_contract$;
 ROLLBACK;
