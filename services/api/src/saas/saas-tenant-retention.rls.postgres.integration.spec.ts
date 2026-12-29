@@ -66,7 +66,9 @@ postgresDescribe('SaaS tenant retention RLS (PostgreSQL integration)', () => {
         await adminPool.query('ALTER TABLE saas_schema_compatibility_rules DISABLE TRIGGER saas_schema_compatibility_immutable');
         await adminPool.query('ALTER TABLE business_feedback DISABLE TRIGGER business_feedback_append_only');
         try {
-          if (erasureRunRowIds.length) await adminPool.query('DELETE FROM saas_tenant_data_erasure_runs WHERE id = ANY($1::uuid[])', [erasureRunRowIds]);
+          // Include failed execution receipts created by executeErasure's catch path,
+          // not only successful run IDs returned to the test body.
+          await adminPool.query('DELETE FROM saas_tenant_data_erasure_runs WHERE tenant_id = ANY($1::uuid[])', [tenantIds]);
           if (retentionRunIds.length) await adminPool.query('DELETE FROM saas_tenant_data_retention_runs WHERE id = ANY($1::uuid[])', [retentionRunIds]);
           if (erasureRequestIds.length) await adminPool.query('DELETE FROM saas_tenant_data_erasure_requests WHERE id = ANY($1::uuid[])', [erasureRequestIds]);
           if (holdIds.length) await adminPool.query('DELETE FROM saas_tenant_data_legal_holds WHERE id = ANY($1::uuid[])', [holdIds]);

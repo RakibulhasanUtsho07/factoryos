@@ -428,8 +428,11 @@ export class SaasTenantGovernanceExecutionService {
 
         const categoryTables = [...new Set(categories.flatMap((category) => this.resolveTables(category)))].sort();
         const inspected = await this.inspectTables(client, categoryTables, false);
-        if (inspected.some((item) => !item.safe)) {
-          throw new ConflictException('A target table failed the forced-RLS tenant isolation contract; no erasure data was changed');
+        const unsafeTargets = inspected.filter((item) => !item.safe).map((item) => item.table);
+        if (unsafeTargets.length) {
+          throw new ConflictException(
+            'ERASURE_TARGET_RLS_CONTRACT_FAILED: ' + unsafeTargets.join(', ') + '; no erasure data was changed',
+          );
         }
         const retainedTables = inspected.filter((item) => FINANCIAL_CONTROL_TABLES.has(item.table));
         const mapped = inspected.filter((item) => !FINANCIAL_CONTROL_TABLES.has(item.table));
