@@ -278,7 +278,7 @@ export class SaasTenantGovernanceExecutionService {
           status = 'BLOCKED';
           manifest._blocked = 'SYNC_RUN_ROW_LIMIT_EXCEEDED';
         } else {
-          orderedTables = await this.orderTablesForDelete(client, mapped.map((item) => item.table));
+          orderedTables = await this.orderTablesForDelete(client, mapped.map((item) => item.table), tenantId);
           for (const tableName of orderedTables) {
             const table = mapped.find((entry) => entry.table === tableName) as TenantTableMetadata;
             const deleteResult = await client.query<{ affected: string }>(
@@ -478,7 +478,7 @@ export class SaasTenantGovernanceExecutionService {
         }
         const dependencyProblem = await this.findDependencyBlock(client, tenantId, mapped, null);
         if (dependencyProblem) throw new ConflictException(dependencyProblem);
-        const orderedTables = await this.orderTablesForDelete(client, tables);
+        const orderedTables = await this.orderTablesForDelete(client, tables, tenantId);
         const executing = await client.query<ErasureRequestRow>(
           `UPDATE saas_tenant_data_erasure_requests
            SET status='EXECUTING', execution_started_by_user_id=$3, execution_started_at=clock_timestamp(),
@@ -921,7 +921,7 @@ export class SaasTenantGovernanceExecutionService {
     return result.rows;
   }
 
-  private async orderTablesForDelete(client: PoolClient, tables: string[]): Promise<string[]> {
+  private async orderTablesForDelete(client: PoolClient, tables: string[], tenantId: string): Promise<string[]> {
     const names = [...new Set(tables)];
     const selected = new Set(names);
     const outgoing = new Map<string, Set<string>>();
@@ -932,10 +932,26 @@ export class SaasTenantGovernanceExecutionService {
     }
     const edges = await this.foreignKeysReferencing(client, names);
     for (const edge of edges) {
-      if (!selected.has(edge.childTable) || !selected.has(edge.parentTable) || edge.childTable === edge.parentTable) {
-        if (edge.childTable === edge.parentTable && selected.has(edge.childTable)) {
-          throw new ConflictException('Self-referencing data requires a reviewed category-specific erasure adapter');
+      if (edge.childTable === edge.parentTable && selected.has(edge.childTable)) {
+        // A self-FK is only a deletion-order blocker when this tenant actually
+        // has rows in that relation. Empty catalog-level self references must
+        // not block deleting unrelated, independently reviewed tenant data.
+        const selfReferenceRows = await client.query<{ present: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1
+             FROM public.${this.quoteIdentifier(edge.childTable)}
+             WHERE tenant_id=$1::uuid
+           ) AS present`,
+          [tenantId],
+        );
+        if (selfReferenceRows.rows[0]?.present) {
+          throw new ConflictException(
+            `Self-referencing rows in public.${edge.childTable} require a reviewed category-specific erasure adapter`,
+          );
         }
+        continue;
+      }
+      if (!selected.has(edge.childTable) || !selected.has(edge.parentTable)) {
         continue;
       }
       const targets = outgoing.get(edge.childTable) as Set<string>;
