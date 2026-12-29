@@ -1172,7 +1172,7 @@ describe(
         reviewStatus: decision.reviewStatus, expectedVersion: decision.expectedVersion,
         decisionReason: decision.decisionReason, submitterResponse: decision.submitterResponse,
       })).digest('hex');
-      const idempotencyKey = `feedback-review:${feedbackId}:${userId}:0`;
+      const idempotencyKey = `feedback-review:${feedbackId}:${userId}:0:ACKNOWLEDGED`;
       queryMock
         .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({
