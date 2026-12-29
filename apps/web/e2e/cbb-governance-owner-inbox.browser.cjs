@@ -61,6 +61,15 @@ async function installApiMocks(page, options = {}) {
       correlation_id: '66666666-6666-4666-8666-666666666666', created_at: '2026-12-28T10:00:00.000Z',
     }],
     inboxRequests: 0,
+    feedbackHistoryRequests: [],
+    feedbackRows: Array.from({ length: 51 }, (_, index) => ({
+      id: 'feedback-' + String(index + 1).padStart(3, '0'),
+      subject_type: 'ENTITY',
+      subject_id: PROCESS_ID,
+      feedback_type: 'REVIEW_QUALITY',
+      payload: { note: 'Own feedback entry ' + String(index + 1) },
+      created_at: '2026-12-28T10:' + String(index % 60).padStart(2, '0') + ':00.000Z',
+    })),
   };
 
   await page.route('**/api/**', async (route) => {
@@ -220,6 +229,20 @@ async function installApiMocks(page, options = {}) {
 
     // The navigation workbench has additional read-only GETs. Empty, scoped
     // fixtures keep this suite focused on the dedicated governance action page.
+    if (method === 'GET' && path === API_BASE + '/v1/business-model/feedback') {
+      const limit = Number(url.searchParams.get('limit') || 50);
+      const offset = Number(url.searchParams.get('offset') || 0);
+      state.feedbackHistoryRequests.push({ limit: String(limit), offset: String(offset), headers });
+      const items = state.feedbackRows.slice(offset, offset + limit);
+      return jsonResponse(route, {
+        items,
+        total: state.feedbackRows.length,
+        limit,
+        offset,
+        hasMore: offset + items.length < state.feedbackRows.length,
+      });
+    }
+
     if (method === 'GET' && path.startsWith(API_BASE + '/v1/business-model')) {
       return jsonResponse(route, {});
     }
@@ -268,6 +291,37 @@ function assertScopedRequests(state) {
     assert.equal(item.headers['x-factory-id'], FACTORY_ID, 'every CBB API call must carry the selected factory');
     assert.ok(item.headers['x-request-id'], 'every CBB API call must have a request ID');
     assert.ok(item.headers['x-trace-id'], 'every CBB API call must have a trace ID');
+  }
+}
+
+async function runOwnFeedbackHistoryFlow(browser) {
+  const { page, state, pageErrors } = await connectAndOpenCbb(browser);
+  try {
+    await page.getByRole('button', { name: 'Feedback', exact: true }).click();
+    await page.getByRole('heading', { name: 'My feedback history', exact: true }).waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: 'Load my feedback', exact: true }).click();
+    await page.getByText('51 submission(s) in this factory', { exact: true }).waitFor({ state: 'visible' });
+    await page.getByText('Showing 50', { exact: true }).waitFor({ state: 'visible' });
+    await page.getByText('Own feedback entry 1', { exact: false }).first().waitFor({ state: 'visible' });
+    assert.deepEqual(state.feedbackHistoryRequests.map(({ limit, offset }) => ({ limit, offset })), [
+      { limit: '50', offset: '0' },
+    ], 'own feedback history must begin with a bounded first page');
+
+    await page.getByRole('button', { name: 'Load older feedback', exact: true }).click();
+    await page.getByText('Showing 51', { exact: true }).waitFor({ state: 'visible' });
+    await page.getByText('Own feedback entry 51', { exact: false }).waitFor({ state: 'visible' });
+    assert.deepEqual(state.feedbackHistoryRequests.map(({ limit, offset }) => ({ limit, offset })), [
+      { limit: '50', offset: '0' },
+      { limit: '50', offset: '50' },
+    ], 'load-older must request the next bounded page without duplicating earlier items');
+
+    assertScopedRequests(state);
+    assert.equal(state.requests.some((item) => item.method !== 'GET'), false,
+      'reading own feedback history must not issue a mutation');
+    assert.equal(state.unexpectedMutations.length, 0);
+    assert.equal(pageErrors.length, 0);
+  } finally {
+    await page.close();
   }
 }
 
@@ -454,6 +508,8 @@ async function main() {
   try {
     await runOwnerFlow(browser);
     console.log('PASS: OWNER can update freshness policy, scan, and reconfirm from the owner inbox.');
+    await runOwnFeedbackHistoryFlow(browser);
+    console.log('PASS: CBB feedback history is author-scoped, authenticated, and paginated without mutation.');
     await runCbbNotificationInboxFlow(browser);
     console.log('PASS: CBB owner notification is visible in the recipient inbox and can be acknowledged with an audit reason.');
     await runCbbNotificationReadOnlyFlow(browser);
