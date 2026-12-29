@@ -1073,23 +1073,26 @@ describe(
     });
 
     it('rejects feedback review by the original submitter', async () => {
-      queryMock.mockResolvedValueOnce({
-        rows: [{
-          id: feedbackId, tenant_id: tenantId, factory_id: factoryId,
-          subject_type: 'ENTITY', subject_id: entityId, feedback_type: 'INCORRECT',
-          payload_json: {}, created_by: userId, created_at: '2026-10-06T00:00:00.000Z',
-        }],
-      });
+      queryMock
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({
+          rows: [{
+            id: feedbackId, tenant_id: tenantId, factory_id: factoryId,
+            subject_type: 'ENTITY', subject_id: entityId, feedback_type: 'INCORRECT',
+            payload_json: {}, created_by: userId, created_at: '2026-10-06T00:00:00.000Z',
+          }],
+        });
       await expect(service.decideBusinessFeedbackReview(tenantId, factoryId, userId, feedbackId, {
         reviewStatus: 'ACKNOWLEDGED', expectedVersion: 0,
         decisionReason: 'Reviewed the reported issue in the process context.',
       })).rejects.toThrow('A feedback submitter cannot review their own submission');
-      expect(queryMock).toHaveBeenCalledTimes(1);
+      expect(queryMock).toHaveBeenCalledTimes(3);
       expect(auditRecordWithClientMock).not.toHaveBeenCalled();
     });
 
     it('appends an initial ACKNOWLEDGED decision transactionally with version and public response', async () => {
       queryMock
+        .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({
           rows: [{
             id: feedbackId, tenant_id: tenantId, factory_id: factoryId,
@@ -1109,7 +1112,8 @@ describe(
       });
 
       expect(transactionMock).toHaveBeenCalledTimes(1);
-      expect(String(queryMock.mock.calls[0]?.[0])).toContain('FOR UPDATE');
+      expect(String(queryMock.mock.calls[0]?.[0])).toContain('pg_advisory_xact_lock');
+      expect(String(queryMock.mock.calls[1]?.[0])).toContain('FROM business_feedback');
       expect(auditRecordWithClientMock).toHaveBeenCalledTimes(1);
       expect(auditRecordWithClientMock.mock.calls[0]?.[1]).toEqual(expect.objectContaining({
         tenantId, factoryId, actorUserId: userId,
@@ -1132,6 +1136,7 @@ describe(
 
     it('rejects stale review versions and does not append a decision event', async () => {
       queryMock
+        .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({
           rows: [{
             id: feedbackId, tenant_id: tenantId, factory_id: factoryId,
@@ -1169,6 +1174,7 @@ describe(
       })).digest('hex');
       const idempotencyKey = `feedback-review:${feedbackId}:${userId}:0`;
       queryMock
+        .mockResolvedValueOnce({ rows: [] })
         .mockResolvedValueOnce({
           rows: [{
             id: feedbackId, tenant_id: tenantId, factory_id: factoryId,
