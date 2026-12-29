@@ -41,7 +41,7 @@ type ConflictInput = { reason?: string; reference?: string; evidenceId?: string 
 type HistoryState = { id: string; items: Row[]; error: string };
 type StalenessHistoryState = { id: string; items: Row[]; error: string; hasMore: boolean };
 type FeedbackHistoryState = { factoryId: string; items: Row[]; total: number; nextOffset: number; hasMore: boolean };
-type FeedbackReviewInboxState = { factoryId: string; items: Row[]; total: number; nextOffset: number; hasMore: boolean };
+type FeedbackReviewInboxState = { factoryId: string; status: string; items: Row[]; total: number; nextOffset: number; hasMore: boolean };
 type FeedbackReviewDraft = { status: string; reason: string; response: string };
 type FeedbackReviewHistoryState = { id: string; items: Row[]; error: string };
 
@@ -600,10 +600,11 @@ export default function BusinessModelGovernanceActionsPage() {
         offset,
       }));
       const nextItems = records(response.items);
-      const previous = feedbackReviewInbox?.factoryId === factoryId ? feedbackReviewInbox.items : [];
+      const previous = feedbackReviewInbox?.factoryId === factoryId && feedbackReviewInbox.status === feedbackReviewStatus ? feedbackReviewInbox.items : [];
       const totalValue = Number(response.total ?? nextItems.length);
       setFeedbackReviewInbox({
         factoryId,
+        status: feedbackReviewStatus,
         items: offset > 0 ? [...previous, ...nextItems] : nextItems,
         total: Number.isFinite(totalValue) && totalValue >= 0 ? totalValue : nextItems.length,
         nextOffset: offset + nextItems.length,
@@ -709,7 +710,7 @@ export default function BusinessModelGovernanceActionsPage() {
   }
 
   const visibleFeedbackHistory = feedbackHistory?.factoryId === activeFactoryId ? feedbackHistory : null;
-  const visibleFeedbackReviewInbox = feedbackReviewInbox?.factoryId === activeFactoryId ? feedbackReviewInbox : null;
+  const visibleFeedbackReviewInbox = feedbackReviewInbox?.factoryId === activeFactoryId && feedbackReviewInbox.status === feedbackReviewStatus ? feedbackReviewInbox : null;
 
   const tabs: { id: Tab; label: string }[] = [
     { id: "conflicts", label: "Conflicts" },
