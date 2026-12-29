@@ -59,7 +59,7 @@ BEGIN
             AND er.request_id::text = v_request_id
             AND t.operation_type = 'EXPORT'
             AND t.status = 'COMPLETED'
-            AND t.preservation_verified = true
+            AND t.source_bundle_reference IS NOT NULL
             AND t.source_bundle_digest = er.export_bundle_digest
         ) INTO v_preserved_export_ok;
 
