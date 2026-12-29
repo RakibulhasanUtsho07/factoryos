@@ -40,3 +40,19 @@ export class ListBusinessFeedbackReviewDto {
   @Max(100000)
   offset = 0;
 }
+
+export class ListBusinessFeedbackReviewHistoryDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit = 50;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(100000)
+  offset = 0;
+}
