@@ -85,9 +85,9 @@ const listOwnFeedback =
     ) => Promise<unknown>
   >();
 
-const listFeedbackReviewInbox = jest.fn(async (..._args: unknown[]) => ({ items: [], total: 0 }));
-const listFeedbackReviewHistory = jest.fn(async (..._args: unknown[]) => ({ items: [], total: 0 }));
-const decideBusinessFeedbackReview = jest.fn(async (..._args: unknown[]) => ({ reviewStatus: 'ACKNOWLEDGED' }));
+const listFeedbackReviewInbox = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const listFeedbackReviewHistory = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const decideBusinessFeedbackReview = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 
 const promoteApprovedChange =
   jest.fn<
