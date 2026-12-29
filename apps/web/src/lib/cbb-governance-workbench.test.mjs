@@ -1103,6 +1103,75 @@ test("own business feedback history rejects invalid filters and pagination befor
   assert.equal(calls.length, 0);
 });
 
+test("feedback review client uses scoped inbox, history and version-fenced decision routes", async () => {
+  const { client, calls } = createClient();
+  await client.listFeedbackReviewInbox({ status: "open", limit: 25, offset: 50 });
+  await client.getFeedbackReviewHistory({ feedbackId: VERSION_ID, limit: 10, offset: 20 });
+  await client.decideFeedbackReview({
+    feedbackId: VERSION_ID,
+    reviewStatus: "resolved",
+    expectedVersion: 2,
+    decisionReason: "The evidence and process record were checked by the reviewer.",
+    submitterResponse: "We verified the corrected process record and resolved your feedback.",
+  });
+
+  assert.deepEqual(calls, [
+    {
+      path: "/v1/business-model/feedback/review-inbox?status=OPEN&limit=25&offset=50",
+      options: {},
+    },
+    {
+      path: "/v1/business-model/feedback/" + VERSION_ID + "/review-history?limit=10&offset=20",
+      options: {},
+    },
+    {
+      path: "/v1/business-model/feedback/" + VERSION_ID + "/decision",
+      options: {
+        method: "POST",
+        body: {
+          review_status: "RESOLVED",
+          expected_version: 2,
+          decision_reason: "The evidence and process record were checked by the reviewer.",
+          submitter_response: "We verified the corrected process record and resolved your feedback.",
+        },
+      },
+    },
+  ]);
+}); 
+
+test("feedback review client rejects invalid scope, status, version, reason and terminal response before requesting", async () => {
+  const { client, calls } = createClient();
+  await assert.rejects(client.listFeedbackReviewInbox({ status: "PENDING" }), /Feedback review status/i);
+  await assert.rejects(client.listFeedbackReviewInbox({ limit: 101 }), /between 1 and 100/i);
+  await assert.rejects(client.getFeedbackReviewHistory({ feedbackId: "bad" }), /Business feedback ID/i);
+  await assert.rejects(client.decideFeedbackReview({
+    feedbackId: VERSION_ID, reviewStatus: "UNKNOWN", expectedVersion: 0,
+    decisionReason: "A meaningful internal decision reason.",
+  }), /Feedback review decision/i);
+  await assert.rejects(client.decideFeedbackReview({
+    feedbackId: "bad", reviewStatus: "ACKNOWLEDGED", expectedVersion: 0,
+    decisionReason: "A meaningful internal decision reason.",
+  }), /Business feedback ID/i);
+  await assert.rejects(client.decideFeedbackReview({
+    feedbackId: VERSION_ID, reviewStatus: "ACKNOWLEDGED", expectedVersion: -1,
+    decisionReason: "A meaningful internal decision reason.",
+  }), /Feedback review version/i);
+  await assert.rejects(client.decideFeedbackReview({
+    feedbackId: VERSION_ID, reviewStatus: "ACKNOWLEDGED", expectedVersion: 0,
+    decisionReason: "short",
+  }), /10-2000 characters/i);
+  await assert.rejects(client.decideFeedbackReview({
+    feedbackId: VERSION_ID, reviewStatus: "RESOLVED", expectedVersion: 0,
+    decisionReason: "A meaningful internal decision reason.",
+  }), /submitter response is required/i);
+  await assert.rejects(client.decideFeedbackReview({
+    feedbackId: VERSION_ID, reviewStatus: "RESOLVED", expectedVersion: 0,
+    decisionReason: "A meaningful internal decision reason.",
+    submitterResponse: "short",
+  }), /Submitter response must contain/i);
+  assert.equal(calls.length, 0);
+});
+
 test("approved change promotion uses the guarded backend promotion route", async () => {
   const { client, calls } = createClient();
   await client.promoteChangeProposal({ proposalId: VERSION_ID });
