@@ -41,7 +41,7 @@ BEGIN
      OR to_regclass('public.business_feedback') IS NULL
      OR NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version='250_cbb_feedback_reviewed_erasure_adapter')
      OR NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version='252_cbb_feedback_review_decision_workflow') THEN
-    RAISE EXCEPTION 'CBB_GOVERNANCE_MIGRATIONS_245_250_MUST_BE_APPLIED_FIRST';
+    RAISE EXCEPTION 'CBB_GOVERNANCE_MIGRATIONS_245_252_MUST_BE_APPLIED_FIRST';
   END IF;
 
   IF EXISTS (
