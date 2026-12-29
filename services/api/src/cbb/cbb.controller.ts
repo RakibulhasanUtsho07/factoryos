@@ -45,6 +45,13 @@ import {
 import {
   ListBusinessFeedbackDto,
 } from './dto/list-business-feedback.dto';
+import {
+  ListBusinessFeedbackReviewDto,
+  ListBusinessFeedbackReviewHistoryDto,
+} from './dto/list-business-feedback-review.dto';
+import {
+  DecideBusinessFeedbackReviewDto,
+} from './dto/decide-business-feedback-review.dto';
 
 import {
   DecideBusinessChangeDto,
@@ -872,6 +879,57 @@ export class CbbController {
   // ============================================================
   // FEEDBACK
   // ============================================================
+
+  @Get('feedback/review-inbox')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.review')
+  @RequireFactoryScope()
+  async listFeedbackReviewInbox(
+    @Req() request: FactoryOsRequest,
+    @Query() query: ListBusinessFeedbackReviewDto,
+  ) {
+    const { userId, tenantId, factoryId } = this.getAuthenticatedFactoryContext(request);
+    return this.cbbChangeService.listFeedbackReviewInbox(tenantId, factoryId, userId, {
+      status: query.status,
+      limit: query.limit,
+      offset: query.offset,
+    });
+  }
+
+  @Get('feedback/:feedbackId/review-history')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.review')
+  @RequireFactoryScope()
+  async listFeedbackReviewHistory(
+    @Req() request: FactoryOsRequest,
+    @Param('feedbackId', new ParseUUIDPipe()) feedbackId: string,
+    @Query() query: ListBusinessFeedbackReviewHistoryDto,
+  ) {
+    const { userId, tenantId, factoryId } = this.getAuthenticatedFactoryContext(request);
+    return this.cbbChangeService.listFeedbackReviewHistory(
+      tenantId, factoryId, userId, feedbackId, { limit: query.limit, offset: query.offset },
+    );
+  }
+
+  @Post('feedback/:feedbackId/decision')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.review')
+  @RequireFactoryScope()
+  async decideFeedbackReview(
+    @Req() request: FactoryOsRequest,
+    @Param('feedbackId', new ParseUUIDPipe()) feedbackId: string,
+    @Body() body: DecideBusinessFeedbackReviewDto,
+  ) {
+    const { userId, tenantId, factoryId } = this.getAuthenticatedFactoryContext(request);
+    return this.cbbChangeService.decideBusinessFeedbackReview(
+      tenantId, factoryId, userId, feedbackId, {
+        reviewStatus: body.review_status,
+        expectedVersion: body.expected_version,
+        decisionReason: body.decision_reason,
+        submitterResponse: body.submitter_response,
+      },
+    );
+  }
 
   @Get('feedback')
   @UseGuards(PermissionGuard)
