@@ -47,6 +47,12 @@ BEGIN
       USING ERRCODE = '23514';
   END IF;
 
+  IF nullif(current_setting('app.tenant_id', true), '') IS DISTINCT FROM NEW.tenant_id::text
+     OR nullif(current_setting('app.user_id', true), '') IS DISTINCT FROM NEW.actor_user_id::text THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_REVIEW_EVENT_MUST_MATCH_AUTHENTICATED_DATABASE_CONTEXT'
+      USING ERRCODE = '42501';
+  END IF;
+
   -- Serialize all review transitions for this feedback resource, including
   -- direct runtime-role inserts that do not pass through the application service.
   PERFORM pg_advisory_xact_lock(hashtextextended(
@@ -68,6 +74,31 @@ BEGIN
   IF v_feedback.created_by IS NOT NULL AND v_feedback.created_by = NEW.actor_user_id THEN
     RAISE EXCEPTION 'CBB_FEEDBACK_SUBMITTER_CANNOT_REVIEW_OWN_FEEDBACK'
       USING ERRCODE = '55000';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.users u
+    JOIN public.tenant_memberships tm
+      ON tm.user_id = u.id
+     AND tm.tenant_id = NEW.tenant_id
+     AND tm.status = 'ACTIVE'
+    JOIN public.user_roles ur
+      ON ur.membership_id = tm.id
+     AND (ur.factory_id IS NULL OR ur.factory_id = NEW.factory_id)
+    JOIN public.roles r
+      ON r.id = ur.role_id
+     AND r.tenant_id = NEW.tenant_id
+    JOIN public.role_permissions rp
+      ON rp.role_id = r.id
+    JOIN public.permissions p
+      ON p.id = rp.permission_id
+     AND p.code = 'ai.business.review'
+    WHERE u.id = NEW.actor_user_id
+      AND u.status = 'ACTIVE'
+  ) THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_REVIEWER_REQUIRES_ACTIVE_FACTORY_REVIEW_PERMISSION'
+      USING ERRCODE = '42501';
   END IF;
 
   IF NEW.payload->>'factoryId' IS DISTINCT FROM NEW.factory_id::text
