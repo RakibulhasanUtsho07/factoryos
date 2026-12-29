@@ -42,6 +42,9 @@ import {
 import {
   CreateBusinessFeedbackDto,
 } from './dto/create-business-feedback.dto';
+import {
+  ListBusinessFeedbackDto,
+} from './dto/list-business-feedback.dto';
 
 import {
   DecideBusinessChangeDto,
@@ -869,6 +872,23 @@ export class CbbController {
   // ============================================================
   // FEEDBACK
   // ============================================================
+
+  @Get('feedback')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.feedback')
+  @RequireFactoryScope()
+  async listOwnFeedback(
+    @Req() request: FactoryOsRequest,
+    @Query() query: ListBusinessFeedbackDto,
+  ) {
+    const { userId, tenantId, factoryId } = this.getAuthenticatedFactoryContext(request);
+    return this.cbbChangeService.listOwnFeedback(tenantId, factoryId, userId, {
+      subjectType: query.subject_type,
+      feedbackType: query.feedback_type,
+      limit: query.limit,
+      offset: query.offset,
+    });
+  }
 
   @Post('feedback')
   @UseGuards(

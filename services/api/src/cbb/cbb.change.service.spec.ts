@@ -927,6 +927,73 @@ describe(
     );
 
     // ==========================================================
+    // OWN FEEDBACK HISTORY
+    // ==========================================================
+
+    it(
+      'lists only the authenticated creator feedback in bounded factory scope',
+      async () => {
+        queryMock.mockResolvedValueOnce({
+          rows: [{
+            id: feedbackId,
+            subject_type: 'ENTITY',
+            subject_id: entityId,
+            feedback_type: 'INCORRECT',
+            payload_json: { note: 'Wrong name' },
+            created_at: '2026-10-06T00:00:00.000Z',
+            total_count: '2',
+          }],
+        });
+
+        const result = await service.listOwnFeedback(
+          tenantId,
+          factoryId,
+          userId,
+          { subjectType: 'ENTITY', feedbackType: 'INCORRECT', limit: 1, offset: 0 },
+        );
+
+        expect(queryMock.mock.calls[0]?.[0]).toContain('f.created_by = $3');
+        expect(queryMock.mock.calls[0]?.[0]).toContain('f.tenant_id = $1');
+        expect(queryMock.mock.calls[0]?.[0]).toContain('f.factory_id = $2');
+        expect(queryMock.mock.calls[0]?.[1]).toEqual([
+          tenantId, factoryId, userId, 'ENTITY', 'INCORRECT', 1, 0,
+        ]);
+        expect(result).toEqual({
+          items: [{
+            id: feedbackId,
+            subjectType: 'ENTITY',
+            subjectId: entityId,
+            feedbackType: 'INCORRECT',
+            payload: { note: 'Wrong name' },
+            createdAt: '2026-10-06T00:00:00.000Z',
+          }],
+          total: 2,
+          limit: 1,
+          offset: 0,
+          hasMore: true,
+        });
+      },
+    );
+
+    it('returns an empty page with its total and rejects offsets beyond the bounded ceiling', async () => {
+      queryMock.mockResolvedValueOnce({
+        rows: [{ id: null, total_count: '3' }],
+      });
+
+      const result = await service.listOwnFeedback(
+        tenantId, factoryId, userId, { limit: 25, offset: 100 },
+      );
+      expect(result).toEqual({
+        items: [], total: 3, limit: 25, offset: 100, hasMore: false,
+      });
+
+      await expect(
+        service.listOwnFeedback(tenantId, factoryId, userId, { offset: 100001 }),
+      ).rejects.toThrow('Feedback history offset must not exceed 100000');
+      expect(queryMock).toHaveBeenCalledTimes(1);
+    });
+
+    // ==========================================================
     // INVALID UUID
     // ==========================================================
 

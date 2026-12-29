@@ -517,6 +517,29 @@ export function createCbbGovernanceClient({ request }) {
       });
     },
 
+    async listOwnFeedback({
+      subjectType: subjectTypeInput,
+      feedbackType: feedbackTypeInput,
+      limit: limitInput = 50,
+      offset: offsetInput = 0,
+    } = {}) {
+      const subjectType = enumValue(subjectTypeInput, FEEDBACK_SUBJECT_TYPES, "Business feedback subject type");
+      const feedbackType = feedbackTypeInput === undefined || feedbackTypeInput === null
+        ? undefined
+        : String(feedbackTypeInput).trim();
+      if (feedbackType !== undefined && (!feedbackType || feedbackType.length > 100)) {
+        throw new Error("Feedback type filter must contain 1-100 characters.");
+      }
+      const limit = boundedInteger(limitInput, "Feedback history page limit", 1, 100);
+      const offset = boundedInteger(offsetInput, "Feedback history page offset", 0, 100000);
+      return sessionRequest(root + "/feedback" + queryString([
+        ["subject_type", subjectType],
+        ["feedback_type", feedbackType],
+        ["limit", limit],
+        ["offset", offset],
+      ]));
+    },
+
     async createBusinessFeedback({
       subjectType: subjectTypeInput,
       subjectId: subjectIdInput,
