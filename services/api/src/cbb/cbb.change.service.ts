@@ -45,6 +45,8 @@ interface ChangeProposalRow
 
   factory_id: string;
 
+  source_feedback_id: string | null;
+
   blueprint_id: string;
 
   source_version_id:
@@ -143,6 +145,8 @@ interface OwnFeedbackHistoryRow extends QueryResultRow {
   review_status: string | null;
   review_version: string | number | null;
   submitter_response: string | null;
+  change_proposal_id: string | null;
+  change_proposal_status: string | null;
   total_count: string | number;
 }
 
@@ -160,6 +164,8 @@ interface FeedbackReviewInboxRow extends QueryResultRow {
   reviewed_at: string | null;
   decision_reason: string | null;
   submitter_response: string | null;
+  change_proposal_id: string | null;
+  change_proposal_status: string | null;
   total_count: string | number;
 }
 
@@ -227,6 +233,8 @@ export class CbbChangeService {
       reason:
         | string
         | null;
+
+      sourceFeedbackId?: string | null;
     },
   ) {
     this.validateScope(
@@ -238,6 +246,11 @@ export class CbbChangeService {
       actorUserId,
       'actorUserId',
     );
+
+    const sourceFeedbackId = input.sourceFeedbackId
+      ? input.sourceFeedbackId.toLowerCase()
+      : null;
+    if (sourceFeedbackId) this.validateUuid(sourceFeedbackId, 'sourceFeedbackId');
 
     const normalized =
       this.normalizeCreateInput(
@@ -294,6 +307,61 @@ export class CbbChangeService {
             );
           }
 
+          if (sourceFeedbackId) {
+            await client.query(
+              'SELECT pg_advisory_xact_lock(hashtextextended($1,252))',
+              [tenantId + ':' + factoryId + ':' + sourceFeedbackId],
+            );
+            const sourceResult = await client.query<{
+              subject_type: string;
+              subject_id: string;
+              created_by: string | null;
+              review_status: string;
+            }>(
+              `SELECT f.subject_type,
+                      f.subject_id::text AS subject_id,
+                      f.created_by::text AS created_by,
+                      COALESCE(review.action, 'OPEN') AS review_status
+                 FROM business_feedback f
+                 LEFT JOIN LATERAL (
+                   SELECT e.action
+                   FROM audit_events e
+                   WHERE e.tenant_id=f.tenant_id
+                     AND e.factory_id=f.factory_id
+                     AND e.event_type='BUSINESS_MODEL_FEEDBACK'
+                     AND e.resource_type='BUSINESS_FEEDBACK'
+                     AND e.resource_id=f.id
+                     AND e.action=ANY($4::text[])
+                   ORDER BY COALESCE(NULLIF(e.payload->>'reviewVersion','')::integer,0) DESC,
+                            e.created_at DESC,e.id DESC
+                   LIMIT 1
+                 ) review ON TRUE
+                 WHERE f.tenant_id=$1 AND f.factory_id=$2 AND f.id=$3
+                 FOR SHARE OF f`,
+              [tenantId, factoryId, sourceFeedbackId, FEEDBACK_REVIEW_STATUSES],
+            );
+            const source = sourceResult.rows[0];
+            if (!source) throw new NotFoundException('Business feedback was not found in this factory');
+            if (source.created_by && source.created_by.toLowerCase() === actorUserId.toLowerCase()) {
+              throw new ConflictException('A feedback submitter cannot create a change proposal from their own submission');
+            }
+            if (!['ACKNOWLEDGED', 'IN_PROGRESS'].includes(source.review_status)) {
+              throw new ConflictException('Feedback must be ACKNOWLEDGED or IN_PROGRESS before it can create a change proposal');
+            }
+            if (source.subject_type !== normalized.targetType || source.subject_id !== normalized.targetId) {
+              throw new ConflictException('Change proposal target must match the source feedback subject');
+            }
+            const linked = await client.query(
+              `SELECT 1 FROM business_change_proposals
+               WHERE tenant_id=$1 AND factory_id=$2 AND source_feedback_id=$3
+               LIMIT 1`,
+              [tenantId, factoryId, sourceFeedbackId],
+            );
+            if (linked.rows.length > 0) {
+              throw new ConflictException('This feedback already has a linked change proposal');
+            }
+          }
+
           await this.validateTarget(
             client,
             tenantId,
@@ -318,7 +386,8 @@ export class CbbChangeService {
                 proposed_payload,
                 status,
                 reason,
-                requested_by
+                requested_by,
+                source_feedback_id
               )
 
               VALUES (
@@ -333,7 +402,8 @@ export class CbbChangeService {
                 $9::jsonb,
                 'PENDING',
                 $10,
-                $11
+                $11,
+                $12
               )
 
               RETURNING
@@ -344,6 +414,9 @@ export class CbbChangeService {
 
                 factory_id::text
                   AS factory_id,
+
+                source_feedback_id::text
+                  AS source_feedback_id,
 
                 blueprint_id::text
                   AS blueprint_id,
@@ -400,6 +473,7 @@ export class CbbChangeService {
                 ),
                 normalized.reason,
                 actorUserId,
+                sourceFeedbackId,
               ],
             );
 
@@ -460,6 +534,8 @@ export class CbbChangeService {
 
         reason:
           created.reason,
+
+        sourceFeedbackId,
 
         result:
           'CREATED',
@@ -575,6 +651,9 @@ export class CbbChangeService {
 
           cp.factory_id::text
             AS factory_id,
+
+          cp.source_feedback_id::text
+            AS source_feedback_id,
 
           cp.blueprint_id::text
             AS blueprint_id,
@@ -712,6 +791,80 @@ export class CbbChangeService {
   // ============================================================
   // FEEDBACK
   // ============================================================
+
+  async getFeedbackProposalTarget(
+    tenantId: string,
+    factoryId: string,
+    actorUserId: string,
+    feedbackIdValue: string,
+  ): Promise<{ feedbackId: string; targetType: BusinessChangeTargetType; targetId: string }> {
+    this.validateScope(tenantId, factoryId);
+    this.validateUuid(actorUserId, 'actorUserId');
+    this.validateUuid(feedbackIdValue, 'feedbackId');
+
+    const result = await this.database.query<{
+      subject_type: string;
+      subject_id: string;
+      created_by: string | null;
+      review_status: string;
+      linked_proposal_id: string | null;
+    }>(
+      `SELECT f.subject_type,
+              f.subject_id::text AS subject_id,
+              f.created_by::text AS created_by,
+              COALESCE(review.action, 'OPEN') AS review_status,
+              linked.id::text AS linked_proposal_id
+         FROM business_feedback f
+         LEFT JOIN LATERAL (
+           SELECT e.action
+           FROM audit_events e
+           WHERE e.tenant_id=f.tenant_id
+             AND e.factory_id=f.factory_id
+             AND e.event_type='BUSINESS_MODEL_FEEDBACK'
+             AND e.resource_type='BUSINESS_FEEDBACK'
+             AND e.resource_id=f.id
+             AND e.action=ANY($4::text[])
+           ORDER BY COALESCE(NULLIF(e.payload->>'reviewVersion','')::integer,0) DESC,
+                    e.created_at DESC,e.id DESC
+           LIMIT 1
+         ) review ON TRUE
+         LEFT JOIN LATERAL (
+           SELECT cp.id
+           FROM business_change_proposals cp
+           WHERE cp.tenant_id=f.tenant_id
+             AND cp.factory_id=f.factory_id
+             AND cp.source_feedback_id=f.id
+           LIMIT 1
+         ) linked ON TRUE
+         WHERE f.tenant_id=$1 AND f.factory_id=$2 AND f.id=$3`,
+      [tenantId, factoryId, feedbackIdValue, FEEDBACK_REVIEW_STATUSES],
+      { tenantId, userId: actorUserId },
+    );
+
+    const source = result.rows[0];
+    if (!source) throw new NotFoundException('Business feedback was not found in this factory');
+    if (source.created_by && source.created_by.toLowerCase() === actorUserId.toLowerCase()) {
+      throw new ConflictException('A feedback submitter cannot create a change proposal from their own submission');
+    }
+    if (!['ACKNOWLEDGED', 'IN_PROGRESS'].includes(source.review_status)) {
+      throw new ConflictException('Feedback must be ACKNOWLEDGED or IN_PROGRESS before it can create a change proposal');
+    }
+    if (source.linked_proposal_id) {
+      throw new ConflictException('This feedback already has a linked change proposal');
+    }
+    const allowedTargets: readonly string[] = [
+      'BLUEPRINT', 'ENTITY', 'RELATION', 'PROCESS', 'PROCESS_STEP', 'RULE', 'TERM', 'EXCEPTION',
+    ];
+    if (!allowedTargets.includes(source.subject_type)) {
+      throw new ConflictException('Only feedback about a CBB graph target can create a change proposal');
+    }
+
+    return {
+      feedbackId: feedbackIdValue.toLowerCase(),
+      targetType: source.subject_type as BusinessChangeTargetType,
+      targetId: source.subject_id,
+    };
+  }
 
   async listOwnFeedback(
     tenantId: string,
@@ -1964,6 +2117,9 @@ export class CbbChangeService {
           cp.factory_id::text
             AS factory_id,
 
+          cp.source_feedback_id::text
+            AS source_feedback_id,
+
           cp.blueprint_id::text
             AS blueprint_id,
 
@@ -2052,6 +2208,9 @@ export class CbbChangeService {
 
       factoryId:
         row.factory_id,
+
+      sourceFeedbackId:
+        row.source_feedback_id ?? null,
 
       blueprintId:
         row.blueprint_id,
