@@ -680,10 +680,12 @@ export default function BusinessModelGovernanceActionsPage() {
     const currentStatus = display(field(item, "reviewStatus", "review_status"), "OPEN").toUpperCase();
     const subjectType = display(field(item, "subjectType", "subject_type"), "").toUpperCase();
     const linkedProposalId = display(field(item, "changeProposalId", "change_proposal_id"), "");
+    const linkedProposalStatus = display(field(item, "changeProposalStatus", "change_proposal_status"), "").toUpperCase();
+    const supersedesProposalId = linkedProposalStatus === "CANCELLED" ? linkedProposalId : "";
     const eligibleTargets = ["BLUEPRINT", "ENTITY", "RELATION", "PROCESS", "PROCESS_STEP", "RULE", "TERM", "EXCEPTION"];
     if (!feedbackId || !["ACKNOWLEDGED", "IN_PROGRESS"].includes(currentStatus)
-      || !eligibleTargets.includes(subjectType) || linkedProposalId) {
-      setNotice({ tone: "error", message: "Only acknowledged or in-progress graph feedback without an existing proposal can start this workflow." });
+      || !eligibleTargets.includes(subjectType) || (linkedProposalId && !supersedesProposalId)) {
+      setNotice({ tone: "error", message: "Only acknowledged or in-progress graph feedback without an active proposal, or with a cancelled predecessor, can start this workflow." });
       return;
     }
 
@@ -721,10 +723,11 @@ export default function BusinessModelGovernanceActionsPage() {
       proposedState: draft.proposedState as "VERIFIED" | "INFERRED" | "PROPOSED" | "CONFLICTING" | "STALE",
       proposedPayload: payload as Record<string, unknown>,
       reason,
+      ...(supersedesProposalId ? { supersedesProposalId } : {}),
     }), (value) => {
       const proposal = object(value);
-      return "Governed change proposal " + display(proposal.id, "created")
-        + " is now " + display(proposal.status, "PENDING") + ".";
+      return (supersedesProposalId ? "Replacement proposal " : "Governed change proposal ")
+        + display(proposal.id, "created") + " is now " + display(proposal.status, "PENDING") + ".";
     });
     if (result !== null) {
       setFeedbackProposalDrafts((current) => {
@@ -1559,7 +1562,7 @@ export default function BusinessModelGovernanceActionsPage() {
                           const subjectType = display(field(item, "subjectType", "subject_type"), "").toUpperCase();
                           const canCreateProposal = ["ACKNOWLEDGED", "IN_PROGRESS"].includes(currentStatus)
                             && ["BLUEPRINT", "ENTITY", "RELATION", "PROCESS", "PROCESS_STEP", "RULE", "TERM", "EXCEPTION"].includes(subjectType)
-                            && !linkedProposalId;
+                            && (!linkedProposalId || linkedProposalStatus === "CANCELLED");
                           const proposalDraft = feedbackProposalDrafts[id] ?? {
                             proposalType: "CORRECTION_FROM_FEEDBACK",
                             proposedState: "PROPOSED",
@@ -1661,8 +1664,8 @@ export default function BusinessModelGovernanceActionsPage() {
                                 </div>
                               ) : canCreateProposal ? (
                                 <div className="mt-4 rounded-xl border border-blue-100 bg-blue-50/40 p-3">
-                                  <h3 className="text-xs font-bold text-slate-900">Start a governed change proposal</h3>
-                                  <p className="mt-1 text-[10px] leading-4 text-slate-600">This does not change the active blueprint. The proposal remains pending until separately reviewed, evidence-admissible and promoted.</p>
+                                  <h3 className="text-xs font-bold text-slate-900">{linkedProposalStatus === "CANCELLED" ? "Replace cancelled change proposal" : "Start a governed change proposal"}</h3>
+                                  <p className="mt-1 text-[10px] leading-4 text-slate-600">{linkedProposalStatus === "CANCELLED" ? "The new proposal will retain an explicit link to the cancelled predecessor and pin to the current blueprint version. It starts pending; review and promotion remain separate." : "This does not change the active blueprint. The proposal remains pending until separately reviewed, evidence-admissible and promoted."}</p>
                                   <div className="mt-3 grid gap-3 md:grid-cols-2">
                                     <FieldLabel label="Proposal type">
                                       <input className={FIELD} value={proposalDraft.proposalType} maxLength={100} onChange={(event) => setFeedbackProposalDrafts((current) => ({
@@ -1698,7 +1701,7 @@ export default function BusinessModelGovernanceActionsPage() {
                                       <span className="text-[10px] text-slate-500">Source feedback and target are fixed by the server.</span>
                                       <button type="button" className={PRIMARY} onClick={() => void createFeedbackChangeProposal(item)}
                                         disabled={Boolean(busy) || proposalDraft.reason.trim().length < 10 || !proposalDraft.proposalType.trim()}>
-                                        {busy === id + ":feedback-proposal" ? "Creating proposal…" : "Create pending proposal"}
+                                        {busy === id + ":feedback-proposal" ? "Creating proposal…" : linkedProposalStatus === "CANCELLED" ? "Create replacement proposal" : "Create pending proposal"}
                                       </button>
                                     </div>
                                   </div>
