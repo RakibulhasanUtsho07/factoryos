@@ -551,7 +551,9 @@ export function createCbbGovernanceClient({ request }) {
         throw new Error("Proposed payload must be a JSON object.");
       }
       const reason = reasonInput === undefined || reasonInput === null ? undefined : String(reasonInput).trim();
-      if (reason && reason.length > 2000) throw new Error("Proposal reason cannot exceed 2000 characters.");
+      if (reason !== undefined && (reason.length < 10 || reason.length > 2000)) {
+        throw new Error("Feedback proposal reason must contain 10-2000 characters.");
+      }
       return sessionRequest(root + "/feedback/" + feedbackId + "/change-proposal", {
         method: "POST",
         body: {
