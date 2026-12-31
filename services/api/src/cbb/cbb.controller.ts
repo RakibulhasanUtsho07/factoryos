@@ -981,6 +981,7 @@ export class CbbController {
         proposedPayload: body.proposed_payload ?? {},
         reason: body.reason ?? null,
         sourceFeedbackId: feedbackId,
+        supersedesProposalId: body.supersedes_proposal_id ?? null,
       },
     );
   }
