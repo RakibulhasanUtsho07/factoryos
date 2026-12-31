@@ -54,6 +54,93 @@ BEGIN
 END
 $cbb_feedback_proposal_fk$;
 
+-- Migration 233 seals the exact public column catalog for every generic
+-- tenant export relation. Publish a new append-only version for this approved
+-- schema change; a replay is a no-op when the latest manifest already matches.
+DO $cbb_feedback_export_column_contract$
+DECLARE
+  v_category text;
+  v_columns jsonb;
+  v_manifest jsonb;
+  v_latest_version integer;
+  v_latest_manifest jsonb;
+BEGIN
+  SELECT inventory.data_category
+  INTO v_category
+  FROM factoryos_governance.tenant_relation_inventory inventory
+  WHERE inventory.schema_name='public'
+    AND inventory.relation_name='business_change_proposals'
+    AND inventory.scope_model='DIRECT_TENANT_ID'
+    AND inventory.export_disposition='ALLOWLISTED';
+
+  IF v_category IS NULL THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_EXPORT_COLUMN_CONTRACT_SCOPE_MISSING';
+  END IF;
+
+  SELECT jsonb_agg(
+    jsonb_build_object(
+      'ordinal', column_meta.attnum,
+      'name', column_meta.attname,
+      'type', format_type(column_meta.atttypid, column_meta.atttypmod),
+      'notNull', column_meta.attnotnull,
+      'identity', column_meta.attidentity,
+      'generated', column_meta.attgenerated,
+      'default', pg_get_expr(default_value.adbin, default_value.adrelid),
+      'collation', CASE
+        WHEN column_meta.attcollation = 0 THEN NULL
+        ELSE collation_schema.nspname || '.' || collation_row.collname
+      END
+    )
+    ORDER BY column_meta.attnum
+  )
+  INTO v_columns
+  FROM pg_catalog.pg_class relation
+  JOIN pg_catalog.pg_namespace relation_schema
+    ON relation_schema.oid=relation.relnamespace
+  JOIN pg_catalog.pg_attribute column_meta
+    ON column_meta.attrelid=relation.oid
+   AND column_meta.attnum>0
+   AND NOT column_meta.attisdropped
+  LEFT JOIN pg_catalog.pg_attrdef default_value
+    ON default_value.adrelid=relation.oid
+   AND default_value.adnum=column_meta.attnum
+  LEFT JOIN pg_catalog.pg_collation collation_row
+    ON collation_row.oid=column_meta.attcollation
+   AND column_meta.attcollation<>0
+  LEFT JOIN pg_catalog.pg_namespace collation_schema
+    ON collation_schema.oid=collation_row.collnamespace
+  WHERE relation_schema.nspname='public'
+    AND relation.relname='business_change_proposals'
+    AND relation.relkind IN ('r','p');
+
+  IF v_columns IS NULL OR jsonb_array_length(v_columns)=0 THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_EXPORT_COLUMN_CATALOG_EMPTY';
+  END IF;
+
+  v_manifest := jsonb_build_object('category',v_category,'columns',v_columns);
+
+  SELECT contract_version,column_manifest
+  INTO v_latest_version,v_latest_manifest
+  FROM factoryos_governance.tenant_export_column_contracts
+  WHERE schema_name='public'
+    AND relation_name='business_change_proposals'
+  ORDER BY contract_version DESC
+  LIMIT 1;
+
+  IF v_latest_version IS NULL THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_EXPORT_COLUMN_BASELINE_MISSING';
+  END IF;
+
+  IF v_latest_manifest IS DISTINCT FROM v_manifest THEN
+    INSERT INTO factoryos_governance.tenant_export_column_contracts (
+      schema_name,relation_name,contract_version,data_category,column_manifest
+    ) VALUES (
+      'public','business_change_proposals',v_latest_version+1,v_category,v_manifest
+    );
+  END IF;
+END;
+$cbb_feedback_export_column_contract$;
+
 CREATE UNIQUE INDEX IF NOT EXISTS uq_business_change_proposals_source_feedback
   ON public.business_change_proposals (tenant_id, factory_id, source_feedback_id)
   WHERE source_feedback_id IS NOT NULL;
