@@ -197,11 +197,20 @@ BEGIN
     RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_REPLACEMENT_TRIGGER_LINEAGE_TIP_GUARD_MISSING';
   END IF;
 
+  RAISE NOTICE 'CBB close guard markers: terminal_state=%, lineage_column=%',
+    position('CBB_FEEDBACK_CANNOT_CLOSE_BEFORE_LATEST_LINKED_PROPOSAL_IS_PROMOTED_REJECTED_OR_CANCELLED'
+      IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_close()'::regprocedure)),
+    position('supersedes_proposal_id'
+      IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_close()'::regprocedure));
+
   IF position('CBB_FEEDBACK_CANNOT_CLOSE_BEFORE_LATEST_LINKED_PROPOSAL_IS_PROMOTED_REJECTED_OR_CANCELLED'
-        IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_close()'::regprocedure))=0
-     OR position('supersedes_proposal_id'
         IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_close()'::regprocedure))=0 THEN
-    RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_CLOSE_LATEST_LINEAGE_GUARD_MISSING';
+    RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_CLOSE_TERMINAL_STATE_GUARD_MISSING';
+  END IF;
+
+  IF position('supersedes_proposal_id'
+        IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_close()'::regprocedure))=0 THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_CLOSE_LINEAGE_PREDICATE_MISSING';
   END IF;
 
   IF position('CBB_FEEDBACK_CHANGE_PROPOSAL_TARGET_MUST_MATCH_FEEDBACK_SUBJECT'
