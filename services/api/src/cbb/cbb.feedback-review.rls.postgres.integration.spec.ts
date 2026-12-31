@@ -24,6 +24,10 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
   let reviewerIdWithoutPermission: string;
   let feedbackSubjectId: string;
   let reviewerRoleId: string;
+  let erasureExecutorRoleId: string;
+  let exportAttesterId: string;
+  let erasurePendingFeedbackId: string;
+  let erasureApprovedFeedbackId: string;
   let feedbackId: string;
   let directFeedbackId: string;
   let directSubjectId: string;
@@ -60,6 +64,10 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
     reviewerIdWithoutPermission = randomUUID();
     feedbackSubjectId = randomUUID();
     reviewerRoleId = randomUUID();
+    erasureExecutorRoleId = randomUUID();
+    exportAttesterId = randomUUID();
+    erasurePendingFeedbackId = randomUUID();
+    erasureApprovedFeedbackId = randomUUID();
     feedbackId = randomUUID();
     directFeedbackId = randomUUID();
     directSubjectId = randomUUID();
@@ -78,7 +86,8 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
        VALUES
         ($1,$2,$3,'CBB Review Submitter','ACTIVE'),
         ($4,$5,$6,'CBB Review Actor','ACTIVE'),
-        ($7,$8,$9,'CBB Non-Reviewer','ACTIVE')`,
+        ($7,$8,$9,'CBB Non-Reviewer','ACTIVE'),
+        ($10,$11,$12,'CBB Erasure Export Attester','ACTIVE')`,
       [
         submitterId, 'cbb-feedback-review-submitter-' + submitterId,
         'cbb-feedback-submitter-' + submitterId + '@factoryos.test',
@@ -86,6 +95,8 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
         'cbb-feedback-reviewer-' + reviewerId + '@factoryos.test',
         reviewerIdWithoutPermission, 'cbb-feedback-nonreviewer-' + reviewerIdWithoutPermission,
         'cbb-feedback-nonreviewer-' + reviewerIdWithoutPermission + '@factoryos.test',
+        exportAttesterId, 'cbb-feedback-erasure-attester-' + exportAttesterId,
+        'cbb-feedback-erasure-attester-' + exportAttesterId + '@factoryos.test',
       ],
     );
     await adminPool.query(
@@ -95,24 +106,36 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
     );
     await adminPool.query(
       `INSERT INTO tenant_memberships (tenant_id,user_id,status)
-       VALUES ($1,$2,'ACTIVE'),($1,$3,'ACTIVE')`,
-      [tenantId, reviewerId, reviewerIdWithoutPermission],
+       VALUES ($1,$2,'ACTIVE'),($1,$3,'ACTIVE'),($1,$4,'ACTIVE'),($1,$5,'ACTIVE')`,
+      [tenantId, reviewerId, reviewerIdWithoutPermission, submitterId, exportAttesterId],
     );
     await adminPool.query(
       `INSERT INTO roles (id,tenant_id,code,name,is_system)
-       VALUES ($1,$2,$3,'CBB Feedback Reviewer',false)`,
-      [reviewerRoleId, tenantId, 'CBB_REVIEWER_' + reviewerRoleId.slice(0, 8)],
+       VALUES ($1,$2,$3,'CBB Feedback Reviewer',false),($4,$2,$5,'CBB Erasure Executor',false)`,
+      [reviewerRoleId, tenantId, 'CBB_REVIEWER_' + reviewerRoleId.slice(0, 8),
+        erasureExecutorRoleId, 'CBB_ERASURE_EXECUTOR_' + erasureExecutorRoleId.slice(0, 8)],
     );
     await adminPool.query(
       `INSERT INTO role_permissions (role_id,permission_id)
-       SELECT $1,p.id FROM permissions p WHERE p.code='ai.business.review'`,
+       SELECT $1,p.id FROM permissions p WHERE p.code IN ('ai.business.review','saas.data_retention.approve')`,
       [reviewerRoleId],
+    );
+    await adminPool.query(
+      `INSERT INTO role_permissions (role_id,permission_id)
+       SELECT $1,p.id FROM permissions p WHERE p.code='saas.data_retention.execute'`,
+      [erasureExecutorRoleId],
     );
     await adminPool.query(
       `INSERT INTO user_roles (membership_id,role_id,factory_id)
        SELECT tm.id,$2,$3 FROM tenant_memberships tm
        WHERE tm.tenant_id=$1 AND tm.user_id=$4`,
       [tenantId, reviewerRoleId, factoryId, reviewerId],
+    );
+    await adminPool.query(
+      `INSERT INTO user_roles (membership_id,role_id,factory_id)
+       SELECT tm.id,$2,$3 FROM tenant_memberships tm
+       WHERE tm.tenant_id=$1 AND tm.user_id=$4`,
+      [tenantId, erasureExecutorRoleId, factoryId, reviewerIdWithoutPermission],
     );
     await adminPool.query(
       `INSERT INTO business_blueprints (id,tenant_id,factory_id,status)
@@ -137,10 +160,12 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
        ($6,$2,$3,'ENTITY',$7,'DIRECT_SQL', '{"note":"Direct SQL transition fixture"}'::jsonb,$5),
        ($8,$2,$3,'BLUEPRINT',$9,'CORRECTION', '{"note":"Reviewed blueprint correction"}'::jsonb,$5),
        ($10,$2,$3,'BLUEPRINT',$9,'CORRECTION', '{"note":"Open blueprint feedback"}'::jsonb,$5),
-       ($11,$2,$3,'BLUEPRINT',$9,'CORRECTION', '{"note":"Read-only ACL feedback"}'::jsonb,$5)`,
+       ($11,$2,$3,'BLUEPRINT',$9,'CORRECTION', '{"note":"Read-only ACL feedback"}'::jsonb,$5),
+       ($12,$2,$3,'BLUEPRINT',$9,'CORRECTION', '{"note":"Pending proposal for erasure promotion fence"}'::jsonb,$5),
+       ($13,$2,$3,'BLUEPRINT',$9,'CORRECTION', '{"note":"Approved proposal for erasure promotion fence"}'::jsonb,$5)`,
       [feedbackId, tenantId, factoryId, feedbackSubjectId, submitterId,
         directFeedbackId, directSubjectId, proposalFeedbackId, proposalBlueprintId,
-        openProposalFeedbackId, readOnlyProposalFeedbackId],
+        openProposalFeedbackId, readOnlyProposalFeedbackId, erasurePendingFeedbackId, erasureApprovedFeedbackId],
     );
   }, 60000);
 
@@ -154,7 +179,19 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
         // immutable-version trigger during teardown; production immutability is
         // untouched and the trigger is restored even when cleanup fails.
         await adminPool.query('ALTER TABLE business_blueprint_versions DISABLE TRIGGER business_blueprint_versions_immutable_version');
+        for (const table of [
+          'saas_tenant_data_erasure_runs',
+          'saas_tenant_data_erasure_requests',
+          'saas_tenant_data_export_preservation_attestations',
+          'saas_tenant_data_transfers',
+        ]) {
+          await adminPool.query(`ALTER TABLE ${table} DISABLE TRIGGER ALL`);
+        }
         try {
+          await adminPool.query('DELETE FROM saas_tenant_data_erasure_runs WHERE tenant_id=$1', [tenantId]);
+          await adminPool.query('DELETE FROM saas_tenant_data_erasure_requests WHERE tenant_id=$1', [tenantId]);
+          await adminPool.query('DELETE FROM saas_tenant_data_export_preservation_attestations WHERE tenant_id=$1', [tenantId]);
+          await adminPool.query('DELETE FROM saas_tenant_data_transfers WHERE tenant_id=$1', [tenantId]);
           await adminPool.query('DELETE FROM audit_events WHERE tenant_id=$1', [tenantId]);
           await adminPool.query('DELETE FROM business_change_proposals WHERE tenant_id=$1', [tenantId]);
           // Keep ACL history append-only; remove the live fixture grant before its target is deleted.
@@ -162,8 +199,8 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
           await adminPool.query('DELETE FROM business_blueprints WHERE tenant_id=$1', [tenantId]);
           await adminPool.query('DELETE FROM business_feedback WHERE tenant_id=$1', [tenantId]);
           await adminPool.query('DELETE FROM user_roles WHERE membership_id IN (SELECT id FROM tenant_memberships WHERE tenant_id=$1)', [tenantId]);
-          await adminPool.query('DELETE FROM role_permissions WHERE role_id=$1', [reviewerRoleId]);
-          await adminPool.query('DELETE FROM roles WHERE id=$1', [reviewerRoleId]);
+          await adminPool.query('DELETE FROM role_permissions WHERE role_id=ANY($1::uuid[])', [[reviewerRoleId,erasureExecutorRoleId]]);
+          await adminPool.query('DELETE FROM roles WHERE id=ANY($1::uuid[])', [[reviewerRoleId,erasureExecutorRoleId]]);
           await adminPool.query('DELETE FROM tenant_memberships WHERE tenant_id=$1', [tenantId]);
           await adminPool.query('ALTER TABLE inventory_locations DISABLE TRIGGER USER');
           try {
@@ -172,13 +209,21 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
             await adminPool.query('ALTER TABLE inventory_locations ENABLE TRIGGER USER');
           }
           await adminPool.query('DELETE FROM factories WHERE id=$1', [factoryId]);
-          await adminPool.query('DELETE FROM users WHERE id=ANY($1::uuid[])', [[submitterId, reviewerId, reviewerIdWithoutPermission]]);
+          await adminPool.query('DELETE FROM users WHERE id=ANY($1::uuid[])', [[submitterId, reviewerId, reviewerIdWithoutPermission, exportAttesterId]]);
           await adminPool.query('DELETE FROM tenants WHERE id=$1', [tenantId]);
         } finally {
           await adminPool.query('ALTER TABLE audit_events ENABLE TRIGGER cbb_feedback_review_event_insert_guard');
           await adminPool.query('ALTER TABLE audit_events ENABLE TRIGGER cbb_feedback_review_event_append_only');
           await adminPool.query('ALTER TABLE business_feedback ENABLE TRIGGER business_feedback_append_only');
           await adminPool.query('ALTER TABLE business_blueprint_versions ENABLE TRIGGER business_blueprint_versions_immutable_version');
+          for (const table of [
+            'saas_tenant_data_erasure_runs',
+            'saas_tenant_data_erasure_requests',
+            'saas_tenant_data_export_preservation_attestations',
+            'saas_tenant_data_transfers',
+          ]) {
+            await adminPool.query(`ALTER TABLE ${table} ENABLE TRIGGER ALL`);
+          }
         }
       }
     } finally {
