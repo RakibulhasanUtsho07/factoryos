@@ -94,7 +94,7 @@ BEGIN
   WHERE f.id = NEW.source_feedback_id
     AND f.tenant_id = NEW.tenant_id
     AND f.factory_id = NEW.factory_id
-  FOR SHARE OF f;
+  ;
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'CBB_FEEDBACK_CHANGE_PROPOSAL_SOURCE_NOT_FOUND'
