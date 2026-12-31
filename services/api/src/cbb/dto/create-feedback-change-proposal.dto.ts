@@ -5,6 +5,7 @@ import {
   IsOptional,
   IsString,
   MaxLength,
+  IsUUID,
 } from 'class-validator';
 
 const PROPOSED_STATES = [
@@ -32,4 +33,8 @@ export class CreateFeedbackChangeProposalDto {
   @MinLength(10)
   @MaxLength(2000)
   reason!: string;
+
+  @IsOptional()
+  @IsUUID()
+  supersedes_proposal_id?: string;
 }
