@@ -17,7 +17,7 @@ BEGIN
       ADD CONSTRAINT fk_business_change_proposals_supersedes_proposal
       FOREIGN KEY (supersedes_proposal_id)
       REFERENCES public.business_change_proposals(id)
-      ON DELETE RESTRICT;
+      ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED;
   END IF;
 END
 $cbb_feedback_proposal_replacement_fk$;
