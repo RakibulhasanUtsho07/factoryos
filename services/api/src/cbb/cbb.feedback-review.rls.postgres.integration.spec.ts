@@ -722,7 +722,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
       'Approved before the independently reviewed feedback erasure was executed.',
     );
 
-    // Create a completed preserved export and a fifth-person read-back attestation.
+    // Create a completed preserved export and a fourth, independent read-back attestation.
     // The four roles are: feedback requester, erasure reviewer/export actor,
     // PostgreSQL executor, and preservation attester.
     const transferId = randomUUID();
