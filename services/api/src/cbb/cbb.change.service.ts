@@ -827,6 +827,86 @@ export class CbbChangeService {
   }
 
   // ============================================================
+  // CANCEL UNPROMOTED CHANGE PROPOSAL
+  // ============================================================
+
+  async cancelChangeProposal(
+    tenantId: string, factoryId: string, actorUserId: string, proposalId: string,
+    expectedStatus: 'PENDING' | 'APPROVED', reason: string,
+  ) {
+    this.validateScope(tenantId, factoryId);
+    this.validateUuid(actorUserId, 'actorUserId');
+    this.validateUuid(proposalId, 'proposalId');
+    if (!['PENDING', 'APPROVED'].includes(expectedStatus)) {
+      throw new BadRequestException('expectedStatus must be PENDING or APPROVED');
+    }
+    const normalizedReason = typeof reason === 'string' ? reason.trim() : '';
+    if (normalizedReason.length < 10 || normalizedReason.length > 2000) {
+      throw new BadRequestException('Cancellation reason must contain 10–2000 characters');
+    }
+
+    return this.database.transaction(async (client: PoolClient) => {
+      const selected = await client.query<ChangeProposalRow>(
+        `SELECT id::text AS id,tenant_id::text AS tenant_id,factory_id::text AS factory_id,
+           source_feedback_id::text AS source_feedback_id,blueprint_id::text AS blueprint_id,
+           source_version_id::text AS source_version_id,promoted_version_id::text AS promoted_version_id,
+           promoted_at::text AS promoted_at,target_type,target_id::text AS target_id,proposal_type,
+           proposed_state,proposed_payload,status,reason,requested_by::text AS requested_by,
+           decided_by::text AS decided_by,requested_at::text AS requested_at,
+           decided_at::text AS decided_at,decision_reason
+         FROM business_change_proposals
+         WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 FOR UPDATE`,
+        [proposalId,tenantId,factoryId],
+      );
+      const proposal=selected.rows[0];
+      if(!proposal) throw new NotFoundException('Business change proposal not found for this factory');
+      if(proposal.status!==expectedStatus) throw new ConflictException({
+        code:'CBB_CHANGE_PROPOSAL_STATUS_VERSION_CONFLICT',expectedStatus,currentStatus:proposal.status,
+      });
+      if(!['PENDING','APPROVED'].includes(proposal.status)) {
+        throw new ConflictException('Only pending or approved unpromoted proposals can be cancelled');
+      }
+      if(proposal.promoted_version_id||proposal.promoted_at) {
+        throw new ConflictException('A promoted change proposal cannot be cancelled');
+      }
+      const blueprint=await client.query<{current_version_id:string|null}>(
+        `SELECT current_version_id::text AS current_version_id FROM business_blueprints
+         WHERE id=$1 AND tenant_id=$2 AND factory_id=$3 AND status='ACTIVE' FOR SHARE`,
+        [proposal.blueprint_id,tenantId,factoryId],
+      );
+      const activeVersionId=blueprint.rows[0]?.current_version_id??null;
+      const staleAtCancellation=!activeVersionId||activeVersionId!==proposal.source_version_id;
+      const updated=await client.query<ChangeProposalRow>(
+        `UPDATE business_change_proposals
+         SET status='CANCELLED',decided_by=$1,decided_at=clock_timestamp(),decision_reason=$2
+         WHERE id=$3 AND tenant_id=$4 AND factory_id=$5 AND status=$6
+           AND promoted_version_id IS NULL AND promoted_at IS NULL
+         RETURNING id::text AS id,tenant_id::text AS tenant_id,factory_id::text AS factory_id,
+           source_feedback_id::text AS source_feedback_id,blueprint_id::text AS blueprint_id,
+           source_version_id::text AS source_version_id,promoted_version_id::text AS promoted_version_id,
+           promoted_at::text AS promoted_at,target_type,target_id::text AS target_id,proposal_type,
+           proposed_state,proposed_payload,status,reason,requested_by::text AS requested_by,
+           decided_by::text AS decided_by,requested_at::text AS requested_at,
+           decided_at::text AS decided_at,decision_reason`,
+        [actorUserId,normalizedReason,proposalId,tenantId,factoryId,expectedStatus],
+      );
+      const row=updated.rows[0];
+      if(!row) throw new ConflictException('Change proposal changed before cancellation could be committed');
+      await this.auditService.recordWithClient(client,{
+        tenantId,factoryId,actorUserId,eventType:'BUSINESS_MODEL_CHANGE',action:'CANCEL_PROPOSAL',
+        resourceType:'BUSINESS_CHANGE_PROPOSAL',resourceId:row.id,dataClass:'INTERNAL',
+        payload:{
+          blueprintId:row.blueprint_id,sourceVersionId:row.source_version_id,
+          sourceFeedbackId:row.source_feedback_id,targetType:row.target_type,targetId:row.target_id,
+          previousStatus:expectedStatus,status:'CANCELLED',staleAtCancellation,
+          decisionReason:normalizedReason,promotedVersionId:null,
+        },
+      });
+      return {...this.mapChangeProposal(row),staleAtCancellation};
+    },{tenantId,userId:actorUserId});
+  }
+
+  // ============================================================
   // FEEDBACK
   // ============================================================
 
