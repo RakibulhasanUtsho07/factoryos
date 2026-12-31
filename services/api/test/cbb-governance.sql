@@ -465,7 +465,7 @@ BEGIN
   END IF;
 
   BEGIN
-    TRUNCATE business_feedback;
+    TRUNCATE business_change_proposals, business_feedback;
   EXCEPTION WHEN SQLSTATE '55000' THEN
     v_truncate_rejected := true;
   END;
