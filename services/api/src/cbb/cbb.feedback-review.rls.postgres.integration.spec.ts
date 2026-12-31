@@ -4,6 +4,7 @@ import { Pool } from 'pg';
 import { DatabaseService } from '../database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { CbbChangeService } from './cbb.change.service';
+import { CbbGovernanceService } from './cbb.governance.service';
 
 const postgresDescribe = process.env.TEST_APP_DATABASE_URL && process.env.TEST_ADMIN_DATABASE_URL
   ? describe
@@ -28,6 +29,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
   let proposalVersionId: string;
   let proposalFeedbackId: string;
   let openProposalFeedbackId: string;
+  let readOnlyProposalFeedbackId: string;
 
   beforeAll(async () => {
     adminPool = new Pool({ connectionString: process.env.TEST_ADMIN_DATABASE_URL });
@@ -44,7 +46,9 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
     } as ConfigService;
     database = new DatabaseService(config);
     await database.onModuleInit();
-    service = new CbbChangeService(database, new AuditService(database), {} as never);
+    const auditService = new AuditService(database);
+    const governanceService = new CbbGovernanceService(database, auditService, {} as never);
+    service = new CbbChangeService(database, auditService, {} as never, governanceService);
 
     tenantId = randomUUID();
     factoryId = randomUUID();
@@ -60,6 +64,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
     proposalVersionId = randomUUID();
     proposalFeedbackId = randomUUID();
     openProposalFeedbackId = randomUUID();
+    readOnlyProposalFeedbackId = randomUUID();
 
     await adminPool.query(
       'INSERT INTO tenants (id,slug,name,status,timezone,default_locale) VALUES ($1,$2,$3,\'ACTIVE\',\'Asia/Dhaka\',\'en-BD\')',
@@ -128,10 +133,11 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
        ($1,$2,$3,'ENTITY',$4,'INCORRECT', '{"note":"Incorrect entity name"}'::jsonb,$5),
        ($6,$2,$3,'ENTITY',$7,'DIRECT_SQL', '{"note":"Direct SQL transition fixture"}'::jsonb,$5),
        ($8,$2,$3,'BLUEPRINT',$9,'CORRECTION', '{"note":"Reviewed blueprint correction"}'::jsonb,$5),
-       ($10,$2,$3,'BLUEPRINT',$9,'CORRECTION', '{"note":"Open blueprint feedback"}'::jsonb,$5)`,
+       ($10,$2,$3,'BLUEPRINT',$9,'CORRECTION', '{"note":"Open blueprint feedback"}'::jsonb,$5),
+       ($11,$2,$3,'BLUEPRINT',$9,'CORRECTION', '{"note":"Read-only ACL feedback"}'::jsonb,$5)`,
       [feedbackId, tenantId, factoryId, feedbackSubjectId, submitterId,
         directFeedbackId, directSubjectId, proposalFeedbackId, proposalBlueprintId,
-        openProposalFeedbackId],
+        openProposalFeedbackId, readOnlyProposalFeedbackId],
     );
   }, 60000);
 
@@ -148,6 +154,8 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
         try {
           await adminPool.query('DELETE FROM audit_events WHERE tenant_id=$1', [tenantId]);
           await adminPool.query('DELETE FROM business_change_proposals WHERE tenant_id=$1', [tenantId]);
+          // Keep ACL history append-only; remove the live fixture grant before its target is deleted.
+          await adminPool.query('DELETE FROM business_acl WHERE tenant_id=$1 AND factory_id=$2', [tenantId, factoryId]);
           await adminPool.query('DELETE FROM business_blueprints WHERE tenant_id=$1', [tenantId]);
           await adminPool.query('DELETE FROM business_feedback WHERE tenant_id=$1', [tenantId]);
           await adminPool.query('DELETE FROM user_roles WHERE membership_id IN (SELECT id FROM tenant_memberships WHERE tenant_id=$1)', [tenantId]);
@@ -413,6 +421,56 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
       source_feedback_erased_at: null,
       source_feedback_erasure_request_id: null,
     }));
+
+    await service.decideBusinessFeedbackReview(
+      tenantId, factoryId, reviewerId, readOnlyProposalFeedbackId,
+      {
+        reviewStatus: 'ACKNOWLEDGED',
+        expectedVersion: 0,
+        decisionReason: 'This feedback is acknowledged but its target is read-only for this reviewer.',
+        submitterResponse: 'The feedback was acknowledged; target access does not permit a governed proposal.',
+      },
+    );
+    await adminPool.query(
+      `INSERT INTO business_acl
+       (tenant_id,factory_id,role_id,target_type,target_id,field_name,access_level,created_by)
+       VALUES ($1,$2,$3,'BLUEPRINT',$4,NULL,'READ',$5)`,
+      [tenantId, factoryId, reviewerRoleId, proposalBlueprintId, reviewerId],
+    );
+
+    await expect(service.createChangeProposal(
+      tenantId, factoryId, reviewerId,
+      {
+        targetType: 'BLUEPRINT',
+        targetId: proposalBlueprintId,
+        proposalType: 'READ_ONLY_TARGET_PROPOSAL',
+        proposedState: 'PROPOSED',
+        proposedPayload: {},
+        reason: 'A read-only target must reject the proposal in the same transaction.',
+        sourceFeedbackId: readOnlyProposalFeedbackId,
+      },
+    )).rejects.toThrow('CBB target is read-only or restricted for this role');
+
+    await expect(database.transaction(async (client) => {
+      await client.query(
+        `INSERT INTO business_change_proposals
+         (tenant_id,factory_id,blueprint_id,source_version_id,target_type,target_id,proposal_type,
+          proposed_state,proposed_payload,status,reason,requested_by,source_feedback_id)
+         VALUES ($1,$2,$3,$4,'BLUEPRINT',$5,'READ_ONLY_DIRECT_SQL','PROPOSED','{}'::jsonb,
+          'PENDING','The database must independently enforce target write ACL.',$6,$7)`,
+        [tenantId, factoryId, proposalBlueprintId, proposalVersionId,
+          proposalBlueprintId, reviewerId, readOnlyProposalFeedbackId],
+      );
+    }, { tenantId, userId: reviewerId })).rejects.toThrow(
+      'CBB_FEEDBACK_CHANGE_PROPOSAL_TARGET_WRITE_ACCESS_REQUIRED',
+    );
+
+    const deniedProposal = await adminPool.query(
+      `SELECT COUNT(*)::int AS count FROM business_change_proposals
+       WHERE tenant_id=$1 AND factory_id=$2 AND source_feedback_id=$3`,
+      [tenantId, factoryId, readOnlyProposalFeedbackId],
+    );
+    expect(deniedProposal.rows[0]?.count).toBe(0);
   }, 30000);
 
   it('blocks a direct audit decision when the actor has no ai.business.review permission', async () => {

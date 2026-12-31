@@ -37,6 +37,10 @@ import {
   CbbEvidenceAdmissibilityService,
 } from './cbb-evidence-admissibility.service';
 
+import {
+  CbbGovernanceService,
+} from './cbb.governance.service';
+
 interface ChangeProposalRow
   extends QueryResultRow {
   id: string;
@@ -203,6 +207,9 @@ export class CbbChangeService {
 
     private readonly evidenceAdmissibilityService:
       CbbEvidenceAdmissibilityService,
+
+    private readonly cbbGovernanceService:
+      CbbGovernanceService,
   ) {}
 
   // ============================================================
@@ -288,6 +295,7 @@ export class CbbChangeService {
                 AND b.status = 'ACTIVE'
 
               LIMIT 1
+              FOR SHARE
               `,
               [
                 tenantId,
@@ -365,6 +373,19 @@ export class CbbChangeService {
             if (linked.rows.length > 0) {
               throw new ConflictException('This feedback already has a linked change proposal');
             }
+
+            if (!normalized.targetId) {
+              throw new ConflictException('A feedback-linked proposal requires a fixed graph target');
+            }
+
+            // Serialize against target ACL grant/revoke and re-check the live grant
+            // using this proposal transaction; controller preflight alone can race.
+            await this.cbbGovernanceService.assertTargetWriteAccessInTransaction(
+              client,
+              { tenantId, factoryId, userId: actorUserId },
+              normalized.targetType,
+              normalized.targetId,
+            );
           }
 
           await this.validateTarget(

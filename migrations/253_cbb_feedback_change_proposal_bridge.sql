@@ -160,6 +160,7 @@ DECLARE
   v_created_by uuid;
   v_review_status text := 'OPEN';
   v_current_version_id uuid;
+  v_target_acl_grant_count integer := 0;
   v_request_id text;
   v_actor_user_id text;
   v_request_context_ok boolean := false;
@@ -311,6 +312,22 @@ BEGIN
       USING ERRCODE = '42501';
   END IF;
 
+  -- Match the proposal service lock order: pin the active blueprint version
+  -- before the feedback lock and the target ACL lock.
+  SELECT b.current_version_id
+  INTO v_current_version_id
+  FROM public.business_blueprints b
+  WHERE b.id = NEW.blueprint_id
+    AND b.tenant_id = NEW.tenant_id
+    AND b.factory_id = NEW.factory_id
+    AND b.status = 'ACTIVE'
+  FOR SHARE;
+
+  IF NOT FOUND OR v_current_version_id IS DISTINCT FROM NEW.source_version_id THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_CHANGE_PROPOSAL_BLUEPRINT_VERSION_STALE'
+      USING ERRCODE = '23514';
+  END IF;
+
   -- Serialize with feedback review decisions using the same lock identity
   -- and seed as migration 252. A concurrent RESOLVE/DISMISS cannot race
   -- this source-link insertion.
@@ -398,18 +415,51 @@ BEGIN
       USING ERRCODE = '42501';
   END IF;
 
-  SELECT b.current_version_id
-  INTO v_current_version_id
-  FROM public.business_blueprints b
-  WHERE b.id = NEW.blueprint_id
-    AND b.tenant_id = NEW.tenant_id
-    AND b.factory_id = NEW.factory_id
-    AND b.status = 'ACTIVE'
-  FOR SHARE;
+  -- Serialize with ACL grant/revoke operations and independently enforce the
+  -- same object-level EDIT/OWNER rule used by the CBB governance service.
+  PERFORM pg_advisory_xact_lock(
+    hashtextextended(
+      'cbb-acl-target:' || NEW.tenant_id::text || ':' || NEW.factory_id::text || ':' ||
+      NEW.target_type || ':' || NEW.target_id::text,
+      0
+    )
+  );
 
-  IF NOT FOUND OR v_current_version_id IS DISTINCT FROM NEW.source_version_id THEN
-    RAISE EXCEPTION 'CBB_FEEDBACK_CHANGE_PROPOSAL_BLUEPRINT_VERSION_STALE'
-      USING ERRCODE = '23514';
+  SELECT COUNT(*)::integer
+  INTO v_target_acl_grant_count
+  FROM public.business_acl a
+  WHERE a.tenant_id = NEW.tenant_id
+    AND a.factory_id = NEW.factory_id
+    AND a.target_type = NEW.target_type
+    AND a.target_id = NEW.target_id
+    AND a.field_name IS NULL;
+
+  IF v_target_acl_grant_count > 0 AND NOT EXISTS (
+    SELECT 1
+    FROM public.business_acl a
+    JOIN public.user_roles ur
+      ON ur.role_id = a.role_id
+     AND (ur.factory_id IS NULL OR ur.factory_id = NEW.factory_id)
+    JOIN public.tenant_memberships tm
+      ON tm.id = ur.membership_id
+     AND tm.tenant_id = NEW.tenant_id
+     AND tm.user_id = NEW.requested_by
+     AND tm.status = 'ACTIVE'
+    JOIN public.users u
+      ON u.id = tm.user_id
+     AND u.status = 'ACTIVE'
+    JOIN public.roles r
+      ON r.id = ur.role_id
+     AND r.tenant_id = NEW.tenant_id
+    WHERE a.tenant_id = NEW.tenant_id
+      AND a.factory_id = NEW.factory_id
+      AND a.target_type = NEW.target_type
+      AND a.target_id = NEW.target_id
+      AND a.field_name IS NULL
+      AND a.access_level IN ('EDIT', 'OWNER')
+  ) THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_CHANGE_PROPOSAL_TARGET_WRITE_ACCESS_REQUIRED'
+      USING ERRCODE = '42501';
   END IF;
 
   RETURN NEW;
