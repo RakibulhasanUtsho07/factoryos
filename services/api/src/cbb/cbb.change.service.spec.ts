@@ -936,6 +936,90 @@ describe(
     );
 
     // ==========================================================
+    // CANCEL UNPROMOTED PROPOSAL
+    // ==========================================================
+
+    it('cancels an approved unpromoted proposal with a status fence and atomic audit', async () => {
+      const selected = {
+        id:proposalId,tenant_id:tenantId,factory_id:factoryId,source_feedback_id:feedbackId,
+        blueprint_id:blueprintId,source_version_id:versionId,promoted_version_id:null,promoted_at:null,
+        target_type:'BLUEPRINT',target_id:blueprintId,proposal_type:'CORRECTION',proposed_state:'PROPOSED',
+        proposed_payload:{},status:'APPROVED',reason:'Original request',requested_by:userId,decided_by:userId,
+        requested_at:'2026-12-01T00:00:00.000Z',decided_at:'2026-12-01T01:00:00.000Z',
+        decision_reason:'Approved for review',
+      };
+      const cancelled={...selected,status:'CANCELLED',decided_at:'2026-12-31T00:00:00.000Z',
+        decision_reason:'The source version became stale after another proposal was promoted.'};
+      queryMock.mockResolvedValueOnce({rows:[selected]})
+        .mockResolvedValueOnce({rows:[{current_version_id:'d0000000-0000-4000-8000-000000000001'}]})
+        .mockResolvedValueOnce({rows:[cancelled]});
+      const result=await service.cancelChangeProposal(
+        tenantId,factoryId,userId,proposalId,'APPROVED',
+        'The source version became stale after another proposal was promoted.',
+      );
+      expect(result).toEqual(expect.objectContaining({
+        id:proposalId,status:'CANCELLED',decisionReason:cancelled.decision_reason,
+        sourceFeedbackId:feedbackId,promotedVersionId:null,staleAtCancellation:true,
+      }));
+      expect(transactionMock).toHaveBeenCalledTimes(1);
+      expect(String(queryMock.mock.calls[0]?.[0])).toContain('FOR UPDATE');
+      expect(String(queryMock.mock.calls[2]?.[0])).toContain('status=$6');
+      expect(String(queryMock.mock.calls[2]?.[0])).toContain('promoted_version_id IS NULL');
+      expect(auditRecordWithClientMock).toHaveBeenCalledTimes(1);
+      expect(auditRecordWithClientMock.mock.calls[0]?.[1]).toEqual(expect.objectContaining({
+        tenantId,factoryId,actorUserId:userId,eventType:'BUSINESS_MODEL_CHANGE',action:'CANCEL_PROPOSAL',
+        resourceType:'BUSINESS_CHANGE_PROPOSAL',resourceId:proposalId,
+        payload:expect.objectContaining({sourceFeedbackId:feedbackId,previousStatus:'APPROVED',status:'CANCELLED',staleAtCancellation:true}),
+      }));
+      expect(auditRecordMock).not.toHaveBeenCalled();
+    });
+
+    it('rejects stale cancellation requests and already-promoted proposals without audit', async () => {
+      queryMock.mockResolvedValueOnce({rows:[{
+        id:proposalId,tenant_id:tenantId,factory_id:factoryId,source_feedback_id:feedbackId,
+        blueprint_id:blueprintId,source_version_id:versionId,promoted_version_id:promotedVersionId,
+        promoted_at:'2026-12-31T00:00:00.000Z',target_type:'BLUEPRINT',target_id:blueprintId,
+        proposal_type:'CORRECTION',proposed_state:'PROPOSED',proposed_payload:{},status:'APPROVED',
+        reason:'Original request',requested_by:userId,decided_by:userId,
+        requested_at:'2026-12-01T00:00:00.000Z',decided_at:'2026-12-01T01:00:00.000Z',decision_reason:'Approved',
+      }]});
+      await expect(service.cancelChangeProposal(tenantId,factoryId,userId,proposalId,'APPROVED',
+        'Attempted to cancel an already promoted change proposal.',
+      )).rejects.toThrow('A promoted change proposal cannot be cancelled');
+      expect(queryMock).toHaveBeenCalledTimes(1);
+      expect(auditRecordWithClientMock).not.toHaveBeenCalled();
+
+      queryMock.mockReset();
+      queryMock.mockResolvedValueOnce({rows:[{
+        id:proposalId,tenant_id:tenantId,factory_id:factoryId,source_feedback_id:feedbackId,
+        blueprint_id:blueprintId,source_version_id:versionId,promoted_version_id:null,promoted_at:null,
+        target_type:'BLUEPRINT',target_id:blueprintId,proposal_type:'CORRECTION',proposed_state:'PROPOSED',
+        proposed_payload:{},status:'PENDING',reason:'Original request',requested_by:userId,
+        decided_by:null,requested_at:'2026-12-01T00:00:00.000Z',decided_at:null,decision_reason:null,
+      }]});
+      await expect(service.cancelChangeProposal(tenantId,factoryId,userId,proposalId,'APPROVED',
+        'The status fence must reject outdated cancellation requests.',
+      )).rejects.toMatchObject({
+        response:expect.objectContaining({code:'CBB_CHANGE_PROPOSAL_STATUS_VERSION_CONFLICT'}),
+      });
+      expect(queryMock).toHaveBeenCalledTimes(1);
+      expect(auditRecordWithClientMock).not.toHaveBeenCalled();
+    });
+
+    it('validates cancellation identity, expected status and rationale before database access', async () => {
+      await expect(service.cancelChangeProposal(tenantId,factoryId,userId,'bad','APPROVED',
+        'The source version became stale and needs a governed cancellation.',
+      )).rejects.toThrow('proposalId must be a valid UUID');
+      await expect(service.cancelChangeProposal(tenantId,factoryId,userId,proposalId,'REJECTED' as never,
+        'The source version became stale and needs a governed cancellation.',
+      )).rejects.toThrow('expectedStatus must be PENDING or APPROVED');
+      await expect(service.cancelChangeProposal(tenantId,factoryId,userId,proposalId,'APPROVED','short'))
+        .rejects.toThrow('Cancellation reason must contain 10–2000 characters');
+      expect(queryMock).not.toHaveBeenCalled();
+      expect(transactionMock).not.toHaveBeenCalled();
+    });
+
+    // ==========================================================
     // OWN FEEDBACK HISTORY
     // ==========================================================
 
