@@ -903,10 +903,20 @@ export class CbbChangeService {
           f.feedback_type,
           f.payload_json,
           f.created_at,
+          linked_proposal.id AS change_proposal_id,
+          linked_proposal.status AS change_proposal_status,
           COALESCE(review.action, 'OPEN') AS review_status,
           COALESCE(NULLIF(review.payload->>'reviewVersion', '')::integer, 0) AS review_version,
           response.submitter_response
         FROM business_feedback f
+        LEFT JOIN LATERAL (
+          SELECT cp.id::text AS id, cp.status
+          FROM business_change_proposals cp
+          WHERE cp.tenant_id=f.tenant_id
+            AND cp.factory_id=f.factory_id
+            AND cp.source_feedback_id=f.id
+          LIMIT 1
+        ) linked_proposal ON TRUE
         LEFT JOIN LATERAL (
           SELECT e.action, e.payload
           FROM audit_events e
@@ -956,6 +966,8 @@ export class CbbChangeService {
         page.feedback_type,
         page.payload_json,
         page.created_at::text AS created_at,
+        page.change_proposal_id,
+        page.change_proposal_status,
         page.review_status,
         page.review_version,
         page.submitter_response,
@@ -981,6 +993,8 @@ export class CbbChangeService {
         reviewStatus: row.review_status ?? 'OPEN',
         reviewVersion: Number(row.review_version ?? 0),
         submitterResponse: row.submitter_response ?? null,
+        changeProposalId: row.change_proposal_id ?? null,
+        changeProposalStatus: row.change_proposal_status ?? null,
       }));
 
     return {
@@ -1024,6 +1038,8 @@ export class CbbChangeService {
           f.payload_json,
           f.created_by::text AS created_by,
           f.created_at,
+          linked_proposal.id AS change_proposal_id,
+          linked_proposal.status AS change_proposal_status,
           COALESCE(review.action, 'OPEN') AS review_status,
           COALESCE(NULLIF(review.payload->>'reviewVersion', '')::integer, 0) AS review_version,
           review.actor_user_id::text AS reviewer_user_id,
@@ -1031,6 +1047,14 @@ export class CbbChangeService {
           review.payload->>'decisionReason' AS decision_reason,
           response.submitter_response
         FROM business_feedback f
+        LEFT JOIN LATERAL (
+          SELECT cp.id::text AS id, cp.status
+          FROM business_change_proposals cp
+          WHERE cp.tenant_id=f.tenant_id
+            AND cp.factory_id=f.factory_id
+            AND cp.source_feedback_id=f.id
+          LIMIT 1
+        ) linked_proposal ON TRUE
         LEFT JOIN LATERAL (
           SELECT e.action, e.actor_user_id, e.created_at, e.payload
           FROM audit_events e
@@ -1083,6 +1107,8 @@ export class CbbChangeService {
         page.reviewed_at,
         page.decision_reason,
         page.submitter_response,
+        page.change_proposal_id,
+        page.change_proposal_status,
         totals.total_count::text AS total_count
       FROM totals
       LEFT JOIN page ON TRUE
@@ -1109,6 +1135,8 @@ export class CbbChangeService {
         reviewedAt: row.reviewed_at,
         decisionReason: row.decision_reason,
         submitterResponse: row.submitter_response,
+        changeProposalId: row.change_proposal_id,
+        changeProposalStatus: row.change_proposal_status,
       }));
 
     return {
