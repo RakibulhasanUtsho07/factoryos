@@ -141,6 +141,10 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
         await adminPool.query('ALTER TABLE audit_events DISABLE TRIGGER cbb_feedback_review_event_append_only');
         await adminPool.query('ALTER TABLE audit_events DISABLE TRIGGER cbb_feedback_review_event_insert_guard');
         await adminPool.query('ALTER TABLE business_feedback DISABLE TRIGGER business_feedback_append_only');
+        // The fixture owns one disposable blueprint snapshot. Disable only its
+        // immutable-version trigger during teardown; production immutability is
+        // untouched and the trigger is restored even when cleanup fails.
+        await adminPool.query('ALTER TABLE business_blueprint_versions DISABLE TRIGGER business_blueprint_versions_immutable_version');
         try {
           await adminPool.query('DELETE FROM audit_events WHERE tenant_id=$1', [tenantId]);
           await adminPool.query('DELETE FROM business_change_proposals WHERE tenant_id=$1', [tenantId]);
@@ -163,6 +167,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
           await adminPool.query('ALTER TABLE audit_events ENABLE TRIGGER cbb_feedback_review_event_insert_guard');
           await adminPool.query('ALTER TABLE audit_events ENABLE TRIGGER cbb_feedback_review_event_append_only');
           await adminPool.query('ALTER TABLE business_feedback ENABLE TRIGGER business_feedback_append_only');
+          await adminPool.query('ALTER TABLE business_blueprint_versions ENABLE TRIGGER business_blueprint_versions_immutable_version');
         }
       }
     } finally {
