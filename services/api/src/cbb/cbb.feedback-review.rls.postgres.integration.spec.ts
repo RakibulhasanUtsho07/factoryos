@@ -365,7 +365,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
         reason: 'A second proposal from the same feedback must be rejected.',
         sourceFeedbackId: proposalFeedbackId,
       },
-    )).rejects.toThrow('This feedback already has a linked change proposal');
+    )).rejects.toThrow('Only the latest cancelled, unpromoted proposal for the same feedback target can be explicitly replaced');
 
     await expect(service.decideBusinessFeedbackReview(
       tenantId, factoryId, reviewerId, proposalFeedbackId,
@@ -375,7 +375,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
         decisionReason: 'Cannot resolve while its linked change proposal remains pending.',
         submitterResponse: 'This feedback cannot close until its linked change proposal is completed.',
       },
-    )).rejects.toThrow('CBB_FEEDBACK_CANNOT_CLOSE_BEFORE_LINKED_PROPOSAL_IS_PROMOTED_OR_REJECTED');
+    )).rejects.toThrow('CBB_FEEDBACK_CANNOT_CLOSE_BEFORE_LATEST_LINKED_PROPOSAL_IS_PROMOTED_REJECTED_OR_CANCELLED');
 
     await expect(database.transaction(async (client) => {
       await client.query(
@@ -527,6 +527,50 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
       previousStatus:'APPROVED',status:'CANCELLED',staleAtCancellation:true,
     }));
 
+    const replacementTarget=await service.getFeedbackProposalTarget(
+      tenantId,factoryId,reviewerId,proposalFeedbackId,
+    );
+    expect(replacementTarget).toEqual({
+      feedbackId:proposalFeedbackId,targetType:'BLUEPRINT',targetId:proposalBlueprintId,
+      supersedesProposalId:proposal.id,
+    });
+    const replacement=await service.createChangeProposal(
+      tenantId,factoryId,reviewerId,{
+        targetType:'BLUEPRINT',targetId:proposalBlueprintId,
+        proposalType:'CORRECTION_FROM_FEEDBACK_REPLACEMENT',proposedState:'PROPOSED',
+        proposedPayload:{correction:'Rebased against the latest blueprint version.'},
+        reason:'Recreate the cancelled correction against the current immutable blueprint version.',
+        sourceFeedbackId:proposalFeedbackId,supersedesProposalId:proposal.id,
+      },
+    );
+    expect(replacement).toEqual(expect.objectContaining({
+      status:'PENDING',sourceFeedbackId:proposalFeedbackId,supersedesProposalId:proposal.id,
+      sourceVersionId:advancedVersionId,targetType:'BLUEPRINT',targetId:proposalBlueprintId,
+    }));
+    const replacementAudit=await adminPool.query(
+      `SELECT action,payload FROM audit_events
+       WHERE tenant_id=$1 AND factory_id=$2 AND event_type='BUSINESS_MODEL_CHANGE'
+         AND resource_type='BUSINESS_CHANGE_PROPOSAL' AND resource_id=$3
+       ORDER BY created_at DESC,id DESC LIMIT 1`,
+      [tenantId,factoryId,replacement.id],
+    );
+    expect(replacementAudit.rows[0]?.action).toBe('CREATE_REPLACEMENT_PROPOSAL');
+    expect(replacementAudit.rows[0]?.payload).toEqual(expect.objectContaining({
+      sourceFeedbackId:proposalFeedbackId,supersedesProposalId:proposal.id,result:'REPLACEMENT_CREATED',
+    }));
+    await expect(service.decideBusinessFeedbackReview(
+      tenantId,factoryId,reviewerId,proposalFeedbackId,{
+        reviewStatus:'RESOLVED',expectedVersion:1,
+        decisionReason:'A replacement proposal is still pending and must remain linked to feedback.',
+        submitterResponse:'The replacement proposal is being reviewed before this feedback can close.',
+      },
+    )).rejects.toThrow('CBB_FEEDBACK_CANNOT_CLOSE_BEFORE_LATEST_LINKED_PROPOSAL_IS_PROMOTED_REJECTED_OR_CANCELLED');
+
+    await service.cancelChangeProposal(
+      tenantId,factoryId,reviewerId,replacement.id,'PENDING',
+      'The replacement proposal is being closed after validating the current-version recovery path.',
+    );
+
     const resolved=await service.decideBusinessFeedbackReview(
       tenantId,factoryId,reviewerId,proposalFeedbackId,{
         reviewStatus:'RESOLVED',
@@ -540,7 +584,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
     expect(finalHistory.items).toEqual(expect.arrayContaining([
       expect.objectContaining({
         id:proposalFeedbackId,reviewStatus:'RESOLVED',
-        changeProposalId:proposal.id,changeProposalStatus:'CANCELLED',
+        changeProposalId:replacement.id,changeProposalStatus:'CANCELLED',
       }),
     ]));
   },30000);
