@@ -974,6 +974,8 @@ describe(
             reviewStatus: 'OPEN',
             reviewVersion: 0,
             submitterResponse: null,
+            changeProposalId: null,
+            changeProposalStatus: null,
           }],
           total: 2,
           limit: 1,
