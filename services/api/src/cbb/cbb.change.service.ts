@@ -728,6 +728,8 @@ export class CbbChangeService {
           cp.source_feedback_id::text
             AS source_feedback_id,
 
+          cp.supersedes_proposal_id::text AS supersedes_proposal_id,
+
           cp.blueprint_id::text
             AS blueprint_id,
 
@@ -883,7 +885,8 @@ export class CbbChangeService {
     return this.database.transaction(async (client: PoolClient) => {
       const selected = await client.query<ChangeProposalRow>(
         `SELECT id::text AS id,tenant_id::text AS tenant_id,factory_id::text AS factory_id,
-           source_feedback_id::text AS source_feedback_id,blueprint_id::text AS blueprint_id,
+           source_feedback_id::text AS source_feedback_id,supersedes_proposal_id::text AS supersedes_proposal_id,
+           blueprint_id::text AS blueprint_id,
            source_version_id::text AS source_version_id,promoted_version_id::text AS promoted_version_id,
            promoted_at::text AS promoted_at,target_type,target_id::text AS target_id,proposal_type,
            proposed_state,proposed_payload,status,reason,requested_by::text AS requested_by,
@@ -917,7 +920,8 @@ export class CbbChangeService {
          WHERE id=$3 AND tenant_id=$4 AND factory_id=$5 AND status=$6
            AND promoted_version_id IS NULL AND promoted_at IS NULL
          RETURNING id::text AS id,tenant_id::text AS tenant_id,factory_id::text AS factory_id,
-           source_feedback_id::text AS source_feedback_id,blueprint_id::text AS blueprint_id,
+           source_feedback_id::text AS source_feedback_id,supersedes_proposal_id::text AS supersedes_proposal_id,
+           blueprint_id::text AS blueprint_id,
            source_version_id::text AS source_version_id,promoted_version_id::text AS promoted_version_id,
            promoted_at::text AS promoted_at,target_type,target_id::text AS target_id,proposal_type,
            proposed_state,proposed_payload,status,reason,requested_by::text AS requested_by,
@@ -950,7 +954,7 @@ export class CbbChangeService {
     factoryId: string,
     actorUserId: string,
     feedbackIdValue: string,
-  ): Promise<{ feedbackId: string; targetType: BusinessChangeTargetType; targetId: string }> {
+  ): Promise<{ feedbackId: string; targetType: BusinessChangeTargetType; targetId: string; supersedesProposalId?: string }> {
     this.validateScope(tenantId, factoryId);
     this.validateUuid(actorUserId, 'actorUserId');
     this.validateUuid(feedbackIdValue, 'feedbackId');
