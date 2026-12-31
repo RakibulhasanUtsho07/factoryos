@@ -148,6 +148,19 @@ BEGIN
           END IF;
         END IF;
 
+        -- A caller cannot borrow a valid EXECUTING request context to detach
+        -- a live origin manually. The source row must already be disappearing
+        -- through its authorized DELETE / FK action in the same transaction.
+        IF EXISTS (
+          SELECT 1
+          FROM public.business_feedback f
+          WHERE f.id = OLD.source_feedback_id
+            AND f.tenant_id = OLD.tenant_id
+            AND f.factory_id = OLD.factory_id
+        ) THEN
+          v_request_context_ok := false;
+        END IF;
+
         IF NOT (v_request_context_ok AND v_erasure_request_ok
           AND v_preserved_export_ok AND v_preservation_attestation_ok
           AND v_no_active_business_hold) THEN
