@@ -88,7 +88,8 @@ BEGIN
     'business_change_proposal_feedback_origin_guard',
     'cbb_feedback_proposal_close_guard',
     'business_change_proposal_cancel_guard',
-    'business_change_proposal_replacement_guard'
+    'business_change_proposal_replacement_guard',
+    'business_change_proposal_feedback_erasure_workflow_guard'
   ] LOOP
     IF NOT EXISTS (
       SELECT 1 FROM pg_trigger t
@@ -120,6 +121,8 @@ BEGIN
     SELECT 1 FROM schema_migrations WHERE version='254_cbb_change_proposal_cancellation_stale_recovery'
   ) OR NOT EXISTS (
     SELECT 1 FROM schema_migrations WHERE version='255_cbb_cancelled_feedback_proposal_replacement'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM schema_migrations WHERE version='256_cbb_feedback_erasure_promotion_fence'
   ) THEN
     RAISE EXCEPTION 'CBB_GOVERNANCE_MIGRATION_REGISTRATION_MISSING';
   END IF;
@@ -150,6 +153,28 @@ BEGIN
       AND c.contype='c'
   ) THEN
     RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_SOURCE_SCOPE_OR_ERASURE_FK_MISSING';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema='public' AND table_name='business_change_proposals'
+      AND column_name='source_feedback_erased_at' AND data_type='timestamp with time zone'
+  ) THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_ERASURE_TIMESTAMP_COLUMN_MISSING';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger t
+    WHERE t.tgrelid='public.business_change_proposals'::regclass
+      AND t.tgname='business_change_proposal_feedback_erasure_workflow_guard'
+      AND NOT t.tgisinternal AND t.tgenabled <> 'D'
+  ) OR position('CBB_FEEDBACK_ERASED_PROPOSAL_CANNOT_BE_APPROVED'
+       IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_erasure_proposal_workflow()'::regprocedure))=0
+    OR position('CBB_FEEDBACK_ERASED_PROPOSAL_CANNOT_BE_PROMOTED'
+       IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_erasure_proposal_workflow()'::regprocedure))=0
+    OR position('source_feedback_erased_at'
+       IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_erasure_proposal_workflow()'::regprocedure))=0 THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_ERASURE_PROPOSAL_WORKFLOW_GUARD_MISSING';
   END IF;
 
   IF NOT EXISTS (
