@@ -509,6 +509,32 @@ describe(
     // ==========================================================
 
     it(
+      'blocks approval when the linked feedback has been erased',
+      async () => {
+        queryMock.mockResolvedValueOnce({
+          rows: [{
+            id:proposalId,blueprint_id:blueprintId,source_version_id:versionId,
+            source_feedback_id:feedbackId,supersedes_proposal_id:null,
+            source_feedback_erased_at:'2026-12-31T12:00:00.000Z',
+            target_type:'ENTITY',target_id:entityId,proposed_state:'PROPOSED',
+            proposed_payload:{},status:'PENDING',
+          }],
+        });
+
+        await expect(service.approveChangeProposal(
+          tenantId,factoryId,userId,proposalId,'Reviewer approval after erasure',
+        )).rejects.toThrow(
+          'Business change proposal cannot be approved because its originating feedback has been erased',
+        );
+
+        expect(queryMock).toHaveBeenCalledTimes(1);
+        expect(evidenceAdmissibilityService.assertCurrentAcceptedSupportingEvidence).not.toHaveBeenCalled();
+        expect(evidenceAdmissibilityService.assertNoOpenConflict).not.toHaveBeenCalled();
+        expect(auditRecordMock).not.toHaveBeenCalled();
+      },
+    );
+
+    it(
       'approves a pending proposal without mutating the blueprint graph',
       async () => {
         queryMock.mockResolvedValueOnce({
