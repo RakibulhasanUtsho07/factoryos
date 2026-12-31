@@ -1,6 +1,7 @@
 import {
   IsIn,
   IsObject,
+  MinLength,
   IsOptional,
   IsString,
   MaxLength,
@@ -29,6 +30,7 @@ export class CreateFeedbackChangeProposalDto {
 
   @IsOptional()
   @IsString()
+  @MinLength(10)
   @MaxLength(2000)
   reason?: string | null;
 }
