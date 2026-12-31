@@ -28,9 +28,8 @@ export class CreateFeedbackChangeProposalDto {
   @IsObject()
   proposed_payload?: Record<string, unknown>;
 
-  @IsOptional()
   @IsString()
   @MinLength(10)
   @MaxLength(2000)
-  reason?: string | null;
+  reason!: string;
 }
