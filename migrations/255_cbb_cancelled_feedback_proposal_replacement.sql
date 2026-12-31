@@ -74,6 +74,11 @@ BEGIN
    WHERE cp.tenant_id=NEW.tenant_id
      AND cp.factory_id=NEW.factory_id
      AND cp.source_feedback_id=NEW.source_feedback_id
+     AND NOT EXISTS (
+       SELECT 1 FROM public.business_change_proposals successor
+       WHERE successor.tenant_id=cp.tenant_id AND successor.factory_id=cp.factory_id
+         AND successor.supersedes_proposal_id=cp.id
+     )
    ORDER BY cp.requested_at DESC,cp.id DESC
    LIMIT 1
    FOR UPDATE;
@@ -141,6 +146,11 @@ BEGIN
    WHERE cp.tenant_id = NEW.tenant_id
      AND cp.factory_id = NEW.factory_id
      AND cp.source_feedback_id = NEW.resource_id
+     AND NOT EXISTS (
+       SELECT 1 FROM public.business_change_proposals successor
+       WHERE successor.tenant_id=cp.tenant_id AND successor.factory_id=cp.factory_id
+         AND successor.supersedes_proposal_id=cp.id
+     )
    ORDER BY cp.requested_at DESC,cp.id DESC
    LIMIT 1;
 
