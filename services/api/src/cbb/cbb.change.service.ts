@@ -2356,6 +2356,8 @@ export class CbbChangeService {
 
           cp.supersedes_proposal_id::text AS supersedes_proposal_id,
 
+          cp.source_feedback_erased_at::text AS source_feedback_erased_at,
+
           cp.blueprint_id::text
             AS blueprint_id,
 
