@@ -160,7 +160,7 @@ BEGIN
     SELECT 1 FROM pg_constraint c
     WHERE c.conrelid='public.business_change_proposals'::regclass
       AND c.conname='fk_business_change_proposals_supersedes_proposal'
-      AND c.contype='f' AND c.confdeltype='r'
+      AND c.contype='f' AND c.confdeltype='a' AND c.condeferrable AND c.condeferred
   ) OR position('status' IN pg_get_indexdef('public.uq_business_change_proposals_source_feedback'::regclass))=0
      OR position('CANCELLED' IN pg_get_expr((SELECT i.indpred FROM pg_index i WHERE i.indexrelid='public.uq_business_change_proposals_source_feedback'::regclass), 'public.business_change_proposals'::regclass))=0
      OR position('CBB_FEEDBACK_PROPOSAL_REPLACEMENT_PREDECESSOR_INVALID'
