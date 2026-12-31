@@ -120,6 +120,13 @@ BEGIN
       USING ERRCODE = '23514';
   END IF;
 
+  IF NEW.reason IS NULL
+     OR length(btrim(NEW.reason)) < 10
+     OR length(btrim(NEW.reason)) > 2000 THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_CHANGE_PROPOSAL_REASON_INVALID'
+      USING ERRCODE = '23514';
+  END IF;
+
   IF NOT EXISTS (
     SELECT 1
     FROM public.users u
@@ -184,6 +191,12 @@ BEGIN
      OR NEW.action NOT IN ('RESOLVED', 'DISMISSED') THEN
     RETURN NEW;
   END IF;
+
+  -- This insert guard participates in the same lock as proposal creation
+  -- and feedback review transitions, including direct SQL writes.
+  PERFORM pg_advisory_xact_lock(
+    hashtextextended(NEW.tenant_id::text || ':' || NEW.factory_id::text || ':' || NEW.resource_id::text, 252)
+  );
 
   SELECT cp.status, cp.promoted_version_id
   INTO v_proposal_status, v_promoted_version_id
