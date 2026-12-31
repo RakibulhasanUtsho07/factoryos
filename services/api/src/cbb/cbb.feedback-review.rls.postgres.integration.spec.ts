@@ -375,10 +375,39 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
       'CBB_FEEDBACK_CHANGE_PROPOSAL_REQUIRES_ACKNOWLEDGED_OR_IN_PROGRESS_FEEDBACK',
     );
 
+    await expect(database.transaction(async (client) => {
+      await client.query(
+        "SELECT set_config('app.business_feedback_erasure_request_id',$1,true)",
+        [randomUUID()],
+      );
+      await client.query(
+        'UPDATE business_change_proposals SET source_feedback_id=NULL WHERE id=$1',
+        [proposal.id],
+      );
+    }, { tenantId, userId: reviewerId })).rejects.toThrow(
+      'CBB_FEEDBACK_CHANGE_PROPOSAL_ERASURE_CONTEXT_INVALID',
+    );
+
     await expect(adminPool.query(
-      'UPDATE business_change_proposals SET source_feedback_id=NULL WHERE id=$1',
+      "UPDATE business_change_proposals SET source_feedback_digest=repeat('0',64) WHERE id=$1",
       [proposal.id],
-    )).rejects.toThrow('CBB_FEEDBACK_CHANGE_PROPOSAL_ORIGIN_IS_IMMUTABLE');
+    )).rejects.toThrow('CBB_FEEDBACK_CHANGE_PROPOSAL_ERASURE_TOMBSTONE_IS_IMMUTABLE');
+
+    const linkIntegrity = await adminPool.query(
+      `SELECT source_feedback_id::text AS source_feedback_id,
+              source_feedback_digest,
+              encode(sha256(convert_to(source_feedback_id::text, 'UTF8')), 'hex') AS expected_digest,
+              source_feedback_erased_at,
+              source_feedback_erasure_request_id
+       FROM business_change_proposals WHERE id=$1`,
+      [proposal.id],
+    );
+    expect(linkIntegrity.rows[0]).toEqual(expect.objectContaining({
+      source_feedback_id: proposalFeedbackId,
+      expected_digest: linkIntegrity.rows[0].source_feedback_digest,
+      source_feedback_erased_at: null,
+      source_feedback_erasure_request_id: null,
+    }));
   }, 30000);
 
   it('blocks a direct audit decision when the actor has no ai.business.review permission', async () => {
