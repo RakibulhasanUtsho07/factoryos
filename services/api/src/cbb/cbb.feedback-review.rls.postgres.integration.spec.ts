@@ -534,6 +534,19 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
       feedbackId:proposalFeedbackId,targetType:'BLUEPRINT',targetId:proposalBlueprintId,
       supersedesProposalId:proposal.id,
     });
+    await expect(database.transaction(async (client)=>{
+      await client.query(
+        `INSERT INTO business_change_proposals
+         (tenant_id,factory_id,blueprint_id,source_version_id,target_type,target_id,proposal_type,
+          proposed_state,proposed_payload,status,reason,requested_by,source_feedback_id,supersedes_proposal_id)
+         VALUES ($1,$2,$3,$4,'BLUEPRINT',$5,'WRONG_PREDECESSOR','PROPOSED','{}'::jsonb,
+          'PENDING','A forged predecessor reference must be rejected by the database.',$6,$7,$8)`,
+        [tenantId,factoryId,proposalBlueprintId,advancedVersionId,proposalBlueprintId,
+          reviewerId,proposalFeedbackId,randomUUID()],
+      );
+    },{tenantId,userId:reviewerId})).rejects.toThrow(
+      'CBB_FEEDBACK_PROPOSAL_REPLACEMENT_PREDECESSOR_INVALID',
+    );
     const replacement=await service.createChangeProposal(
       tenantId,factoryId,reviewerId,{
         targetType:'BLUEPRINT',targetId:proposalBlueprintId,
