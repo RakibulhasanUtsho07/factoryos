@@ -540,6 +540,7 @@ export function createCbbGovernanceClient({ request }) {
       proposedState: proposedStateInput,
       proposedPayload: proposedPayloadInput = {},
       reason: reasonInput,
+      supersedesProposalId: supersedesProposalIdInput,
     } = {}) {
       const feedbackId = uuid(feedbackIdInput, "Business feedback ID");
       const proposalType = typeof proposalTypeInput === "string" ? proposalTypeInput.trim() : "";
@@ -554,6 +555,9 @@ export function createCbbGovernanceClient({ request }) {
       if (reason !== undefined && (reason.length < 10 || reason.length > 2000)) {
         throw new Error("Feedback proposal reason must contain 10-2000 characters.");
       }
+      const supersedesProposalId = supersedesProposalIdInput === undefined || supersedesProposalIdInput === null
+        ? undefined
+        : uuid(supersedesProposalIdInput, "Predecessor change proposal ID");
       return sessionRequest(root + "/feedback/" + feedbackId + "/change-proposal", {
         method: "POST",
         body: {
@@ -561,6 +565,7 @@ export function createCbbGovernanceClient({ request }) {
           ...(proposedState ? { proposed_state: proposedState } : {}),
           proposed_payload: proposedPayloadInput,
           ...(reason ? { reason } : {}),
+          ...(supersedesProposalId ? { supersedes_proposal_id: supersedesProposalId } : {}),
         },
       });
     },

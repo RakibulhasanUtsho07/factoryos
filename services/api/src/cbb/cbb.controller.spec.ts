@@ -737,12 +737,14 @@ describe(
 
     it('creates a feedback-linked proposal only after reviewer target lookup and target ACL', async () => {
       const feedbackId = 'f0000000-0000-4000-8000-000000000001';
-      const target = { feedbackId, targetType: 'ENTITY', targetId: proposalId };
+      const predecessorId = 'f0000000-0000-4000-8000-000000000099';
+      const target = { feedbackId, targetType: 'ENTITY', targetId: proposalId, supersedesProposalId: predecessorId };
       const body = {
         proposal_type: 'CORRECT_ENTITY',
         proposed_state: 'PROPOSED',
         proposed_payload: { name: 'Canonical Entity' },
         reason: 'Apply the accepted correction to the current blueprint target.',
+        supersedes_proposal_id: predecessorId,
       };
       const proposal = { id: proposalId, status: 'PENDING', sourceFeedbackId: feedbackId };
       getFeedbackProposalTarget.mockResolvedValue(target);
@@ -762,6 +764,7 @@ describe(
         proposedPayload: { name: 'Canonical Entity' },
         reason: body.reason,
         sourceFeedbackId: feedbackId,
+        supersedesProposalId: predecessorId,
       });
     });
 

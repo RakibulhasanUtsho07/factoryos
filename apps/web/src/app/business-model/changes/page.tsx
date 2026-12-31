@@ -353,6 +353,7 @@ export default function BusinessModelChangeProposalsPage() {
                         <summary className="cursor-pointer text-xs font-semibold text-slate-700">Proposed payload and version context</summary>
                         <pre className="mt-2 max-h-64 overflow-auto rounded-lg bg-slate-950 p-3 text-[11px] leading-5 text-slate-100">{prettyPayload(proposal.proposedPayload)}</pre>
                         <p className="mt-2 text-[10px] text-slate-500">Source version: {display(proposal.sourceVersionId, "Not recorded")} · Promoted version: {display(proposal.promotedVersionId, "Not promoted")}</p>
+                        <p className="mt-1 break-all text-[10px] text-slate-500">Source feedback: {display(proposal.sourceFeedbackId, "Not feedback-linked")} · Replaces proposal: {display(proposal.supersedesProposalId, "No predecessor (initial proposal)")}</p>
                       </details>
                       {proposal.decisionReason ? <p className="mt-2 text-xs text-slate-600">Decision note: {display(proposal.decisionReason)}</p> : null}
                       {status === "APPROVED" && proposal.promotedVersionId ? (

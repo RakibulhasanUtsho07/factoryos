@@ -264,6 +264,7 @@ test("reviewed feedback creates a proposal through its feedback-bound route and 
     proposedState: "proposed",
     proposedPayload: { name: "Canonical Entity" },
     reason: "Apply the accepted correction to the active blueprint target.",
+    supersedesProposalId: VERSION_ID,
   });
   assert.deepEqual(calls, [{
     path: "/v1/business-model/feedback/" + TARGET_ID + "/change-proposal",
@@ -274,6 +275,7 @@ test("reviewed feedback creates a proposal through its feedback-bound route and 
         proposed_state: "PROPOSED",
         proposed_payload: { name: "Canonical Entity" },
         reason: "Apply the accepted correction to the active blueprint target.",
+        supersedes_proposal_id: VERSION_ID,
       },
     },
   }]);
@@ -296,6 +298,9 @@ test("feedback proposal client rejects invalid feedback IDs, proposal values and
   await assert.rejects(client.createFeedbackChangeProposal({
     feedbackId: TARGET_ID, proposalType: "CORRECT_ENTITY", proposedPayload: [],
   }), /JSON object/i);
+  await assert.rejects(client.createFeedbackChangeProposal({
+    feedbackId: TARGET_ID, proposalType: "CORRECT_ENTITY", supersedesProposalId: "not-a-uuid",
+  }), /Predecessor change proposal ID/i);
   await assert.rejects(client.createFeedbackChangeProposal({
     feedbackId: TARGET_ID, proposalType: "CORRECT_ENTITY", reason: "short",
   }), /10-2000 characters/i);

@@ -337,6 +337,8 @@ export interface CbbCreateFeedbackChangeProposalInput {
   proposedState?: CbbEvidenceState;
   proposedPayload?: Record<string, unknown>;
   reason?: string;
+  /** Exact latest cancelled predecessor; required when the source feedback already has a proposal. */
+  supersedesProposalId?: string;
 }
 
 export const cbbFeedbackReviewStatuses: readonly CbbFeedbackReviewStatus[];

@@ -51,6 +51,8 @@ interface ChangeProposalRow
 
   source_feedback_id: string | null;
 
+  supersedes_proposal_id?: string | null;
+
   blueprint_id: string;
 
   source_version_id:
@@ -242,6 +244,7 @@ export class CbbChangeService {
         | null;
 
       sourceFeedbackId?: string | null;
+      supersedesProposalId?: string | null;
     },
   ) {
     this.validateScope(
@@ -258,6 +261,13 @@ export class CbbChangeService {
       ? input.sourceFeedbackId.toLowerCase()
       : null;
     if (sourceFeedbackId) this.validateUuid(sourceFeedbackId, 'sourceFeedbackId');
+    const supersedesProposalId = input.supersedesProposalId
+      ? input.supersedesProposalId.toLowerCase()
+      : null;
+    if (supersedesProposalId) this.validateUuid(supersedesProposalId, 'supersedesProposalId');
+    if (supersedesProposalId && !sourceFeedbackId) {
+      throw new BadRequestException('A replacement proposal must retain its originating feedback link');
+    }
 
     const normalized =
       this.normalizeCreateInput(
@@ -364,14 +374,37 @@ export class CbbChangeService {
             if (source.subject_type !== normalized.targetType || source.subject_id !== normalized.targetId) {
               throw new ConflictException('Change proposal target must match the source feedback subject');
             }
-            const linked = await client.query(
-              `SELECT 1 FROM business_change_proposals
-               WHERE tenant_id=$1 AND factory_id=$2 AND source_feedback_id=$3
-               LIMIT 1`,
+            const linked = await client.query<{
+              id: string; status: string; blueprint_id: string; target_type: string;
+              target_id: string | null; promoted_version_id: string | null; promoted_at: string | null;
+            }>(
+              `SELECT id::text AS id,status,blueprint_id::text AS blueprint_id,target_type,
+                      target_id::text AS target_id,promoted_version_id::text AS promoted_version_id,
+                      promoted_at::text AS promoted_at
+                 FROM business_change_proposals cp
+                WHERE cp.tenant_id=$1 AND cp.factory_id=$2 AND cp.source_feedback_id=$3
+                  AND NOT EXISTS (
+                    SELECT 1 FROM business_change_proposals successor
+                    WHERE successor.tenant_id=cp.tenant_id AND successor.factory_id=cp.factory_id
+                      AND successor.supersedes_proposal_id=cp.id
+                  )
+                ORDER BY cp.requested_at DESC,cp.id DESC
+                LIMIT 1 FOR UPDATE`,
               [tenantId, factoryId, sourceFeedbackId],
             );
-            if (linked.rows.length > 0) {
-              throw new ConflictException('This feedback already has a linked change proposal');
+            const predecessor = linked.rows[0];
+            if (!predecessor && supersedesProposalId) {
+              throw new ConflictException('A replacement proposal cannot reference a predecessor outside this feedback lineage');
+            }
+            if (predecessor && (!supersedesProposalId
+              || predecessor.id !== supersedesProposalId
+              || predecessor.status !== 'CANCELLED'
+              || predecessor.promoted_version_id !== null
+              || predecessor.promoted_at !== null
+              || predecessor.blueprint_id !== blueprint.id
+              || predecessor.target_type !== normalized.targetType
+              || predecessor.target_id !== normalized.targetId)) {
+              throw new ConflictException('Only the latest cancelled, unpromoted proposal for the same feedback target can be explicitly replaced');
             }
 
             if (!normalized.targetId) {
@@ -413,7 +446,8 @@ export class CbbChangeService {
                 status,
                 reason,
                 requested_by,
-                source_feedback_id
+                source_feedback_id,
+                supersedes_proposal_id
               )
 
               VALUES (
@@ -429,7 +463,8 @@ export class CbbChangeService {
                 'PENDING',
                 $10,
                 $11,
-                $12
+                $12,
+                $13
               )
 
               RETURNING
@@ -443,6 +478,8 @@ export class CbbChangeService {
 
                 source_feedback_id::text
                   AS source_feedback_id,
+
+                supersedes_proposal_id::text AS supersedes_proposal_id,
 
                 blueprint_id::text
                   AS blueprint_id,
@@ -500,6 +537,7 @@ export class CbbChangeService {
                 normalized.reason,
                 actorUserId,
                 sourceFeedbackId,
+                supersedesProposalId,
               ],
             );
 
@@ -524,11 +562,11 @@ export class CbbChangeService {
       const dbError = error as { code?: string; constraint?: string; message?: string };
       const message = dbError.message ?? '';
       if (sourceFeedbackId && (
-        (dbError.code === '23505' && dbError.constraint === 'uq_business_change_proposals_source_feedback')
+        (dbError.code === '23505' && ['uq_business_change_proposals_source_feedback','uq_business_change_proposals_supersedes_proposal'].includes(dbError.constraint ?? ''))
         || (dbError.code === '23514' && message.includes('CBB_FEEDBACK_CHANGE_PROPOSAL_'))
         || (dbError.code === '42501' && message.includes('CBB_FEEDBACK_CHANGE_PROPOSAL_'))
       )) {
-        throw new ConflictException('The feedback is no longer eligible for this proposal or already has a linked proposal');
+        throw new ConflictException('The feedback is no longer eligible for this proposal or its replacement lineage has changed');
       }
       throw error;
     }
@@ -540,7 +578,7 @@ export class CbbChangeService {
       eventType:
         'BUSINESS_MODEL_CHANGE',
       action:
-        'CREATE_PROPOSAL',
+        supersedesProposalId ? 'CREATE_REPLACEMENT_PROPOSAL' : 'CREATE_PROPOSAL',
       resourceType:
         'BUSINESS_CHANGE_PROPOSAL',
       resourceId:
@@ -575,8 +613,10 @@ export class CbbChangeService {
 
         sourceFeedbackId,
 
+        supersedesProposalId,
+
         result:
-          'CREATED',
+          supersedesProposalId ? 'REPLACEMENT_CREATED' : 'CREATED',
       },
     });
 
@@ -692,6 +732,8 @@ export class CbbChangeService {
 
           cp.source_feedback_id::text
             AS source_feedback_id,
+
+          cp.supersedes_proposal_id::text AS supersedes_proposal_id,
 
           cp.blueprint_id::text
             AS blueprint_id,
@@ -848,7 +890,8 @@ export class CbbChangeService {
     return this.database.transaction(async (client: PoolClient) => {
       const selected = await client.query<ChangeProposalRow>(
         `SELECT id::text AS id,tenant_id::text AS tenant_id,factory_id::text AS factory_id,
-           source_feedback_id::text AS source_feedback_id,blueprint_id::text AS blueprint_id,
+           source_feedback_id::text AS source_feedback_id,supersedes_proposal_id::text AS supersedes_proposal_id,
+           blueprint_id::text AS blueprint_id,
            source_version_id::text AS source_version_id,promoted_version_id::text AS promoted_version_id,
            promoted_at::text AS promoted_at,target_type,target_id::text AS target_id,proposal_type,
            proposed_state,proposed_payload,status,reason,requested_by::text AS requested_by,
@@ -882,7 +925,8 @@ export class CbbChangeService {
          WHERE id=$3 AND tenant_id=$4 AND factory_id=$5 AND status=$6
            AND promoted_version_id IS NULL AND promoted_at IS NULL
          RETURNING id::text AS id,tenant_id::text AS tenant_id,factory_id::text AS factory_id,
-           source_feedback_id::text AS source_feedback_id,blueprint_id::text AS blueprint_id,
+           source_feedback_id::text AS source_feedback_id,supersedes_proposal_id::text AS supersedes_proposal_id,
+           blueprint_id::text AS blueprint_id,
            source_version_id::text AS source_version_id,promoted_version_id::text AS promoted_version_id,
            promoted_at::text AS promoted_at,target_type,target_id::text AS target_id,proposal_type,
            proposed_state,proposed_payload,status,reason,requested_by::text AS requested_by,
@@ -915,7 +959,7 @@ export class CbbChangeService {
     factoryId: string,
     actorUserId: string,
     feedbackIdValue: string,
-  ): Promise<{ feedbackId: string; targetType: BusinessChangeTargetType; targetId: string }> {
+  ): Promise<{ feedbackId: string; targetType: BusinessChangeTargetType; targetId: string; supersedesProposalId?: string }> {
     this.validateScope(tenantId, factoryId);
     this.validateUuid(actorUserId, 'actorUserId');
     this.validateUuid(feedbackIdValue, 'feedbackId');
@@ -926,12 +970,18 @@ export class CbbChangeService {
       created_by: string | null;
       review_status: string;
       linked_proposal_id: string | null;
+      linked_proposal_status: string | null;
+      linked_promoted_version_id: string | null;
+      linked_promoted_at: string | null;
     }>(
       `SELECT f.subject_type,
               f.subject_id::text AS subject_id,
               f.created_by::text AS created_by,
               COALESCE(review.action, 'OPEN') AS review_status,
-              linked.id::text AS linked_proposal_id
+              linked.id::text AS linked_proposal_id,
+              linked.status AS linked_proposal_status,
+              linked.promoted_version_id::text AS linked_promoted_version_id,
+              linked.promoted_at::text AS linked_promoted_at
          FROM business_feedback f
          LEFT JOIN LATERAL (
            SELECT e.action
@@ -947,11 +997,17 @@ export class CbbChangeService {
            LIMIT 1
          ) review ON TRUE
          LEFT JOIN LATERAL (
-           SELECT cp.id
+           SELECT cp.id,cp.status,cp.promoted_version_id,cp.promoted_at
            FROM business_change_proposals cp
            WHERE cp.tenant_id=f.tenant_id
              AND cp.factory_id=f.factory_id
              AND cp.source_feedback_id=f.id
+           AND NOT EXISTS (
+             SELECT 1 FROM business_change_proposals successor
+             WHERE successor.tenant_id=cp.tenant_id AND successor.factory_id=cp.factory_id
+               AND successor.supersedes_proposal_id=cp.id
+           )
+           ORDER BY cp.requested_at DESC,cp.id DESC
            LIMIT 1
          ) linked ON TRUE
          WHERE f.tenant_id=$1 AND f.factory_id=$2 AND f.id=$3`,
@@ -967,8 +1023,9 @@ export class CbbChangeService {
     if (!['ACKNOWLEDGED', 'IN_PROGRESS'].includes(source.review_status)) {
       throw new ConflictException('Feedback must be ACKNOWLEDGED or IN_PROGRESS before it can create a change proposal');
     }
-    if (source.linked_proposal_id) {
-      throw new ConflictException('This feedback already has a linked change proposal');
+    if (source.linked_proposal_id && (source.linked_proposal_status !== 'CANCELLED'
+      || source.linked_promoted_version_id || source.linked_promoted_at)) {
+      throw new ConflictException('Only a cancelled, unpromoted proposal can be replaced from this feedback');
     }
     const allowedTargets: readonly string[] = [
       'BLUEPRINT', 'ENTITY', 'RELATION', 'PROCESS', 'PROCESS_STEP', 'RULE', 'TERM', 'EXCEPTION',
@@ -981,6 +1038,7 @@ export class CbbChangeService {
       feedbackId: feedbackIdValue.toLowerCase(),
       targetType: source.subject_type as BusinessChangeTargetType,
       targetId: source.subject_id,
+      ...(source.linked_proposal_id ? { supersedesProposalId: source.linked_proposal_id } : {}),
     };
   }
 
@@ -1033,6 +1091,12 @@ export class CbbChangeService {
           WHERE cp.tenant_id=f.tenant_id
             AND cp.factory_id=f.factory_id
             AND cp.source_feedback_id=f.id
+          AND NOT EXISTS (
+            SELECT 1 FROM business_change_proposals successor
+            WHERE successor.tenant_id=cp.tenant_id AND successor.factory_id=cp.factory_id
+              AND successor.supersedes_proposal_id=cp.id
+          )
+          ORDER BY cp.requested_at DESC,cp.id DESC
           LIMIT 1
         ) linked_proposal ON TRUE
         LEFT JOIN LATERAL (
@@ -1171,6 +1235,12 @@ export class CbbChangeService {
           WHERE cp.tenant_id=f.tenant_id
             AND cp.factory_id=f.factory_id
             AND cp.source_feedback_id=f.id
+          AND NOT EXISTS (
+            SELECT 1 FROM business_change_proposals successor
+            WHERE successor.tenant_id=cp.tenant_id AND successor.factory_id=cp.factory_id
+              AND successor.supersedes_proposal_id=cp.id
+          )
+          ORDER BY cp.requested_at DESC,cp.id DESC
           LIMIT 1
         ) linked_proposal ON TRUE
         LEFT JOIN LATERAL (
@@ -1748,8 +1818,9 @@ export class CbbChangeService {
       ? await this.database.transaction(
           async (client: PoolClient) => {
             const pendingResult = await client.query<ChangeProposalRow>(
-              `SELECT id::text AS id,blueprint_id::text AS blueprint_id,
-                  source_version_id::text AS source_version_id,target_type,
+              `SELECT id::text AS id,source_feedback_id::text AS source_feedback_id,
+                  supersedes_proposal_id::text AS supersedes_proposal_id,
+                  blueprint_id::text AS blueprint_id,source_version_id::text AS source_version_id,target_type,
                   target_id::text AS target_id,proposed_state,proposed_payload,status
                FROM business_change_proposals
                WHERE id=$1 AND tenant_id=$2 AND factory_id=$3
@@ -1794,6 +1865,8 @@ export class CbbChangeService {
           id::text AS id,
           tenant_id::text AS tenant_id,
           factory_id::text AS factory_id,
+          source_feedback_id::text AS source_feedback_id,
+          supersedes_proposal_id::text AS supersedes_proposal_id,
           blueprint_id::text AS blueprint_id,
           source_version_id::text AS source_version_id,
           promoted_version_id::text AS promoted_version_id,
@@ -1821,6 +1894,8 @@ export class CbbChangeService {
           id::text AS id,
           tenant_id::text AS tenant_id,
           factory_id::text AS factory_id,
+          source_feedback_id::text AS source_feedback_id,
+          supersedes_proposal_id::text AS supersedes_proposal_id,
           blueprint_id::text AS blueprint_id,
           source_version_id::text AS source_version_id,
           promoted_version_id::text AS promoted_version_id,
@@ -2266,6 +2341,8 @@ export class CbbChangeService {
           cp.source_feedback_id::text
             AS source_feedback_id,
 
+          cp.supersedes_proposal_id::text AS supersedes_proposal_id,
+
           cp.blueprint_id::text
             AS blueprint_id,
 
@@ -2357,6 +2434,9 @@ export class CbbChangeService {
 
       sourceFeedbackId:
         row.source_feedback_id ?? null,
+
+      supersedesProposalId:
+        row.supersedes_proposal_id ?? null,
 
       blueprintId:
         row.blueprint_id,

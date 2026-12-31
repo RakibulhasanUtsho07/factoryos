@@ -365,6 +365,80 @@ describe(
       },
     );
 
+    it('creates a replacement only from the latest cancelled predecessor and pins it to the current version', async () => {
+      const predecessorId='a0000000-0000-4000-8000-000000000099';
+      const replacementId='a0000000-0000-4000-8000-000000000098';
+      const currentVersionId='c0000000-0000-4000-8000-000000000099';
+      queryMock
+        .mockResolvedValueOnce({rows:[{id:blueprintId,current_version_id:currentVersionId}]})
+        .mockResolvedValueOnce({rows:[]}) // source-feedback advisory lock
+        .mockResolvedValueOnce({rows:[{
+          subject_type:'ENTITY',subject_id:entityId,created_by:'a0000000-0000-4000-8000-000000000077',
+          review_status:'IN_PROGRESS',
+        }]})
+        .mockResolvedValueOnce({rows:[{
+          id:predecessorId,status:'CANCELLED',blueprint_id:blueprintId,target_type:'ENTITY',
+          target_id:entityId,promoted_version_id:null,promoted_at:null,
+        }]})
+        .mockResolvedValueOnce({rows:[{id:entityId}]})
+        .mockResolvedValueOnce({rows:[{
+          id:replacementId,tenant_id:tenantId,factory_id:factoryId,source_feedback_id:feedbackId,
+          supersedes_proposal_id:predecessorId,blueprint_id:blueprintId,source_version_id:currentVersionId,
+          promoted_version_id:null,promoted_at:null,target_type:'ENTITY',target_id:entityId,
+          proposal_type:'CORRECTION_FROM_FEEDBACK_REPLACEMENT',proposed_state:'PROPOSED',
+          proposed_payload:{name:'Corrected'},status:'PENDING',
+          reason:'Rebase the reviewed correction against the current blueprint version.',
+          requested_by:userId,decided_by:null,requested_at:'2026-12-31T00:00:00.000Z',
+          decided_at:null,decision_reason:null,
+        }]});
+
+      const result=await service.createChangeProposal(tenantId,factoryId,userId,{
+        targetType:'ENTITY',targetId:entityId,proposalType:'CORRECTION_FROM_FEEDBACK_REPLACEMENT',
+        proposedState:'PROPOSED',proposedPayload:{name:'Corrected'},
+        reason:'Rebase the reviewed correction against the current blueprint version.',
+        sourceFeedbackId:feedbackId,supersedesProposalId:predecessorId,
+      });
+
+      expect(result).toEqual(expect.objectContaining({
+        id:replacementId,status:'PENDING',sourceVersionId:currentVersionId,
+        sourceFeedbackId:feedbackId,supersedesProposalId:predecessorId,
+      }));
+      expect(String(queryMock.mock.calls[3]?.[0])).toContain('ORDER BY cp.requested_at DESC,cp.id DESC');
+      expect(String(queryMock.mock.calls[5]?.[0])).toContain('supersedes_proposal_id');
+      expect(queryMock.mock.calls[5]?.[1]?.[12]).toBe(predecessorId);
+      expect(auditRecordMock.mock.calls[0]?.[0]).toEqual(expect.objectContaining({
+        action:'CREATE_REPLACEMENT_PROPOSAL',
+        resourceId:replacementId,
+        payload:expect.objectContaining({
+          sourceFeedbackId:feedbackId,supersedesProposalId:predecessorId,result:'REPLACEMENT_CREATED',
+        }),
+      }));
+    });
+
+    it('rejects replacement when the latest linked proposal is not cancelled or predecessor ID differs', async () => {
+      const predecessorId='a0000000-0000-4000-8000-000000000099';
+      queryMock
+        .mockResolvedValueOnce({rows:[{id:blueprintId,current_version_id:versionId}]})
+        .mockResolvedValueOnce({rows:[]})
+        .mockResolvedValueOnce({rows:[{
+          subject_type:'ENTITY',subject_id:entityId,created_by:'a0000000-0000-4000-8000-000000000077',
+          review_status:'ACKNOWLEDGED',
+        }]})
+        .mockResolvedValueOnce({rows:[{
+          id:predecessorId,status:'APPROVED',blueprint_id:blueprintId,target_type:'ENTITY',
+          target_id:entityId,promoted_version_id:null,promoted_at:null,
+        }]});
+
+      await expect(service.createChangeProposal(tenantId,factoryId,userId,{
+        targetType:'ENTITY',targetId:entityId,proposalType:'REPLACEMENT',
+        proposedState:'PROPOSED',proposedPayload:{},
+        reason:'Attempt to replace an approved proposal must be denied.',
+        sourceFeedbackId:feedbackId,supersedesProposalId:predecessorId,
+      })).rejects.toThrow('Only the latest cancelled, unpromoted proposal for the same feedback target can be explicitly replaced');
+      expect(queryMock).toHaveBeenCalledTimes(4);
+      expect(auditRecordMock).not.toHaveBeenCalled();
+    });
+
     // ==========================================================
     // TARGET SCOPE
     // ==========================================================
