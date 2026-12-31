@@ -527,6 +527,14 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
       previousStatus:'APPROVED',status:'CANCELLED',staleAtCancellation:true,
     }));
 
+    // Restore the target's explicit writer grant after the earlier read-only
+    // negative-path fixture; replacement still obeys the ordinary target ACL.
+    await adminPool.query(
+      `UPDATE business_acl SET access_level='EDIT'
+       WHERE tenant_id=$1 AND factory_id=$2 AND role_id=$3
+         AND target_type='BLUEPRINT' AND target_id=$4 AND field_name IS NULL AND access_level='READ'`,
+      [tenantId,factoryId,reviewerRoleId,proposalBlueprintId],
+    );
     const replacementTarget=await service.getFeedbackProposalTarget(
       tenantId,factoryId,reviewerId,proposalFeedbackId,
     );
