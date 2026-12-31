@@ -955,6 +955,26 @@ export function createCbbGovernanceClient({ request }) {
         body: { reason },
       });
     },
+
+    async cancelChangeProposal({
+      proposalId: proposalIdInput,
+      expectedStatus: expectedStatusInput,
+      reason: reasonInput,
+    } = {}) {
+      const proposalId = uuid(proposalIdInput, "Change proposal ID");
+      const expectedStatus = String(expectedStatusInput ?? "").trim().toUpperCase();
+      if (!["PENDING", "APPROVED"].includes(expectedStatus)) {
+        throw new Error("Expected change proposal status must be PENDING or APPROVED.");
+      }
+      const reason = typeof reasonInput === "string" ? reasonInput.trim() : "";
+      if (reason.length < 10 || reason.length > 2000) {
+        throw new Error("Cancellation reason must contain 10–2000 characters.");
+      }
+      return sessionRequest(root + "/changes/" + proposalId + "/cancel", {
+        method: "POST",
+        body: { expected_status: expectedStatus, reason },
+      });
+    },
   });
 }
 
