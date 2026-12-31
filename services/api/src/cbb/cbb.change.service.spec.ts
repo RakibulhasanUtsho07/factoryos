@@ -403,7 +403,7 @@ describe(
         id:replacementId,status:'PENDING',sourceVersionId:currentVersionId,
         sourceFeedbackId:feedbackId,supersedesProposalId:predecessorId,
       }));
-      expect(String(queryMock.mock.calls[3]?.[0])).toContain('ORDER BY requested_at DESC,id DESC');
+      expect(String(queryMock.mock.calls[3]?.[0])).toContain('ORDER BY cp.requested_at DESC,cp.id DESC');
       expect(String(queryMock.mock.calls[5]?.[0])).toContain('supersedes_proposal_id');
       expect(queryMock.mock.calls[5]?.[1]?.[12]).toBe(predecessorId);
       expect(auditRecordMock.mock.calls[0]?.[0]).toEqual(expect.objectContaining({
