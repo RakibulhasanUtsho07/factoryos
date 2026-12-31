@@ -1236,6 +1236,41 @@ test("change promotion validates the proposal identifier before requesting", asy
   assert.equal(calls.length, 0);
 });
 
+test("cancels an unpromoted change proposal with expected status and rationale", async () => {
+  const { client, calls } = createClient();
+  await client.cancelChangeProposal({
+    proposalId: VERSION_ID,
+    expectedStatus: "APPROVED",
+    reason: "The approved proposal became stale after another proposal advanced the blueprint.",
+  });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/changes/" + VERSION_ID + "/cancel",
+    options: {
+      method: "POST",
+      body: {
+        expected_status: "APPROVED",
+        reason: "The approved proposal became stale after another proposal advanced the blueprint.",
+      },
+    },
+  }]);
+});
+
+test("change proposal cancellation validates identity, status and reason before requesting", async () => {
+  const { client, calls } = createClient();
+  await assert.rejects(client.cancelChangeProposal({
+    proposalId: "bad", expectedStatus: "APPROVED",
+    reason: "The source version changed and needs a governed cancellation.",
+  }), /Change proposal ID/i);
+  await assert.rejects(client.cancelChangeProposal({
+    proposalId: VERSION_ID, expectedStatus: "REJECTED",
+    reason: "The source version changed and needs a governed cancellation.",
+  }), /Expected change proposal status/i);
+  await assert.rejects(client.cancelChangeProposal({
+    proposalId: VERSION_ID, expectedStatus: "APPROVED", reason: "short",
+  }), /10–2000 characters/i);
+  assert.equal(calls.length, 0);
+});
+
 test("CBB access target directory is loaded through the authenticated client", async () => {
   const { client, calls } = createClient();
   await client.listAccessTargets();

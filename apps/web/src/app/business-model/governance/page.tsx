@@ -181,6 +181,7 @@ export default function BusinessModelGovernanceActionsPage() {
   const [feedbackReviewError, setFeedbackReviewError] = useState("");
   const [feedbackReviewDrafts, setFeedbackReviewDrafts] = useState<Record<string, FeedbackReviewDraft>>({});
   const [feedbackProposalDrafts, setFeedbackProposalDrafts] = useState<Record<string, FeedbackProposalDraft>>({});
+  const [feedbackProposalCancelDrafts, setFeedbackProposalCancelDrafts] = useState<Record<string, string>>({});
   const [feedbackReviewHistory, setFeedbackReviewHistory] = useState<FeedbackReviewHistoryState | null>(null);
 
   const client = useMemo(() => createCbbGovernanceClient({ request }), [request]);
@@ -727,6 +728,37 @@ export default function BusinessModelGovernanceActionsPage() {
     });
     if (result !== null) {
       setFeedbackProposalDrafts((current) => {
+        const next = { ...current };
+        delete next[feedbackId];
+        return next;
+      });
+      await loadFeedbackReviewInbox(0);
+    }
+  }
+
+  async function cancelFeedbackChangeProposal(item: Row) {
+    const feedbackId = display(item.id, "");
+    const proposalId = display(field(item, "changeProposalId", "change_proposal_id"), "");
+    const expectedStatus = display(field(item, "changeProposalStatus", "change_proposal_status"), "").toUpperCase();
+    const reason = (feedbackProposalCancelDrafts[feedbackId] ?? "").trim();
+    if (!feedbackId || !proposalId || !["PENDING", "APPROVED"].includes(expectedStatus)) {
+      setNotice({ tone: "error", message: "Only an unpromoted pending or approved linked proposal can be cancelled." });
+      return;
+    }
+    if (reason.length < 10 || reason.length > 2000) {
+      setNotice({ tone: "error", message: "Cancellation reason must contain 10–2000 characters." });
+      return;
+    }
+    const result = await runAction(feedbackId + ":feedback-proposal-cancel", () => client.cancelChangeProposal({
+      proposalId,
+      expectedStatus: expectedStatus as "PENDING" | "APPROVED",
+      reason,
+    }), (value) => {
+      const proposal = object(value);
+      return "Linked change proposal cancelled" + (proposal.staleAtCancellation === true ? " after source-version drift" : "") + ".";
+    });
+    if (result !== null) {
+      setFeedbackProposalCancelDrafts((current) => {
         const next = { ...current };
         delete next[feedbackId];
         return next;
@@ -1521,6 +1553,9 @@ export default function BusinessModelGovernanceActionsPage() {
                               : currentStatus === "IN_PROGRESS" ? ["RESOLVED", "DISMISSED"] : [];
                           const existing = feedbackReviewDrafts[id];
                           const linkedProposalId = display(field(item, "changeProposalId", "change_proposal_id"), "");
+                          const linkedProposalStatus = display(field(item, "changeProposalStatus", "change_proposal_status"), "").toUpperCase();
+                          const canCancelLinkedProposal = Boolean(linkedProposalId) && ["PENDING", "APPROVED"].includes(linkedProposalStatus);
+                          const cancellationReason = feedbackProposalCancelDrafts[id] ?? "";
                           const subjectType = display(field(item, "subjectType", "subject_type"), "").toUpperCase();
                           const canCreateProposal = ["ACKNOWLEDGED", "IN_PROGRESS"].includes(currentStatus)
                             && ["BLUEPRINT", "ENTITY", "RELATION", "PROCESS", "PROCESS_STEP", "RULE", "TERM", "EXCEPTION"].includes(subjectType)
@@ -1595,6 +1630,34 @@ export default function BusinessModelGovernanceActionsPage() {
                                   <p className="mt-1 break-all font-mono text-xs text-slate-800">{linkedProposalId}</p>
                                   <p className="mt-1 text-[10px] text-slate-600">Proposal status: {display(field(item, "changeProposalStatus", "change_proposal_status"))}</p>
                                   <Link href="/business-model/changes" className="mt-2 inline-block text-xs font-semibold underline">Open change proposals</Link>
+                                  {canCancelLinkedProposal ? (
+                                    <div className="mt-3 border-t border-slate-200 pt-3">
+                                      <p className="text-[10px] leading-4 text-slate-600">
+                                        Cancel only if this unpromoted proposal is no longer valid or its source version has become stale. Cancellation does not alter the active blueprint.
+                                      </p>
+                                      <FieldLabel label="Cancellation reason (10–2000 characters)">
+                                        <textarea
+                                          className={FIELD + " mt-2 min-h-20"}
+                                          value={cancellationReason}
+                                          maxLength={2000}
+                                          onChange={(event) => setFeedbackProposalCancelDrafts((current) => ({
+                                            ...current,
+                                            [id]: event.target.value,
+                                          }))}
+                                        />
+                                      </FieldLabel>
+                                      <div className="mt-2 flex justify-end">
+                                        <button
+                                          type="button"
+                                          className={SECONDARY}
+                                          onClick={() => void cancelFeedbackChangeProposal(item)}
+                                          disabled={Boolean(busy) || cancellationReason.trim().length < 10}
+                                        >
+                                          {busy === id + ":feedback-proposal-cancel" ? "Cancelling…" : "Cancel unpromoted proposal"}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ) : null}
                                 </div>
                               ) : canCreateProposal ? (
                                 <div className="mt-4 rounded-xl border border-blue-100 bg-blue-50/40 p-3">

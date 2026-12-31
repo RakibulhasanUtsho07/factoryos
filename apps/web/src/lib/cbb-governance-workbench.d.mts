@@ -98,6 +98,7 @@ export interface CbbGovernanceClient {
   promoteChangeProposal(input: { proposalId: string }): Promise<unknown>;
   approveChangeProposal(input: CbbChangeProposalDecisionInput): Promise<unknown>;
   rejectChangeProposal(input: CbbRejectChangeProposalInput): Promise<unknown>;
+  cancelChangeProposal(input: CbbCancelChangeProposalInput): Promise<unknown>;
 }
 
 export function createCbbGovernanceClient(options: {
@@ -137,6 +138,12 @@ export interface CbbChangeProposalDecisionInput {
 
 export interface CbbRejectChangeProposalInput {
   proposalId: string;
+  reason: string;
+}
+
+export interface CbbCancelChangeProposalInput {
+  proposalId: string;
+  expectedStatus: "PENDING" | "APPROVED";
   reason: string;
 }
 

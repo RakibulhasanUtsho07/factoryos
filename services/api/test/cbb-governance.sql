@@ -85,7 +85,8 @@ BEGIN
     'cbb_feedback_review_event_insert_guard',
     'cbb_feedback_review_event_append_only',
     'business_change_proposal_feedback_origin_guard',
-    'cbb_feedback_proposal_close_guard'
+    'cbb_feedback_proposal_close_guard',
+    'business_change_proposal_cancel_guard'
   ] LOOP
     IF NOT EXISTS (
       SELECT 1 FROM pg_trigger t
@@ -113,6 +114,8 @@ BEGIN
     SELECT 1 FROM schema_migrations WHERE version='252_cbb_feedback_review_decision_workflow'
   ) OR NOT EXISTS (
     SELECT 1 FROM schema_migrations WHERE version='253_cbb_feedback_change_proposal_bridge'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM schema_migrations WHERE version='254_cbb_change_proposal_cancellation_stale_recovery'
   ) THEN
     RAISE EXCEPTION 'CBB_GOVERNANCE_MIGRATION_REGISTRATION_MISSING';
   END IF;
@@ -154,7 +157,13 @@ BEGIN
      OR position('CBB_FEEDBACK_CHANGE_PROPOSAL_ERASURE_CONTEXT_INVALID'
       IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_change_proposal_origin()'::regprocedure)) = 0
      OR position('CBB_FEEDBACK_CANNOT_CLOSE_BEFORE_LINKED_PROPOSAL_IS_PROMOTED_OR_REJECTED'
-      IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_close()'::regprocedure)) = 0 THEN
+      IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_close()'::regprocedure)) = 0
+     OR position('CBB_CHANGE_PROPOSAL_CANCEL_INVALID_STATE'
+      IN pg_get_functiondef('public.factoryos_guard_cbb_change_proposal_cancel()'::regprocedure)) = 0
+     OR position('CBB_CHANGE_PROPOSAL_CANCEL_REQUIRES_ACTIVE_FACTORY_REVIEW_PERMISSION'
+      IN pg_get_functiondef('public.factoryos_guard_cbb_change_proposal_cancel()'::regprocedure)) = 0
+     OR position('ai.business.review'
+      IN pg_get_functiondef('public.factoryos_guard_cbb_change_proposal_cancel()'::regprocedure)) = 0 THEN
     RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_GUARD_DEFINITION_MISSING';
   END IF;
 

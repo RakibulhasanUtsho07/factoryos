@@ -71,6 +71,8 @@ const rejectChangeProposal =
     ) => Promise<unknown>
   >();
 
+const cancelChangeProposal = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+
 const createFeedback =
   jest.fn<
     (
@@ -120,6 +122,7 @@ const cbbChangeService = {
   listChangeProposals,
   approveChangeProposal,
   rejectChangeProposal,
+  cancelChangeProposal,
   createFeedback,
   listOwnFeedback,
   listFeedbackReviewInbox,
@@ -493,6 +496,20 @@ describe(
       },
     );
 
+
+    it('cancels an unpromoted business change using verified factory identity without target ACL preflight', async () => {
+      const result={id:proposalId,status:'CANCELLED'};
+      cancelChangeProposal.mockResolvedValue(result);
+      await expect(controller.cancelChange(request,proposalId,{
+        expected_status:'APPROVED',
+        reason:'The approved proposal is stale after another change advanced the blueprint.',
+      })).resolves.toBe(result);
+      expect(cancelChangeProposal).toHaveBeenCalledWith(
+        tenantId,factoryId,userId,proposalId,'APPROVED',
+        'The approved proposal is stale after another change advanced the blueprint.',
+      );
+      expect(assertProposalWriteAccess).not.toHaveBeenCalled();
+    });
 
     it(
       'promotes an approved business change using verified identity and target ACL',

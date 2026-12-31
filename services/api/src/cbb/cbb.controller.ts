@@ -59,6 +59,9 @@ import {
 import {
   DecideBusinessChangeDto,
 } from './dto/decide-business-change.dto';
+import {
+  CancelBusinessChangeDto,
+} from './dto/cancel-business-change.dto';
 
 import {
   ListBusinessChangesDto,
@@ -411,6 +414,23 @@ export class CbbController {
     );
   }
 
+
+  @Post('changes/:id/cancel')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.review')
+  @RequireFactoryScope()
+  async cancelChange(
+    @Req() request: FactoryOsRequest,
+    @Param('id', new ParseUUIDPipe()) proposalId: string,
+    @Body() body: CancelBusinessChangeDto,
+  ) {
+    const { userId, tenantId, factoryId } = this.getAuthenticatedFactoryContext(request);
+    // Cancellation changes only the proposal lifecycle, not its CBB target.
+    // Target write ACL must not block recovery after the target version advances.
+    return this.cbbChangeService.cancelChangeProposal(
+      tenantId,factoryId,userId,proposalId,body.expected_status,body.reason,
+    );
+  }
 
   @Post('changes/:id/promote')
   @UseGuards(PermissionGuard)
