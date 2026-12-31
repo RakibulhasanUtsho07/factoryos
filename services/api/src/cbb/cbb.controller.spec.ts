@@ -88,6 +88,7 @@ const listOwnFeedback =
 const listFeedbackReviewInbox = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const listFeedbackReviewHistory = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const decideBusinessFeedbackReview = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const getFeedbackProposalTarget = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 
 const promoteApprovedChange =
   jest.fn<
@@ -124,6 +125,7 @@ const cbbChangeService = {
   listFeedbackReviewInbox,
   listFeedbackReviewHistory,
   decideBusinessFeedbackReview,
+  getFeedbackProposalTarget,
 };
 
 const filterBusinessMap = jest.fn(async (_tenantId: string, _factoryId: string, _userId: string, map: unknown) => map);
@@ -715,6 +717,36 @@ describe(
         );
       },
     );
+
+    it('creates a feedback-linked proposal only after reviewer target lookup and target ACL', async () => {
+      const feedbackId = 'f0000000-0000-4000-8000-000000000001';
+      const target = { feedbackId, targetType: 'ENTITY', targetId: proposalId };
+      const body = {
+        proposal_type: 'CORRECT_ENTITY',
+        proposed_state: 'PROPOSED',
+        proposed_payload: { name: 'Canonical Entity' },
+        reason: 'Apply the accepted correction to the current blueprint target.',
+      };
+      const proposal = { id: proposalId, status: 'PENDING', sourceFeedbackId: feedbackId };
+      getFeedbackProposalTarget.mockResolvedValue(target);
+      createChangeProposal.mockResolvedValue(proposal);
+
+      await expect(controller.createFeedbackChangeProposal(request, feedbackId, body as never)).resolves.toBe(proposal);
+
+      expect(getFeedbackProposalTarget).toHaveBeenCalledWith(tenantId, factoryId, userId, feedbackId);
+      expect(assertTargetWriteAccess).toHaveBeenCalledWith(
+        { tenantId, factoryId, userId }, 'ENTITY', proposalId,
+      );
+      expect(createChangeProposal).toHaveBeenCalledWith(tenantId, factoryId, userId, {
+        targetType: 'ENTITY',
+        targetId: proposalId,
+        proposalType: 'CORRECT_ENTITY',
+        proposedState: 'PROPOSED',
+        proposedPayload: { name: 'Canonical Entity' },
+        reason: body.reason,
+        sourceFeedbackId: feedbackId,
+      });
+    });
 
     it('lists only the current submitter feedback in authenticated factory scope', async () => {
       const result = { items: [{ id: proposalId }], total: 1, limit: 25, offset: 50, hasMore: false };
