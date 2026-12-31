@@ -868,9 +868,9 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
     const erasureManifestDigest = createHash('sha256').update(JSON.stringify(erasureManifest)).digest('hex');
     await adminPool.query(
       `INSERT INTO saas_tenant_data_erasure_runs
-       (tenant_id,run_id,request_id,request_version,status,categories,deleted_rows,table_manifest,
+       (tenant_id,run_id,request_id,request_version,status,receipt_scope,categories,deleted_rows,table_manifest,
         manifest_digest,source_export_digest,executor_user_id,reason,idempotency_key,request_hash)
-       VALUES ($1,$2,$3,1,'COMPLETED','["BUSINESS_DATA"]'::jsonb,2,$4::jsonb,$5,$6,$7,
+       VALUES ($1,$2,$3,1,'COMPLETED','POSTGRESQL_ONLY','["BUSINESS_DATA"]'::jsonb,2,$4::jsonb,$5,$6,$7,
         'Completed the approved PostgreSQL BUSINESS_DATA feedback erasure.',$8,$9)`,
       [tenantId,runId,erasureRequestId,JSON.stringify(erasureManifest),erasureManifestDigest,
         exportDigest,reviewerIdWithoutPermission,'cbb-feedback-erasure-run-' + runId,
@@ -878,7 +878,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
     );
     await adminPool.query(
       `UPDATE saas_tenant_data_erasure_requests
-       SET status='VERIFIED',execution_completed_at=clock_timestamp(),execution_run_id=$1,
+       SET status='PROPAGATION_PENDING',execution_completed_at=clock_timestamp(),execution_run_id=$1,
            execution_manifest_digest=$2,row_version=4
        WHERE tenant_id=$3 AND request_id=$4 AND status='EXECUTING'`,
       [runId,erasureManifestDigest,tenantId,erasureRequestId],
@@ -889,8 +889,9 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
       [tenantId,erasureRequestId],
     );
     expect(erasureReceipt.rows[0]).toEqual(expect.objectContaining({
-      status:'VERIFIED',execution_manifest_digest:erasureManifestDigest,
+      status:'PROPAGATION_PENDING',execution_manifest_digest:erasureManifestDigest,
     }));
+    // The PostgreSQL-only receipt is durable; external stores are not reported VERIFIED here.
   }, 60000);
 
   it('blocks a direct app-role audit insert that skips the OPEN transition', async () => {
