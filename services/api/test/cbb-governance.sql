@@ -122,15 +122,32 @@ BEGIN
     WHERE table_schema='public' AND table_name='business_change_proposals'
       AND column_name='source_feedback_id' AND data_type='uuid'
   ) OR NOT EXISTS (
-    SELECT 1 FROM pg_constraint
-    WHERE conrelid='public.business_change_proposals'::regclass
-      AND conname='fk_business_change_proposals_source_feedback_scope'
-      AND contype='f'
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema='public' AND table_name='business_change_proposals'
+      AND column_name='source_feedback_digest' AND data_type='character'
+      AND character_maximum_length=64
+  ) OR NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema='public' AND table_name='business_change_proposals'
+      AND column_name='source_feedback_erasure_request_id' AND data_type='uuid'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM pg_constraint c
+    WHERE c.conrelid='public.business_change_proposals'::regclass
+      AND c.conname='fk_business_change_proposals_source_feedback'
+      AND c.contype='f'
+      AND c.confdeltype='n'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM pg_constraint c
+    WHERE c.conrelid='public.business_change_proposals'::regclass
+      AND c.conname='chk_business_change_proposals_feedback_source_tombstone'
+      AND c.contype='c'
   ) THEN
-    RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_SOURCE_SCOPE_CONTRACT_MISSING';
+    RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_SOURCE_SCOPE_OR_ERASURE_FK_MISSING';
   END IF;
 
   IF position('CBB_FEEDBACK_CHANGE_PROPOSAL_TARGET_MUST_MATCH_FEEDBACK_SUBJECT'
+      IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_change_proposal_origin()'::regprocedure)) = 0
+     OR position('CBB_FEEDBACK_CHANGE_PROPOSAL_ERASURE_CONTEXT_INVALID'
       IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_change_proposal_origin()'::regprocedure)) = 0
      OR position('CBB_FEEDBACK_CANNOT_CLOSE_BEFORE_LINKED_PROPOSAL_IS_PROMOTED_OR_REJECTED'
       IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_close()'::regprocedure)) = 0 THEN
