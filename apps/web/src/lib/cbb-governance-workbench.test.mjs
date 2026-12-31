@@ -256,6 +256,55 @@ test("change proposal creation rejects invalid target, state, type, payload and 
   assert.equal(calls.length, 0);
 });
 
+test("reviewed feedback creates a proposal through its feedback-bound route and exact DTO", async () => {
+  const { client, calls } = createClient();
+  await client.createFeedbackChangeProposal({
+    feedbackId: TARGET_ID.toUpperCase(),
+    proposalType: "CORRECT_ENTITY",
+    proposedState: "proposed",
+    proposedPayload: { name: "Canonical Entity" },
+    reason: "Apply the accepted correction to the active blueprint target.",
+  });
+  assert.deepEqual(calls, [{
+    path: "/v1/business-model/feedback/" + TARGET_ID + "/change-proposal",
+    options: {
+      method: "POST",
+      body: {
+        proposal_type: "CORRECT_ENTITY",
+        proposed_state: "PROPOSED",
+        proposed_payload: { name: "Canonical Entity" },
+        reason: "Apply the accepted correction to the active blueprint target.",
+      },
+    },
+  }]);
+});
+
+test("feedback proposal client rejects invalid feedback IDs, proposal values and reasons before requesting", async () => {
+  const { client, calls } = createClient();
+  await assert.rejects(client.createFeedbackChangeProposal({
+    feedbackId: "bad", proposalType: "CORRECT_ENTITY",
+  }), /Business feedback ID/i);
+  await assert.rejects(client.createFeedbackChangeProposal({
+    feedbackId: TARGET_ID, proposalType: " ",
+  }), /Proposal type is required/i);
+  await assert.rejects(client.createFeedbackChangeProposal({
+    feedbackId: TARGET_ID, proposalType: "x".repeat(101),
+  }), /100 characters/i);
+  await assert.rejects(client.createFeedbackChangeProposal({
+    feedbackId: TARGET_ID, proposalType: "CORRECT_ENTITY", proposedState: "UNKNOWN",
+  }), /Proposed evidence state/i);
+  await assert.rejects(client.createFeedbackChangeProposal({
+    feedbackId: TARGET_ID, proposalType: "CORRECT_ENTITY", proposedPayload: [],
+  }), /JSON object/i);
+  await assert.rejects(client.createFeedbackChangeProposal({
+    feedbackId: TARGET_ID, proposalType: "CORRECT_ENTITY", reason: "short",
+  }), /10-2000 characters/i);
+  await assert.rejects(client.createFeedbackChangeProposal({
+    feedbackId: TARGET_ID, proposalType: "CORRECT_ENTITY", reason: "x".repeat(2001),
+  }), /10-2000 characters/i);
+  assert.equal(calls.length, 0);
+});
+
 test("change proposal approval uses UUID-normalized endpoint and optional decision reason", async () => {
   const { client, calls } = createClient();
   await client.approveChangeProposal({
