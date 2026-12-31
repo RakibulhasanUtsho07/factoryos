@@ -17,7 +17,7 @@ ALTER TABLE public.business_change_proposals
 ALTER TABLE public.business_change_proposals
   DROP CONSTRAINT IF EXISTS fk_business_change_proposals_source_feedback_scope;
 
-DO $
+DO $cbb_feedback_proposal_fk$
 BEGIN
   IF NOT EXISTS (
     SELECT 1
@@ -52,7 +52,7 @@ BEGIN
       );
   END IF;
 END
-$;
+$cbb_feedback_proposal_fk$;
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_business_change_proposals_source_feedback
   ON public.business_change_proposals (tenant_id, factory_id, source_feedback_id)
