@@ -202,7 +202,7 @@ BEGIN
      OR position('supersedes_proposal_id'
         IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_close()'::regprocedure))=0 THEN
     RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_CLOSE_LATEST_LINEAGE_GUARD_MISSING';
-  END IF;;
+  END IF;
 
   IF position('CBB_FEEDBACK_CHANGE_PROPOSAL_TARGET_MUST_MATCH_FEEDBACK_SUBJECT'
       IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_change_proposal_origin()'::regprocedure)) = 0
