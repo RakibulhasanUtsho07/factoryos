@@ -256,8 +256,13 @@ export class CbbChangeService {
       this.normalizeCreateInput(
         input,
       );
+    if (sourceFeedbackId && (!normalized.reason || normalized.reason.length < 10)) {
+      throw new BadRequestException('A feedback-linked proposal reason must contain at least 10 characters');
+    }
 
-    const created =
+    let created: ChangeProposalRow;
+    try {
+      created =
       await this.database.transaction<
         ChangeProposalRow
       >(
@@ -337,7 +342,7 @@ export class CbbChangeService {
                    LIMIT 1
                  ) review ON TRUE
                  WHERE f.tenant_id=$1 AND f.factory_id=$2 AND f.id=$3
-                 FOR SHARE OF f`,
+`,
               [tenantId, factoryId, sourceFeedbackId, FEEDBACK_REVIEW_STATUSES],
             );
             const source = sourceResult.rows[0];
@@ -494,6 +499,18 @@ export class CbbChangeService {
             actorUserId,
         },
       );
+    } catch (error) {
+      const dbError = error as { code?: string; constraint?: string; message?: string };
+      const message = dbError.message ?? '';
+      if (sourceFeedbackId && (
+        (dbError.code === '23505' && dbError.constraint === 'uq_business_change_proposals_source_feedback')
+        || (dbError.code === '23514' && message.includes('CBB_FEEDBACK_CHANGE_PROPOSAL_'))
+        || (dbError.code === '42501' && message.includes('CBB_FEEDBACK_CHANGE_PROPOSAL_'))
+      )) {
+        throw new ConflictException('The feedback is no longer eligible for this proposal or already has a linked proposal');
+      }
+      throw error;
+    }
 
     await this.recordAuditSafely({
       tenantId,
