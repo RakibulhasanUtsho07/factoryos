@@ -1818,8 +1818,9 @@ export class CbbChangeService {
       ? await this.database.transaction(
           async (client: PoolClient) => {
             const pendingResult = await client.query<ChangeProposalRow>(
-              `SELECT id::text AS id,blueprint_id::text AS blueprint_id,
-                  source_version_id::text AS source_version_id,target_type,
+              `SELECT id::text AS id,source_feedback_id::text AS source_feedback_id,
+                  supersedes_proposal_id::text AS supersedes_proposal_id,
+                  blueprint_id::text AS blueprint_id,source_version_id::text AS source_version_id,target_type,
                   target_id::text AS target_id,proposed_state,proposed_payload,status
                FROM business_change_proposals
                WHERE id=$1 AND tenant_id=$2 AND factory_id=$3
@@ -1864,6 +1865,8 @@ export class CbbChangeService {
           id::text AS id,
           tenant_id::text AS tenant_id,
           factory_id::text AS factory_id,
+          source_feedback_id::text AS source_feedback_id,
+          supersedes_proposal_id::text AS supersedes_proposal_id,
           blueprint_id::text AS blueprint_id,
           source_version_id::text AS source_version_id,
           promoted_version_id::text AS promoted_version_id,
@@ -1891,6 +1894,8 @@ export class CbbChangeService {
           id::text AS id,
           tenant_id::text AS tenant_id,
           factory_id::text AS factory_id,
+          source_feedback_id::text AS source_feedback_id,
+          supersedes_proposal_id::text AS supersedes_proposal_id,
           blueprint_id::text AS blueprint_id,
           source_version_id::text AS source_version_id,
           promoted_version_id::text AS promoted_version_id,
@@ -2335,6 +2340,8 @@ export class CbbChangeService {
 
           cp.source_feedback_id::text
             AS source_feedback_id,
+
+          cp.supersedes_proposal_id::text AS supersedes_proposal_id,
 
           cp.blueprint_id::text
             AS blueprint_id,
