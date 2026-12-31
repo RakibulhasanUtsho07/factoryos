@@ -65,6 +65,8 @@ interface PromotionProposalRow
 
   factory_id: string;
 
+  source_feedback_erased_at: string | null;
+
   blueprint_id: string;
 
   source_version_id:
@@ -749,6 +751,8 @@ export class CbbPromotionService {
                 cp.factory_id::text
                   AS factory_id,
 
+                cp.source_feedback_erased_at::text AS source_feedback_erased_at,
+
                 cp.blueprint_id::text
                   AS blueprint_id,
 
@@ -823,6 +827,16 @@ export class CbbPromotionService {
           ) {
             throw new ConflictException(
               `Business change proposal must be APPROVED before promotion; current status is ${proposal.status.toLowerCase()}`,
+            );
+          }
+
+          // A reviewed feedback erasure preserves the proposal tombstone but
+          // revokes its authority to create a new blueprint version. A receipt
+          // created before erasure remains readable through the idempotent path.
+          if (proposal.source_feedback_erased_at
+            && !proposal.promoted_version_id && !proposal.promoted_at) {
+            throw new ConflictException(
+              'Business change proposal cannot be promoted because its originating feedback has been erased',
             );
           }
 
