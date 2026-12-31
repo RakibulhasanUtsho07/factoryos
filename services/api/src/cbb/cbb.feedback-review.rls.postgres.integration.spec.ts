@@ -5,6 +5,7 @@ import { DatabaseService } from '../database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { CbbChangeService } from './cbb.change.service';
 import { CbbGovernanceService } from './cbb.governance.service';
+import { CbbPromotionService } from './cbb.promotion.service';
 
 const postgresDescribe = process.env.TEST_APP_DATABASE_URL && process.env.TEST_ADMIN_DATABASE_URL
   ? describe
@@ -15,6 +16,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
   let appPool: Pool;
   let database: DatabaseService;
   let service: CbbChangeService;
+  let promotionService: CbbPromotionService;
   let tenantId: string;
   let factoryId: string;
   let reviewerId: string;
@@ -49,6 +51,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
     const auditService = new AuditService(database);
     const governanceService = new CbbGovernanceService(database, auditService, {} as never);
     service = new CbbChangeService(database, auditService, {} as never, governanceService);
+    promotionService = new CbbPromotionService(database, auditService, {} as never);
 
     tenantId = randomUUID();
     factoryId = randomUUID();
@@ -92,8 +95,8 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
     );
     await adminPool.query(
       `INSERT INTO tenant_memberships (tenant_id,user_id,status)
-       VALUES ($1,$2,'ACTIVE')`,
-      [tenantId, reviewerId],
+       VALUES ($1,$2,'ACTIVE'),($1,$3,'ACTIVE')`,
+      [tenantId, reviewerId, reviewerIdWithoutPermission],
     );
     await adminPool.query(
       `INSERT INTO roles (id,tenant_id,code,name,is_system)
@@ -471,7 +474,76 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
       [tenantId, factoryId, readOnlyProposalFeedbackId],
     );
     expect(deniedProposal.rows[0]?.count).toBe(0);
-  }, 30000);
+
+    await service.approveChangeProposal(
+      tenantId,factoryId,reviewerId,proposal.id,
+      'The reviewer approved the correction after its evidence gate.',
+    );
+    const advancedVersionId=randomUUID();
+    await adminPool.query(
+      `INSERT INTO business_blueprint_versions
+       (id,tenant_id,factory_id,blueprint_id,version,status,created_by)
+       VALUES ($1,$2,$3,$4,2,'ACTIVE',$5)`,
+      [advancedVersionId,tenantId,factoryId,proposalBlueprintId,reviewerId],
+    );
+    await adminPool.query(
+      'UPDATE business_blueprints SET current_version_id=$1 WHERE id=$2 AND tenant_id=$3 AND factory_id=$4',
+      [advancedVersionId,proposalBlueprintId,tenantId,factoryId],
+    );
+
+    await expect(promotionService.promoteApprovedChange(
+      tenantId,factoryId,reviewerId,proposal.id,
+    )).rejects.toThrow('Business change proposal is stale because the factory business model has already advanced');
+
+    await expect(database.transaction(async (client)=>{
+      await client.query(
+        `UPDATE business_change_proposals
+         SET status='CANCELLED',decided_by=$1,decided_at=clock_timestamp(),
+             decision_reason='Unauthorized direct SQL cancellation must fail closed.'
+         WHERE id=$2 AND tenant_id=$3 AND factory_id=$4 AND status='APPROVED'`,
+        [reviewerIdWithoutPermission,proposal.id,tenantId,factoryId],
+      );
+    },{tenantId,userId:reviewerIdWithoutPermission})).rejects.toThrow(
+      'CBB_CHANGE_PROPOSAL_CANCEL_REQUIRES_ACTIVE_FACTORY_REVIEW_PERMISSION',
+    );
+
+    const cancelled=await service.cancelChangeProposal(
+      tenantId,factoryId,reviewerId,proposal.id,'APPROVED',
+      'The approved proposal became stale after another proposal advanced the active blueprint.',
+    );
+    expect(cancelled).toEqual(expect.objectContaining({
+      id:proposal.id,status:'CANCELLED',staleAtCancellation:true,
+    }));
+
+    const cancellationAudit=await adminPool.query(
+      `SELECT action,payload FROM audit_events
+       WHERE tenant_id=$1 AND factory_id=$2 AND event_type='BUSINESS_MODEL_CHANGE'
+         AND resource_type='BUSINESS_CHANGE_PROPOSAL' AND resource_id=$3
+       ORDER BY created_at DESC,id DESC LIMIT 1`,
+      [tenantId,factoryId,proposal.id],
+    );
+    expect(cancellationAudit.rows[0]?.action).toBe('CANCEL_PROPOSAL');
+    expect(cancellationAudit.rows[0]?.payload).toEqual(expect.objectContaining({
+      previousStatus:'APPROVED',status:'CANCELLED',staleAtCancellation:true,
+    }));
+
+    const resolved=await service.decideBusinessFeedbackReview(
+      tenantId,factoryId,reviewerId,proposalFeedbackId,{
+        reviewStatus:'RESOLVED',
+        expectedVersion:1,
+        decisionReason:'The linked approved proposal was formally cancelled after source-version drift.',
+        submitterResponse:'The proposal was cancelled because its source version became stale; this feedback is now closed.',
+      },
+    );
+    expect(resolved.reviewStatus).toBe('RESOLVED');
+    const finalHistory=await service.listOwnFeedback(tenantId,factoryId,submitterId,{feedbackType:'CORRECTION'});
+    expect(finalHistory.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id:proposalFeedbackId,reviewStatus:'RESOLVED',
+        changeProposalId:proposal.id,changeProposalStatus:'CANCELLED',
+      }),
+    ]));
+  },30000);
 
   it('blocks a direct audit decision when the actor has no ai.business.review permission', async () => {
     await expect(database.transaction(async (client) => {
