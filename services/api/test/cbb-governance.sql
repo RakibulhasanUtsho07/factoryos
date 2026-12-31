@@ -15,7 +15,8 @@ BEGIN
     'business_cbb_rollback_owner_requirements',
     'business_cbb_rollback_approvals',
     'business_acl_history',
-    'business_feedback'
+    'business_feedback',
+    'business_change_proposals'
   ] LOOP
     IF to_regclass('public.' || required_table) IS NULL THEN
       RAISE EXCEPTION 'CBB_GOVERNANCE_REQUIRED_TABLE_MISSING: %', required_table;
@@ -55,7 +56,10 @@ BEGIN
     'idx_business_acl_history_scope',
     'idx_business_feedback_author_history',
     'idx_audit_cbb_feedback_review_history',
-    'uq_audit_cbb_feedback_review_idempotency'
+    'uq_audit_cbb_feedback_review_idempotency',
+    'uq_business_feedback_id_scope',
+    'uq_business_change_proposals_source_feedback',
+    'idx_business_change_proposals_source_feedback_scope'
   ] LOOP
     IF to_regclass('public.' || required_index) IS NULL THEN
       RAISE EXCEPTION 'CBB_GOVERNANCE_REQUIRED_INDEX_MISSING: %', required_index;
@@ -79,7 +83,9 @@ BEGIN
     'business_feedback_append_only',
     'business_feedback_no_truncate',
     'cbb_feedback_review_event_insert_guard',
-    'cbb_feedback_review_event_append_only'
+    'cbb_feedback_review_event_append_only',
+    'business_change_proposal_feedback_origin_guard',
+    'cbb_feedback_proposal_close_guard'
   ] LOOP
     IF NOT EXISTS (
       SELECT 1 FROM pg_trigger t
@@ -105,8 +111,51 @@ BEGIN
     SELECT 1 FROM schema_migrations WHERE version='251_cbb_feedback_preservation_attester_separation'
   ) OR NOT EXISTS (
     SELECT 1 FROM schema_migrations WHERE version='252_cbb_feedback_review_decision_workflow'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM schema_migrations WHERE version='253_cbb_feedback_change_proposal_bridge'
   ) THEN
     RAISE EXCEPTION 'CBB_GOVERNANCE_MIGRATION_REGISTRATION_MISSING';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema='public' AND table_name='business_change_proposals'
+      AND column_name='source_feedback_id' AND data_type='uuid'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema='public' AND table_name='business_change_proposals'
+      AND column_name='source_feedback_digest' AND data_type='character'
+      AND character_maximum_length=64
+  ) OR NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema='public' AND table_name='business_change_proposals'
+      AND column_name='source_feedback_erasure_request_id' AND data_type='uuid'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM pg_constraint c
+    WHERE c.conrelid='public.business_change_proposals'::regclass
+      AND c.conname='fk_business_change_proposals_source_feedback'
+      AND c.contype='f'
+      AND c.confdeltype='n'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM pg_constraint c
+    WHERE c.conrelid='public.business_change_proposals'::regclass
+      AND c.conname='chk_business_change_proposals_feedback_source_tombstone'
+      AND c.contype='c'
+  ) THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_SOURCE_SCOPE_OR_ERASURE_FK_MISSING';
+  END IF;
+
+  IF position('CBB_FEEDBACK_CHANGE_PROPOSAL_TARGET_MUST_MATCH_FEEDBACK_SUBJECT'
+      IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_change_proposal_origin()'::regprocedure)) = 0
+     OR position('CBB_FEEDBACK_CHANGE_PROPOSAL_TARGET_WRITE_ACCESS_REQUIRED'
+      IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_change_proposal_origin()'::regprocedure)) = 0
+     OR position('cbb-acl-target:'
+      IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_change_proposal_origin()'::regprocedure)) = 0
+     OR position('CBB_FEEDBACK_CHANGE_PROPOSAL_ERASURE_CONTEXT_INVALID'
+      IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_change_proposal_origin()'::regprocedure)) = 0
+     OR position('CBB_FEEDBACK_CANNOT_CLOSE_BEFORE_LINKED_PROPOSAL_IS_PROMOTED_OR_REJECTED'
+      IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_close()'::regprocedure)) = 0 THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_GUARD_DEFINITION_MISSING';
   END IF;
 
   IF position('BUSINESS_FEEDBACK_IS_APPEND_ONLY'
@@ -420,7 +469,7 @@ BEGIN
   END IF;
 
   BEGIN
-    TRUNCATE business_feedback;
+    TRUNCATE business_change_proposals, business_feedback;
   EXCEPTION WHEN SQLSTATE '55000' THEN
     v_truncate_rejected := true;
   END;

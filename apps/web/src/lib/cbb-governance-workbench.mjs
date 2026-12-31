@@ -534,6 +534,37 @@ export function createCbbGovernanceClient({ request }) {
       ]));
     },
 
+    async createFeedbackChangeProposal({
+      feedbackId: feedbackIdInput,
+      proposalType: proposalTypeInput,
+      proposedState: proposedStateInput,
+      proposedPayload: proposedPayloadInput = {},
+      reason: reasonInput,
+    } = {}) {
+      const feedbackId = uuid(feedbackIdInput, "Business feedback ID");
+      const proposalType = typeof proposalTypeInput === "string" ? proposalTypeInput.trim() : "";
+      if (!proposalType || proposalType.length > 100) {
+        throw new Error("Proposal type is required and cannot exceed 100 characters.");
+      }
+      const proposedState = enumValue(proposedStateInput, EVIDENCE_STATES, "Proposed evidence state");
+      if (proposedPayloadInput === null || typeof proposedPayloadInput !== "object" || Array.isArray(proposedPayloadInput)) {
+        throw new Error("Proposed payload must be a JSON object.");
+      }
+      const reason = reasonInput === undefined || reasonInput === null ? undefined : String(reasonInput).trim();
+      if (reason !== undefined && (reason.length < 10 || reason.length > 2000)) {
+        throw new Error("Feedback proposal reason must contain 10-2000 characters.");
+      }
+      return sessionRequest(root + "/feedback/" + feedbackId + "/change-proposal", {
+        method: "POST",
+        body: {
+          proposal_type: proposalType,
+          ...(proposedState ? { proposed_state: proposedState } : {}),
+          proposed_payload: proposedPayloadInput,
+          ...(reason ? { reason } : {}),
+        },
+      });
+    },
+
     async getFeedbackReviewHistory({
       feedbackId: feedbackIdInput,
       limit: limitInput = 50,

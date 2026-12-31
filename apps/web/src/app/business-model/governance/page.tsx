@@ -43,6 +43,7 @@ type StalenessHistoryState = { id: string; items: Row[]; error: string; hasMore:
 type FeedbackHistoryState = { factoryId: string; items: Row[]; total: number; nextOffset: number; hasMore: boolean };
 type FeedbackReviewInboxState = { factoryId: string; status: string; items: Row[]; total: number; nextOffset: number; hasMore: boolean };
 type FeedbackReviewDraft = { status: string; reason: string; response: string };
+type FeedbackProposalDraft = { proposalType: string; proposedState: string; payload: string; reason: string };
 type FeedbackReviewHistoryState = { id: string; items: Row[]; error: string };
 
 const PAGE_SIZE = 50;
@@ -179,6 +180,7 @@ export default function BusinessModelGovernanceActionsPage() {
   const [feedbackReviewLoading, setFeedbackReviewLoading] = useState(false);
   const [feedbackReviewError, setFeedbackReviewError] = useState("");
   const [feedbackReviewDrafts, setFeedbackReviewDrafts] = useState<Record<string, FeedbackReviewDraft>>({});
+  const [feedbackProposalDrafts, setFeedbackProposalDrafts] = useState<Record<string, FeedbackProposalDraft>>({});
   const [feedbackReviewHistory, setFeedbackReviewHistory] = useState<FeedbackReviewHistoryState | null>(null);
 
   const client = useMemo(() => createCbbGovernanceClient({ request }), [request]);
@@ -664,6 +666,67 @@ export default function BusinessModelGovernanceActionsPage() {
     });
     if (result !== null) {
       setFeedbackReviewDrafts((current) => {
+        const next = { ...current };
+        delete next[feedbackId];
+        return next;
+      });
+      await loadFeedbackReviewInbox(0);
+    }
+  }
+
+  async function createFeedbackChangeProposal(item: Row) {
+    const feedbackId = display(item.id, "");
+    const currentStatus = display(field(item, "reviewStatus", "review_status"), "OPEN").toUpperCase();
+    const subjectType = display(field(item, "subjectType", "subject_type"), "").toUpperCase();
+    const linkedProposalId = display(field(item, "changeProposalId", "change_proposal_id"), "");
+    const eligibleTargets = ["BLUEPRINT", "ENTITY", "RELATION", "PROCESS", "PROCESS_STEP", "RULE", "TERM", "EXCEPTION"];
+    if (!feedbackId || !["ACKNOWLEDGED", "IN_PROGRESS"].includes(currentStatus)
+      || !eligibleTargets.includes(subjectType) || linkedProposalId) {
+      setNotice({ tone: "error", message: "Only acknowledged or in-progress graph feedback without an existing proposal can start this workflow." });
+      return;
+    }
+
+    const draft = feedbackProposalDrafts[feedbackId] ?? {
+      proposalType: "CORRECTION_FROM_FEEDBACK",
+      proposedState: "PROPOSED",
+      payload: "{}",
+      reason: "This proposal addresses the reviewed feedback and preserves its source link.",
+    };
+    let payload: unknown;
+    try {
+      payload = JSON.parse(draft.payload);
+    } catch {
+      setNotice({ tone: "error", message: "Proposal payload must be valid JSON." });
+      return;
+    }
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      setNotice({ tone: "error", message: "Proposal payload must be a JSON object." });
+      return;
+    }
+    const proposalType = draft.proposalType.trim();
+    const reason = draft.reason.trim();
+    if (!proposalType || proposalType.length > 100) {
+      setNotice({ tone: "error", message: "Proposal type is required and cannot exceed 100 characters." });
+      return;
+    }
+    if (reason.length < 10 || reason.length > 2000) {
+      setNotice({ tone: "error", message: "Proposal reason must contain 10–2000 characters." });
+      return;
+    }
+
+    const result = await runAction(feedbackId + ":feedback-proposal", () => client.createFeedbackChangeProposal({
+      feedbackId,
+      proposalType,
+      proposedState: draft.proposedState as "VERIFIED" | "INFERRED" | "PROPOSED" | "CONFLICTING" | "STALE",
+      proposedPayload: payload as Record<string, unknown>,
+      reason,
+    }), (value) => {
+      const proposal = object(value);
+      return "Governed change proposal " + display(proposal.id, "created")
+        + " is now " + display(proposal.status, "PENDING") + ".";
+    });
+    if (result !== null) {
+      setFeedbackProposalDrafts((current) => {
         const next = { ...current };
         delete next[feedbackId];
         return next;
@@ -1389,6 +1452,14 @@ export default function BusinessModelGovernanceActionsPage() {
                               <span className="text-[10px] text-slate-500">Review version {display(field(item, "reviewVersion", "review_version"), "0")}</span>
                             </div>
                             <pre className="mt-3 overflow-x-auto rounded-lg bg-slate-50 p-3 text-[10px] leading-4 text-slate-700">{JSON.stringify(field(item, "payload", "payload_json") ?? {}, null, 2)}</pre>
+                            {display(field(item, "changeProposalId", "change_proposal_id"), "") ? (
+                              <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                                <p className="text-[10px] font-bold uppercase tracking-wide text-slate-700">Linked governed change proposal</p>
+                                <p className="mt-1 break-all font-mono text-xs text-slate-800">{display(field(item, "changeProposalId", "change_proposal_id"))}</p>
+                                <p className="mt-1 text-[10px] text-slate-600">Status: {display(field(item, "changeProposalStatus", "change_proposal_status"))}</p>
+                                <Link href="/business-model/changes" className="mt-2 inline-block text-xs font-semibold underline">Open change proposals</Link>
+                              </div>
+                            ) : null}
                             {field(item, "submitterResponse", "submitter_response") ? (
                               <div className="mt-3 rounded-lg border border-sky-100 bg-sky-50 p-3">
                                 <p className="text-[10px] font-bold uppercase tracking-wide text-sky-900">Response from CBB reviewer</p>
@@ -1449,6 +1520,17 @@ export default function BusinessModelGovernanceActionsPage() {
                             : currentStatus === "ACKNOWLEDGED" ? ["IN_PROGRESS", "RESOLVED", "DISMISSED"]
                               : currentStatus === "IN_PROGRESS" ? ["RESOLVED", "DISMISSED"] : [];
                           const existing = feedbackReviewDrafts[id];
+                          const linkedProposalId = display(field(item, "changeProposalId", "change_proposal_id"), "");
+                          const subjectType = display(field(item, "subjectType", "subject_type"), "").toUpperCase();
+                          const canCreateProposal = ["ACKNOWLEDGED", "IN_PROGRESS"].includes(currentStatus)
+                            && ["BLUEPRINT", "ENTITY", "RELATION", "PROCESS", "PROCESS_STEP", "RULE", "TERM", "EXCEPTION"].includes(subjectType)
+                            && !linkedProposalId;
+                          const proposalDraft = feedbackProposalDrafts[id] ?? {
+                            proposalType: "CORRECTION_FROM_FEEDBACK",
+                            proposedState: "PROPOSED",
+                            payload: "{}",
+                            reason: "This proposal addresses the reviewed feedback and preserves its source link.",
+                          };
                           const draft = existing ?? {
                             status: currentStatus === "OPEN" ? "ACKNOWLEDGED" : currentStatus === "ACKNOWLEDGED" ? "IN_PROGRESS" : "RESOLVED",
                             reason: "",
@@ -1507,6 +1589,58 @@ export default function BusinessModelGovernanceActionsPage() {
                                   <button type="button" className={SECONDARY} onClick={() => void loadFeedbackReviewHistory(id)} disabled={Boolean(busy)}>View review history</button>
                                 </div>
                               )}
+                              {linkedProposalId ? (
+                                <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                                  <p className="text-[10px] font-bold uppercase tracking-wide text-slate-700">Linked change proposal</p>
+                                  <p className="mt-1 break-all font-mono text-xs text-slate-800">{linkedProposalId}</p>
+                                  <p className="mt-1 text-[10px] text-slate-600">Proposal status: {display(field(item, "changeProposalStatus", "change_proposal_status"))}</p>
+                                  <Link href="/business-model/changes" className="mt-2 inline-block text-xs font-semibold underline">Open change proposals</Link>
+                                </div>
+                              ) : canCreateProposal ? (
+                                <div className="mt-4 rounded-xl border border-blue-100 bg-blue-50/40 p-3">
+                                  <h3 className="text-xs font-bold text-slate-900">Start a governed change proposal</h3>
+                                  <p className="mt-1 text-[10px] leading-4 text-slate-600">This does not change the active blueprint. The proposal remains pending until separately reviewed, evidence-admissible and promoted.</p>
+                                  <div className="mt-3 grid gap-3 md:grid-cols-2">
+                                    <FieldLabel label="Proposal type">
+                                      <input className={FIELD} value={proposalDraft.proposalType} maxLength={100} onChange={(event) => setFeedbackProposalDrafts((current) => ({
+                                        ...current,
+                                        [id]: { ...proposalDraft, proposalType: event.target.value },
+                                      }))} />
+                                    </FieldLabel>
+                                    <FieldLabel label="Proposed evidence state">
+                                      <select className={FIELD} value={proposalDraft.proposedState} onChange={(event) => setFeedbackProposalDrafts((current) => ({
+                                        ...current,
+                                        [id]: { ...proposalDraft, proposedState: event.target.value },
+                                      }))}>
+                                        {["VERIFIED", "INFERRED", "PROPOSED", "CONFLICTING", "STALE"].map((value) => <option key={value} value={value}>{value}</option>)}
+                                      </select>
+                                    </FieldLabel>
+                                    <div className="md:col-span-2">
+                                      <FieldLabel label="Proposed payload (JSON object)">
+                                        <JsonObjectInput value={proposalDraft.payload} onChange={(value) => setFeedbackProposalDrafts((current) => ({
+                                          ...current,
+                                          [id]: { ...proposalDraft, payload: value },
+                                        }))} disabled={Boolean(busy)} />
+                                      </FieldLabel>
+                                    </div>
+                                    <div className="md:col-span-2">
+                                      <FieldLabel label="Proposal rationale (10–2000 characters)">
+                                        <textarea className={FIELD + " min-h-20"} value={proposalDraft.reason} maxLength={2000} onChange={(event) => setFeedbackProposalDrafts((current) => ({
+                                          ...current,
+                                          [id]: { ...proposalDraft, reason: event.target.value },
+                                        }))} />
+                                      </FieldLabel>
+                                    </div>
+                                    <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-2">
+                                      <span className="text-[10px] text-slate-500">Source feedback and target are fixed by the server.</span>
+                                      <button type="button" className={PRIMARY} onClick={() => void createFeedbackChangeProposal(item)}
+                                        disabled={Boolean(busy) || proposalDraft.reason.trim().length < 10 || !proposalDraft.proposalType.trim()}>
+                                        {busy === id + ":feedback-proposal" ? "Creating proposal…" : "Create pending proposal"}
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              ) : null}
                               {feedbackReviewHistory?.id === id ? (
                                 <div className="mt-4 border-t border-slate-100 pt-3">
                                   <h3 className="text-xs font-bold text-slate-900">Append-only review history</h3>

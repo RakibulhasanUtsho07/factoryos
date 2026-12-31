@@ -38,6 +38,9 @@ import {
 import {
   CreateBusinessChangeDto,
 } from './dto/create-business-change.dto';
+import {
+  CreateFeedbackChangeProposalDto,
+} from './dto/create-feedback-change-proposal.dto';
 
 import {
   CreateBusinessFeedbackDto,
@@ -927,6 +930,37 @@ export class CbbController {
         expectedVersion: body.expected_version,
         decisionReason: body.decision_reason,
         submitterResponse: body.submitter_response,
+      },
+    );
+  }
+
+  @Post('feedback/:feedbackId/change-proposal')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('ai.business.review')
+  @RequireFactoryScope()
+  async createFeedbackChangeProposal(
+    @Req() request: FactoryOsRequest,
+    @Param('feedbackId', new ParseUUIDPipe()) feedbackId: string,
+    @Body() body: CreateFeedbackChangeProposalDto,
+  ) {
+    const { userId, tenantId, factoryId } = this.getAuthenticatedFactoryContext(request);
+    const target = await this.cbbChangeService.getFeedbackProposalTarget(
+      tenantId, factoryId, userId, feedbackId,
+    );
+    await this.cbbGovernanceService.assertTargetWriteAccess(
+      { tenantId, factoryId, userId },
+      target.targetType,
+      target.targetId,
+    );
+    return this.cbbChangeService.createChangeProposal(
+      tenantId, factoryId, userId, {
+        targetType: target.targetType,
+        targetId: target.targetId,
+        proposalType: body.proposal_type,
+        proposedState: body.proposed_state ?? null,
+        proposedPayload: body.proposed_payload ?? {},
+        reason: body.reason ?? null,
+        sourceFeedbackId: feedbackId,
       },
     );
   }

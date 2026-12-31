@@ -81,6 +81,7 @@ export interface CbbGovernanceClient {
   listFeedbackReviewInbox(query?: CbbFeedbackReviewInboxQuery): Promise<unknown>;
   getFeedbackReviewHistory(query: CbbFeedbackReviewHistoryQuery): Promise<unknown>;
   decideFeedbackReview(input: CbbDecideFeedbackReviewInput): Promise<unknown>;
+  createFeedbackChangeProposal(input: CbbCreateFeedbackChangeProposalInput): Promise<unknown>;
   getConflictHistory(input: CbbConflictHistoryQuery): Promise<unknown>;
   decideConflict(input: CbbDecideConflictInput): Promise<unknown>;
   scanStaleness(): Promise<unknown>;
@@ -322,6 +323,13 @@ export interface CbbDecideFeedbackReviewInput {
   expectedVersion: number;
   decisionReason: string;
   submitterResponse?: string;
+}
+export interface CbbCreateFeedbackChangeProposalInput {
+  feedbackId: string;
+  proposalType: string;
+  proposedState?: CbbEvidenceState;
+  proposedPayload?: Record<string, unknown>;
+  reason?: string;
 }
 
 export const cbbFeedbackReviewStatuses: readonly CbbFeedbackReviewStatus[];

@@ -692,6 +692,8 @@ jobs:
            psql "postgresql://postgres@127.0.0.1:5432/factoryos_test" -v ON_ERROR_STOP=1 -f migrations/251_cbb_feedback_preservation_attester_separation.sql
            echo "Replaying CBB feedback review workflow index migration 252"
            psql "postgresql://postgres@127.0.0.1:5432/factoryos_test" -v ON_ERROR_STOP=1 -f migrations/252_cbb_feedback_review_decision_workflow.sql
+           echo "Replaying CBB feedback-to-change proposal bridge migration 253"
+           psql "postgresql://postgres@127.0.0.1:5432/factoryos_test" -v ON_ERROR_STOP=1 -f migrations/253_cbb_feedback_change_proposal_bridge.sql
            echo "Applying and verifying least-privilege CBB governance runtime grants"
            psql "postgresql://postgres@127.0.0.1:5432/factoryos_test" -v ON_ERROR_STOP=1 -f scripts/security/grant-cbb-governance-runtime-access.sql
            psql "postgresql://postgres@127.0.0.1:5432/factoryos_test" -v ON_ERROR_STOP=1 -f services/api/test/cbb-evidence-provenance.sql

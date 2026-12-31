@@ -4,6 +4,7 @@ import { Pool } from 'pg';
 import { DatabaseService } from '../database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { CbbChangeService } from './cbb.change.service';
+import { CbbGovernanceService } from './cbb.governance.service';
 
 const postgresDescribe = process.env.TEST_APP_DATABASE_URL && process.env.TEST_ADMIN_DATABASE_URL
   ? describe
@@ -24,6 +25,11 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
   let feedbackId: string;
   let directFeedbackId: string;
   let directSubjectId: string;
+  let proposalBlueprintId: string;
+  let proposalVersionId: string;
+  let proposalFeedbackId: string;
+  let openProposalFeedbackId: string;
+  let readOnlyProposalFeedbackId: string;
 
   beforeAll(async () => {
     adminPool = new Pool({ connectionString: process.env.TEST_ADMIN_DATABASE_URL });
@@ -40,7 +46,9 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
     } as ConfigService;
     database = new DatabaseService(config);
     await database.onModuleInit();
-    service = new CbbChangeService(database, new AuditService(database), {} as never);
+    const auditService = new AuditService(database);
+    const governanceService = new CbbGovernanceService(database, auditService, {} as never);
+    service = new CbbChangeService(database, auditService, {} as never, governanceService);
 
     tenantId = randomUUID();
     factoryId = randomUUID();
@@ -52,6 +60,11 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
     feedbackId = randomUUID();
     directFeedbackId = randomUUID();
     directSubjectId = randomUUID();
+    proposalBlueprintId = randomUUID();
+    proposalVersionId = randomUUID();
+    proposalFeedbackId = randomUUID();
+    openProposalFeedbackId = randomUUID();
+    readOnlyProposalFeedbackId = randomUUID();
 
     await adminPool.query(
       'INSERT INTO tenants (id,slug,name,status,timezone,default_locale) VALUES ($1,$2,$3,\'ACTIVE\',\'Asia/Dhaka\',\'en-BD\')',
@@ -99,13 +112,32 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
       [tenantId, reviewerRoleId, factoryId, reviewerId],
     );
     await adminPool.query(
+      `INSERT INTO business_blueprints (id,tenant_id,factory_id,status)
+       VALUES ($1,$2,$3,'ACTIVE')`,
+      [proposalBlueprintId, tenantId, factoryId],
+    );
+    await adminPool.query(
+      `INSERT INTO business_blueprint_versions
+       (id,tenant_id,factory_id,blueprint_id,version,status,created_by)
+       VALUES ($1,$2,$3,$4,1,'ACTIVE',$5)`,
+      [proposalVersionId, tenantId, factoryId, proposalBlueprintId, reviewerId],
+    );
+    await adminPool.query(
+      'UPDATE business_blueprints SET current_version_id=$1 WHERE id=$2 AND tenant_id=$3 AND factory_id=$4',
+      [proposalVersionId, proposalBlueprintId, tenantId, factoryId],
+    );
+    await adminPool.query(
       `INSERT INTO business_feedback
        (id,tenant_id,factory_id,subject_type,subject_id,feedback_type,payload_json,created_by)
        VALUES
        ($1,$2,$3,'ENTITY',$4,'INCORRECT', '{"note":"Incorrect entity name"}'::jsonb,$5),
-       ($6,$2,$3,'ENTITY',$7,'DIRECT_SQL', '{"note":"Direct SQL transition fixture"}'::jsonb,$5)`,
+       ($6,$2,$3,'ENTITY',$7,'DIRECT_SQL', '{"note":"Direct SQL transition fixture"}'::jsonb,$5),
+       ($8,$2,$3,'BLUEPRINT',$9,'CORRECTION', '{"note":"Reviewed blueprint correction"}'::jsonb,$5),
+       ($10,$2,$3,'BLUEPRINT',$9,'CORRECTION', '{"note":"Open blueprint feedback"}'::jsonb,$5),
+       ($11,$2,$3,'BLUEPRINT',$9,'CORRECTION', '{"note":"Read-only ACL feedback"}'::jsonb,$5)`,
       [feedbackId, tenantId, factoryId, feedbackSubjectId, submitterId,
-        directFeedbackId, directSubjectId],
+        directFeedbackId, directSubjectId, proposalFeedbackId, proposalBlueprintId,
+        openProposalFeedbackId, readOnlyProposalFeedbackId],
     );
   }, 60000);
 
@@ -115,8 +147,16 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
         await adminPool.query('ALTER TABLE audit_events DISABLE TRIGGER cbb_feedback_review_event_append_only');
         await adminPool.query('ALTER TABLE audit_events DISABLE TRIGGER cbb_feedback_review_event_insert_guard');
         await adminPool.query('ALTER TABLE business_feedback DISABLE TRIGGER business_feedback_append_only');
+        // The fixture owns one disposable blueprint snapshot. Disable only its
+        // immutable-version trigger during teardown; production immutability is
+        // untouched and the trigger is restored even when cleanup fails.
+        await adminPool.query('ALTER TABLE business_blueprint_versions DISABLE TRIGGER business_blueprint_versions_immutable_version');
         try {
           await adminPool.query('DELETE FROM audit_events WHERE tenant_id=$1', [tenantId]);
+          await adminPool.query('DELETE FROM business_change_proposals WHERE tenant_id=$1', [tenantId]);
+          // Keep ACL history append-only; remove the live fixture grant before its target is deleted.
+          await adminPool.query('DELETE FROM business_acl WHERE tenant_id=$1 AND factory_id=$2', [tenantId, factoryId]);
+          await adminPool.query('DELETE FROM business_blueprints WHERE tenant_id=$1', [tenantId]);
           await adminPool.query('DELETE FROM business_feedback WHERE tenant_id=$1', [tenantId]);
           await adminPool.query('DELETE FROM user_roles WHERE membership_id IN (SELECT id FROM tenant_memberships WHERE tenant_id=$1)', [tenantId]);
           await adminPool.query('DELETE FROM role_permissions WHERE role_id=$1', [reviewerRoleId]);
@@ -135,6 +175,7 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
           await adminPool.query('ALTER TABLE audit_events ENABLE TRIGGER cbb_feedback_review_event_insert_guard');
           await adminPool.query('ALTER TABLE audit_events ENABLE TRIGGER cbb_feedback_review_event_append_only');
           await adminPool.query('ALTER TABLE business_feedback ENABLE TRIGGER business_feedback_append_only');
+          await adminPool.query('ALTER TABLE business_blueprint_versions ENABLE TRIGGER business_blueprint_versions_immutable_version');
         }
       }
     } finally {
@@ -229,6 +270,207 @@ postgresDescribe('CBB feedback review workflow (PostgreSQL RLS integration)', ()
         decisionReason: 'Terminal review states cannot be reopened.',
       },
     )).rejects.toThrow('Feedback review cannot transition');
+  }, 30000);
+
+  it('creates one immutable feedback-linked proposal and blocks premature feedback closure and direct SQL bypass', async () => {
+    await expect(service.getFeedbackProposalTarget(
+      tenantId, factoryId, reviewerId, proposalFeedbackId,
+    )).rejects.toThrow('Feedback must be ACKNOWLEDGED or IN_PROGRESS');
+
+    await service.decideBusinessFeedbackReview(
+      tenantId, factoryId, reviewerId, proposalFeedbackId,
+      {
+        reviewStatus: 'ACKNOWLEDGED',
+        expectedVersion: 0,
+        decisionReason: 'The reported blueprint correction is valid and needs a governed proposal.',
+        submitterResponse: 'Your blueprint correction was acknowledged for controlled change review.',
+      },
+    );
+
+    const target = await service.getFeedbackProposalTarget(
+      tenantId, factoryId, reviewerId, proposalFeedbackId,
+    );
+    expect(target).toEqual({
+      feedbackId: proposalFeedbackId,
+      targetType: 'BLUEPRINT',
+      targetId: proposalBlueprintId,
+    });
+
+    const proposal = await service.createChangeProposal(
+      tenantId, factoryId, reviewerId,
+      {
+        targetType: 'BLUEPRINT',
+        targetId: proposalBlueprintId,
+        proposalType: 'CORRECTION_FROM_FEEDBACK',
+        proposedState: 'PROPOSED',
+        proposedPayload: { correction: 'Review the blueprint source definition.' },
+        reason: 'Apply the reviewed feedback through the normal evidence-gated proposal workflow.',
+        sourceFeedbackId: proposalFeedbackId,
+      },
+    );
+    expect(proposal).toEqual(expect.objectContaining({
+      sourceFeedbackId: proposalFeedbackId,
+      targetType: 'BLUEPRINT',
+      targetId: proposalBlueprintId,
+      status: 'PENDING',
+    }));
+
+    const ownHistory = await service.listOwnFeedback(tenantId, factoryId, submitterId, {
+      feedbackType: 'CORRECTION',
+    });
+    expect(ownHistory.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: proposalFeedbackId,
+        reviewStatus: 'ACKNOWLEDGED',
+        changeProposalId: proposal.id,
+        changeProposalStatus: 'PENDING',
+      }),
+    ]));
+
+    const inbox = await service.listFeedbackReviewInbox(
+      tenantId, factoryId, reviewerId, { status: 'ACKNOWLEDGED' },
+    );
+    expect(inbox.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: proposalFeedbackId,
+        changeProposalId: proposal.id,
+        changeProposalStatus: 'PENDING',
+      }),
+    ]));
+
+    const original = await adminPool.query(
+      `SELECT subject_type,subject_id::text AS subject_id,feedback_type,payload_json,created_by::text AS created_by
+       FROM business_feedback WHERE id=$1 AND tenant_id=$2 AND factory_id=$3`,
+      [proposalFeedbackId, tenantId, factoryId],
+    );
+    expect(original.rows[0]).toEqual({
+      subject_type: 'BLUEPRINT',
+      subject_id: proposalBlueprintId,
+      feedback_type: 'CORRECTION',
+      payload_json: { note: 'Reviewed blueprint correction' },
+      created_by: submitterId,
+    });
+
+    await expect(service.createChangeProposal(
+      tenantId, factoryId, reviewerId,
+      {
+        targetType: 'BLUEPRINT',
+        targetId: proposalBlueprintId,
+        proposalType: 'DUPLICATE_FROM_FEEDBACK',
+        proposedState: 'PROPOSED',
+        proposedPayload: {},
+        reason: 'A second proposal from the same feedback must be rejected.',
+        sourceFeedbackId: proposalFeedbackId,
+      },
+    )).rejects.toThrow('This feedback already has a linked change proposal');
+
+    await expect(service.decideBusinessFeedbackReview(
+      tenantId, factoryId, reviewerId, proposalFeedbackId,
+      {
+        reviewStatus: 'RESOLVED',
+        expectedVersion: 1,
+        decisionReason: 'Cannot resolve while its linked change proposal remains pending.',
+        submitterResponse: 'This feedback cannot close until its linked change proposal is completed.',
+      },
+    )).rejects.toThrow('CBB_FEEDBACK_CANNOT_CLOSE_BEFORE_LINKED_PROPOSAL_IS_PROMOTED_OR_REJECTED');
+
+    await expect(database.transaction(async (client) => {
+      await client.query(
+        `INSERT INTO business_change_proposals
+         (tenant_id,factory_id,blueprint_id,source_version_id,target_type,target_id,proposal_type,
+          proposed_state,proposed_payload,status,reason,requested_by,source_feedback_id)
+         VALUES ($1,$2,$3,$4,'BLUEPRINT',$5,'DIRECT_SQL_BYPASS','PROPOSED','{}'::jsonb,
+          'PENDING','Direct SQL bypass test must fail closed.',$6,$7)`,
+        [tenantId, factoryId, proposalBlueprintId, proposalVersionId,
+          proposalBlueprintId, reviewerId, openProposalFeedbackId],
+      );
+    }, { tenantId, userId: reviewerId })).rejects.toThrow(
+      'CBB_FEEDBACK_CHANGE_PROPOSAL_REQUIRES_ACKNOWLEDGED_OR_IN_PROGRESS_FEEDBACK',
+    );
+
+    await expect(database.transaction(async (client) => {
+      await client.query(
+        "SELECT set_config('app.business_feedback_erasure_request_id',$1,true)",
+        [randomUUID()],
+      );
+      await client.query(
+        'UPDATE business_change_proposals SET source_feedback_id=NULL WHERE id=$1',
+        [proposal.id],
+      );
+    }, { tenantId, userId: reviewerId })).rejects.toThrow(
+      'CBB_FEEDBACK_CHANGE_PROPOSAL_ERASURE_CONTEXT_INVALID',
+    );
+
+    await expect(adminPool.query(
+      "UPDATE business_change_proposals SET source_feedback_digest=repeat('0',64) WHERE id=$1",
+      [proposal.id],
+    )).rejects.toThrow('CBB_FEEDBACK_CHANGE_PROPOSAL_ERASURE_TOMBSTONE_IS_IMMUTABLE');
+
+    const linkIntegrity = await adminPool.query(
+      `SELECT source_feedback_id::text AS source_feedback_id,
+              source_feedback_digest,
+              encode(sha256(convert_to(source_feedback_id::text, 'UTF8')), 'hex') AS expected_digest,
+              source_feedback_erased_at,
+              source_feedback_erasure_request_id
+       FROM business_change_proposals WHERE id=$1`,
+      [proposal.id],
+    );
+    expect(linkIntegrity.rows[0]).toEqual(expect.objectContaining({
+      source_feedback_id: proposalFeedbackId,
+      expected_digest: linkIntegrity.rows[0].source_feedback_digest,
+      source_feedback_erased_at: null,
+      source_feedback_erasure_request_id: null,
+    }));
+
+    await service.decideBusinessFeedbackReview(
+      tenantId, factoryId, reviewerId, readOnlyProposalFeedbackId,
+      {
+        reviewStatus: 'ACKNOWLEDGED',
+        expectedVersion: 0,
+        decisionReason: 'This feedback is acknowledged but its target is read-only for this reviewer.',
+        submitterResponse: 'The feedback was acknowledged; target access does not permit a governed proposal.',
+      },
+    );
+    await adminPool.query(
+      `INSERT INTO business_acl
+       (tenant_id,factory_id,role_id,target_type,target_id,field_name,access_level,created_by)
+       VALUES ($1,$2,$3,'BLUEPRINT',$4,NULL,'READ',$5)`,
+      [tenantId, factoryId, reviewerRoleId, proposalBlueprintId, reviewerId],
+    );
+
+    await expect(service.createChangeProposal(
+      tenantId, factoryId, reviewerId,
+      {
+        targetType: 'BLUEPRINT',
+        targetId: proposalBlueprintId,
+        proposalType: 'READ_ONLY_TARGET_PROPOSAL',
+        proposedState: 'PROPOSED',
+        proposedPayload: {},
+        reason: 'A read-only target must reject the proposal in the same transaction.',
+        sourceFeedbackId: readOnlyProposalFeedbackId,
+      },
+    )).rejects.toThrow('CBB target is read-only or restricted for this role');
+
+    await expect(database.transaction(async (client) => {
+      await client.query(
+        `INSERT INTO business_change_proposals
+         (tenant_id,factory_id,blueprint_id,source_version_id,target_type,target_id,proposal_type,
+          proposed_state,proposed_payload,status,reason,requested_by,source_feedback_id)
+         VALUES ($1,$2,$3,$4,'BLUEPRINT',$5,'READ_ONLY_DIRECT_SQL','PROPOSED','{}'::jsonb,
+          'PENDING','The database must independently enforce target write ACL.',$6,$7)`,
+        [tenantId, factoryId, proposalBlueprintId, proposalVersionId,
+          proposalBlueprintId, reviewerId, readOnlyProposalFeedbackId],
+      );
+    }, { tenantId, userId: reviewerId })).rejects.toThrow(
+      'CBB_FEEDBACK_CHANGE_PROPOSAL_TARGET_WRITE_ACCESS_REQUIRED',
+    );
+
+    const deniedProposal = await adminPool.query(
+      `SELECT COUNT(*)::int AS count FROM business_change_proposals
+       WHERE tenant_id=$1 AND factory_id=$2 AND source_feedback_id=$3`,
+      [tenantId, factoryId, readOnlyProposalFeedbackId],
+    );
+    expect(deniedProposal.rows[0]?.count).toBe(0);
   }, 30000);
 
   it('blocks a direct audit decision when the actor has no ai.business.review permission', async () => {

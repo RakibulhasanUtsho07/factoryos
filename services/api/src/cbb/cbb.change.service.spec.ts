@@ -107,6 +107,10 @@ const evidenceAdmissibilityService = {
   assertNoOpenConflict: jest.fn(async () => undefined),
 };
 
+const cbbGovernanceService = {
+  assertTargetWriteAccessInTransaction: jest.fn(async () => undefined),
+};
+
 describe(
   'CbbChangeService',
   () => {
@@ -150,6 +154,7 @@ describe(
             database as never,
             auditService as never,
             evidenceAdmissibilityService as never,
+            cbbGovernanceService as never,
           );
       },
     );
@@ -974,6 +979,8 @@ describe(
             reviewStatus: 'OPEN',
             reviewVersion: 0,
             submitterResponse: null,
+            changeProposalId: null,
+            changeProposalStatus: null,
           }],
           total: 2,
           limit: 1,
