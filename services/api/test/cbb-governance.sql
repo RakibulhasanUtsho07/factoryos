@@ -156,27 +156,53 @@ BEGIN
     SELECT 1 FROM information_schema.columns
     WHERE table_schema='public' AND table_name='business_change_proposals'
       AND column_name='supersedes_proposal_id' AND data_type='uuid'
-  ) OR NOT EXISTS (
+  ) THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_REPLACEMENT_COLUMN_MISSING';
+  END IF;
+
+  IF NOT EXISTS (
     SELECT 1 FROM pg_constraint c
     WHERE c.conrelid='public.business_change_proposals'::regclass
       AND c.conname='fk_business_change_proposals_supersedes_proposal'
       AND c.contype='f' AND c.confdeltype='a' AND c.condeferrable AND c.condeferred
-  ) OR position('status' IN pg_get_indexdef('public.uq_business_change_proposals_source_feedback'::regclass))=0
-     OR position('CANCELLED' IN pg_get_expr((SELECT i.indpred FROM pg_index i WHERE i.indexrelid='public.uq_business_change_proposals_source_feedback'::regclass), 'public.business_change_proposals'::regclass))=0
-     OR position('CBB_FEEDBACK_PROPOSAL_REPLACEMENT_PREDECESSOR_INVALID'
+  ) THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_REPLACEMENT_DEFERRED_FK_MISSING';
+  END IF;
+
+  IF position('status' IN pg_get_indexdef('public.uq_business_change_proposals_source_feedback'::regclass))=0
+     OR position('CANCELLED' IN pg_get_expr((SELECT i.indpred FROM pg_index i WHERE i.indexrelid='public.uq_business_change_proposals_source_feedback'::regclass), 'public.business_change_proposals'::regclass))=0 THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_REPLACEMENT_ACTIVE_UNIQUE_INDEX_INVALID';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_class WHERE oid='public.uq_business_change_proposals_supersedes_proposal'::regclass
+  ) OR position('supersedes_proposal_id'
+        IN pg_get_indexdef('public.uq_business_change_proposals_supersedes_proposal'::regclass))=0 THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_REPLACEMENT_SUCCESSOR_INDEX_MISSING';
+  END IF;
+
+  IF position('CBB_FEEDBACK_PROPOSAL_REPLACEMENT_PREDECESSOR_INVALID'
         IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_replacement()'::regprocedure))=0
      OR position('CBB_FEEDBACK_PROPOSAL_REPLACEMENT_REFERENCE_REQUIRED'
         IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_replacement()'::regprocedure))=0
      OR position('CBB_FEEDBACK_PROPOSAL_REPLACEMENT_LINEAGE_IS_IMMUTABLE'
-        IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_replacement()'::regprocedure))=0
-     OR position('successor.supersedes_proposal_id=cp.id'
-        IN regexp_replace(pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_replacement()'::regprocedure), '[[:space:]]+', '', 'g'))=0
-     OR position('successor.supersedes_proposal_id=cp.id'
-        IN regexp_replace(pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_close()'::regprocedure), '[[:space:]]+', '', 'g'))=0
-     OR position('supersedes_proposal_id'
-        IN pg_get_indexdef('public.uq_business_change_proposals_supersedes_proposal'::regclass))=0 THEN
-    RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_REPLACEMENT_SCHEMA_OR_GUARD_MISSING';
+        IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_replacement()'::regprocedure))=0 THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_REPLACEMENT_TRIGGER_STATE_GUARD_MISSING';
   END IF;
+
+  IF position('supersedes_proposal_id'
+        IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_replacement()'::regprocedure))=0
+     OR position('NOT EXISTS'
+        IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_replacement()'::regprocedure))=0 THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_REPLACEMENT_TRIGGER_LINEAGE_TIP_GUARD_MISSING';
+  END IF;
+
+  IF position('CBB_FEEDBACK_CANNOT_CLOSE_BEFORE_LATEST_LINKED_PROPOSAL_IS_PROMOTED_REJECTED_OR_CANCELLED'
+        IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_close()'::regprocedure))=0
+     OR position('supersedes_proposal_id'
+        IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_close()'::regprocedure))=0 THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_CLOSE_LATEST_LINEAGE_GUARD_MISSING';
+  END IF;;
 
   IF position('CBB_FEEDBACK_CHANGE_PROPOSAL_TARGET_MUST_MATCH_FEEDBACK_SUBJECT'
       IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_change_proposal_origin()'::regprocedure)) = 0
