@@ -775,6 +775,34 @@ describe(
       },
     );
 
+    it(
+      'blocks first promotion after source feedback erasure while leaving audit and blueprint untouched',
+      async () => {
+        queryMock.mockResolvedValueOnce({
+          rows: [{
+            id:proposalId,tenant_id:tenantId,factory_id:factoryId,blueprint_id:blueprintId,
+            source_version_id:sourceVersionId,source_feedback_erased_at:'2026-12-31T12:00:00.000Z',
+            promoted_version_id:null,promoted_at:null,target_type:'ENTITY',target_id:entityId,
+            proposal_type:'CORRECTION',proposed_state:'PROPOSED',proposed_payload:{},
+            status:'APPROVED',reason:'Approved feedback correction',requested_by:userId,
+            decided_by:userId,requested_at:'2026-12-31T10:00:00.000Z',
+            decided_at:'2026-12-31T11:00:00.000Z',decision_reason:'Accepted before erasure',
+          }],
+        });
+
+        await expect(service.promoteApprovedChange(
+          tenantId,factoryId,userId,proposalId,
+        )).rejects.toThrow(
+          'Business change proposal cannot be promoted because its originating feedback has been erased',
+        );
+
+        expect(queryMock).toHaveBeenCalledTimes(1);
+        expect(evidenceAdmissibilityService.assertCurrentAcceptedSupportingEvidence).not.toHaveBeenCalled();
+        expect(evidenceAdmissibilityService.assertNoOpenConflict).not.toHaveBeenCalled();
+        expect(auditRecordMock).not.toHaveBeenCalled();
+      },
+    );
+
     // ==========================================================
     // STALE PROPOSAL
     // ==========================================================
@@ -1129,7 +1157,7 @@ describe(
     // ==========================================================
 
     it(
-      'returns the existing promoted version on replay',
+      'preserves an already completed promotion receipt when source feedback is later erased',
       async () => {
         queryMock
           .mockResolvedValueOnce({
@@ -1149,6 +1177,9 @@ describe(
 
                 source_version_id:
                   sourceVersionId,
+
+                source_feedback_erased_at:
+                  '2026-12-31T12:00:00.000Z',
 
                 promoted_version_id:
                   promotedVersionId,
