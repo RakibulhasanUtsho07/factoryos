@@ -65,7 +65,7 @@ interface PromotionProposalRow
 
   factory_id: string;
 
-  source_feedback_erased_at: string | null;
+  source_feedback_erased_at?: string | null;
 
   blueprint_id: string;
 
