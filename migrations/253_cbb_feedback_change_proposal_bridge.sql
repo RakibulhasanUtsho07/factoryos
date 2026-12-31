@@ -6,24 +6,53 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_business_feedback_id_scope
   ON public.business_feedback (id, tenant_id, factory_id);
 
 ALTER TABLE public.business_change_proposals
-  ADD COLUMN IF NOT EXISTS source_feedback_id UUID;
+  ADD COLUMN IF NOT EXISTS source_feedback_id UUID,
+  ADD COLUMN IF NOT EXISTS source_feedback_digest CHAR(64),
+  ADD COLUMN IF NOT EXISTS source_feedback_erased_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS source_feedback_erasure_request_id UUID;
 
-DO $$
+-- The feedback UUID is stored only as a live FK while the feedback exists.
+-- Approved erasure detaches that FK and retains a SHA-256 tombstone instead
+-- of preserving the deleted feedback identifier or its content.
+ALTER TABLE public.business_change_proposals
+  DROP CONSTRAINT IF EXISTS fk_business_change_proposals_source_feedback_scope;
+
+DO $
 BEGIN
   IF NOT EXISTS (
     SELECT 1
     FROM pg_constraint
     WHERE conrelid = 'public.business_change_proposals'::regclass
-      AND conname = 'fk_business_change_proposals_source_feedback_scope'
+      AND conname = 'fk_business_change_proposals_source_feedback'
   ) THEN
     ALTER TABLE public.business_change_proposals
-      ADD CONSTRAINT fk_business_change_proposals_source_feedback_scope
-      FOREIGN KEY (source_feedback_id, tenant_id, factory_id)
-      REFERENCES public.business_feedback (id, tenant_id, factory_id)
-      ON DELETE RESTRICT;
+      ADD CONSTRAINT fk_business_change_proposals_source_feedback
+      FOREIGN KEY (source_feedback_id)
+      REFERENCES public.business_feedback (id)
+      ON DELETE SET NULL;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_constraint
+    WHERE conrelid = 'public.business_change_proposals'::regclass
+      AND conname = 'chk_business_change_proposals_feedback_source_tombstone'
+  ) THEN
+    ALTER TABLE public.business_change_proposals
+      ADD CONSTRAINT chk_business_change_proposals_feedback_source_tombstone
+      CHECK (
+        (source_feedback_id IS NULL AND source_feedback_digest IS NULL
+          AND source_feedback_erased_at IS NULL AND source_feedback_erasure_request_id IS NULL)
+        OR
+        (source_feedback_id IS NOT NULL AND source_feedback_digest IS NOT NULL
+          AND source_feedback_erased_at IS NULL AND source_feedback_erasure_request_id IS NULL)
+        OR
+        (source_feedback_id IS NULL AND source_feedback_digest IS NOT NULL
+          AND source_feedback_erased_at IS NOT NULL AND source_feedback_erasure_request_id IS NOT NULL)
+      );
   END IF;
 END
-$$;
+$;
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_business_change_proposals_source_feedback
   ON public.business_change_proposals (tenant_id, factory_id, source_feedback_id)
@@ -44,18 +73,135 @@ DECLARE
   v_created_by uuid;
   v_review_status text := 'OPEN';
   v_current_version_id uuid;
+  v_request_id text;
+  v_actor_user_id text;
+  v_request_context_ok boolean := false;
+  v_erasure_request_ok boolean := false;
+  v_preserved_export_ok boolean := false;
+  v_preservation_attestation_ok boolean := false;
+  v_no_active_business_hold boolean := false;
 BEGIN
   IF TG_OP = 'UPDATE' THEN
     IF NEW.source_feedback_id IS DISTINCT FROM OLD.source_feedback_id THEN
+      IF OLD.source_feedback_id IS NOT NULL AND NEW.source_feedback_id IS NULL THEN
+        v_request_id := nullif(current_setting('app.business_feedback_erasure_request_id', true), '');
+        v_actor_user_id := nullif(current_setting('app.user_id', true), '');
+        v_request_context_ok :=
+          v_request_id IS NOT NULL
+          AND v_actor_user_id IS NOT NULL
+          AND nullif(current_setting('app.tenant_id', true), '') = OLD.tenant_id::text;
+
+        IF v_request_context_ok THEN
+          SELECT EXISTS (
+            SELECT 1
+            FROM public.saas_tenant_data_erasure_requests er
+            WHERE er.tenant_id = OLD.tenant_id
+              AND er.request_id::text = v_request_id
+              AND er.status = 'EXECUTING'
+              AND er.categories @> '["BUSINESS_DATA"]'::jsonb
+              AND er.execution_started_by_user_id::text = v_actor_user_id
+              AND er.requested_by_user_id <> er.execution_started_by_user_id
+              AND er.reviewed_by_user_id IS NOT NULL
+              AND er.reviewed_by_user_id <> er.requested_by_user_id
+              AND er.reviewed_by_user_id <> er.execution_started_by_user_id
+              AND er.reviewed_at IS NOT NULL
+          ) INTO v_erasure_request_ok;
+
+          IF v_erasure_request_ok THEN
+            SELECT EXISTS (
+              SELECT 1
+              FROM public.saas_tenant_data_transfers t
+              JOIN public.saas_tenant_data_erasure_requests er
+                ON er.tenant_id = t.tenant_id
+               AND er.export_transfer_id = t.transfer_id
+               AND er.export_transfer_version = t.version
+              WHERE er.tenant_id = OLD.tenant_id
+                AND er.request_id::text = v_request_id
+                AND t.operation_type = 'EXPORT'
+                AND t.status = 'COMPLETED'
+                AND t.source_bundle_reference IS NOT NULL
+                AND t.source_bundle_digest = er.export_bundle_digest
+            ) INTO v_preserved_export_ok;
+
+            SELECT EXISTS (
+              SELECT 1
+              FROM public.saas_tenant_data_export_preservation_attestations pa
+              JOIN public.saas_tenant_data_erasure_requests er
+                ON er.tenant_id = pa.tenant_id
+               AND er.export_transfer_id = pa.transfer_id
+               AND er.export_transfer_version = pa.transfer_version
+               AND er.export_bundle_digest = pa.bundle_digest
+              WHERE er.tenant_id = OLD.tenant_id
+                AND er.request_id::text = v_request_id
+                AND pa.verified_by_user_id <> er.requested_by_user_id
+                AND pa.verified_by_user_id <> er.reviewed_by_user_id
+                AND pa.verified_by_user_id <> er.execution_started_by_user_id
+            ) INTO v_preservation_attestation_ok;
+
+            SELECT NOT EXISTS (
+              SELECT 1
+              FROM public.saas_tenant_data_legal_holds h
+              WHERE h.tenant_id = OLD.tenant_id
+                AND h.status = 'ACTIVE'
+                AND h.categories @> '["BUSINESS_DATA"]'::jsonb
+            ) INTO v_no_active_business_hold;
+          END IF;
+        END IF;
+
+        IF NOT (v_request_context_ok AND v_erasure_request_ok
+          AND v_preserved_export_ok AND v_preservation_attestation_ok
+          AND v_no_active_business_hold) THEN
+          RAISE EXCEPTION 'CBB_FEEDBACK_CHANGE_PROPOSAL_ERASURE_CONTEXT_INVALID'
+            USING ERRCODE = '42501';
+        END IF;
+
+        IF OLD.source_feedback_digest IS NULL
+           OR OLD.source_feedback_digest <> encode(sha256(convert_to(OLD.source_feedback_id::text, 'UTF8')), 'hex')
+           OR OLD.source_feedback_erased_at IS NOT NULL
+           OR OLD.source_feedback_erasure_request_id IS NOT NULL
+           OR NEW.source_feedback_digest IS DISTINCT FROM OLD.source_feedback_digest
+           OR NEW.source_feedback_erased_at IS DISTINCT FROM OLD.source_feedback_erased_at
+           OR NEW.source_feedback_erasure_request_id IS DISTINCT FROM OLD.source_feedback_erasure_request_id THEN
+          RAISE EXCEPTION 'CBB_FEEDBACK_CHANGE_PROPOSAL_ERASURE_TOMBSTONE_INVALID'
+            USING ERRCODE = '55000';
+        END IF;
+
+        NEW.source_feedback_erased_at := clock_timestamp();
+        NEW.source_feedback_erasure_request_id := v_request_id::uuid;
+        RETURN NEW;
+      END IF;
+
       RAISE EXCEPTION 'CBB_FEEDBACK_CHANGE_PROPOSAL_ORIGIN_IS_IMMUTABLE'
+        USING ERRCODE = '55000';
+    END IF;
+
+    IF NEW.source_feedback_digest IS DISTINCT FROM OLD.source_feedback_digest
+       OR NEW.source_feedback_erased_at IS DISTINCT FROM OLD.source_feedback_erased_at
+       OR NEW.source_feedback_erasure_request_id IS DISTINCT FROM OLD.source_feedback_erasure_request_id THEN
+      RAISE EXCEPTION 'CBB_FEEDBACK_CHANGE_PROPOSAL_ERASURE_TOMBSTONE_IS_IMMUTABLE'
         USING ERRCODE = '55000';
     END IF;
     RETURN NEW;
   END IF;
 
   IF NEW.source_feedback_id IS NULL THEN
+    IF NEW.source_feedback_digest IS NOT NULL
+       OR NEW.source_feedback_erased_at IS NOT NULL
+       OR NEW.source_feedback_erasure_request_id IS NOT NULL THEN
+      RAISE EXCEPTION 'CBB_FEEDBACK_CHANGE_PROPOSAL_ERASURE_TOMBSTONE_INVALID'
+        USING ERRCODE = '55000';
+    END IF;
     RETURN NEW;
   END IF;
+
+  IF NEW.source_feedback_digest IS NOT NULL
+     AND NEW.source_feedback_digest <> encode(sha256(convert_to(NEW.source_feedback_id::text, 'UTF8')), 'hex') THEN
+    RAISE EXCEPTION 'CBB_FEEDBACK_CHANGE_PROPOSAL_SOURCE_DIGEST_INVALID'
+      USING ERRCODE = '23514';
+  END IF;
+  NEW.source_feedback_digest := encode(sha256(convert_to(NEW.source_feedback_id::text, 'UTF8')), 'hex');
+  NEW.source_feedback_erased_at := NULL;
+  NEW.source_feedback_erasure_request_id := NULL;
 
   IF NEW.tenant_id IS NULL OR NEW.factory_id IS NULL
      OR NEW.requested_by IS NULL OR NEW.source_version_id IS NULL
@@ -224,11 +370,17 @@ FOR EACH ROW
 EXECUTE FUNCTION public.factoryos_guard_cbb_feedback_proposal_close();
 
 COMMENT ON COLUMN public.business_change_proposals.source_feedback_id IS
-  'Immutable, tenant/factory-scoped source feedback identity; only ACKNOWLEDGED or IN_PROGRESS feedback may originate one proposal.';
+  'Live tenant/factory-scoped feedback foreign key; it is cleared only by the reviewed BUSINESS_DATA erasure adapter.';
+COMMENT ON COLUMN public.business_change_proposals.source_feedback_digest IS
+  'SHA-256 tombstone of the originating feedback UUID, retained after approved feedback erasure without retaining the source UUID or content.';
+COMMENT ON COLUMN public.business_change_proposals.source_feedback_erased_at IS
+  'Timestamp when the reviewed tenant BUSINESS_DATA erasure adapter detached the live feedback link.';
+COMMENT ON COLUMN public.business_change_proposals.source_feedback_erasure_request_id IS
+  'Reviewed tenant erasure request that authorized feedback-link detachment.';
 COMMENT ON INDEX public.uq_business_change_proposals_source_feedback IS
   'Guarantees at most one change proposal for a source feedback record in its tenant/factory.';
 COMMENT ON FUNCTION public.factoryos_guard_cbb_feedback_change_proposal_origin() IS
-  'Enforces immutable source feedback linkage, feedback review state, self-review separation, exact target binding, reviewer permission and current blueprint version.';
+  'Enforces write-once source feedback linkage, approved-erasure-only SHA-256 tombstoning, feedback review state, self-review separation, exact target binding, reviewer permission and current blueprint version.';
 COMMENT ON FUNCTION public.factoryos_guard_cbb_feedback_proposal_close() IS
   'Prevents linked feedback from being RESOLVED or DISMISSED while its change proposal is pending or approved but not yet promoted.';
 
