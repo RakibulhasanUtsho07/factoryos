@@ -53,6 +53,8 @@ interface ChangeProposalRow
 
   supersedes_proposal_id?: string | null;
 
+  source_feedback_erased_at?: string | null;
+
   blueprint_id: string;
 
   source_version_id:
@@ -735,6 +737,8 @@ export class CbbChangeService {
 
           cp.supersedes_proposal_id::text AS supersedes_proposal_id,
 
+          cp.source_feedback_erased_at::text AS source_feedback_erased_at,
+
           cp.blueprint_id::text
             AS blueprint_id,
 
@@ -891,6 +895,7 @@ export class CbbChangeService {
       const selected = await client.query<ChangeProposalRow>(
         `SELECT id::text AS id,tenant_id::text AS tenant_id,factory_id::text AS factory_id,
            source_feedback_id::text AS source_feedback_id,supersedes_proposal_id::text AS supersedes_proposal_id,
+           source_feedback_erased_at::text AS source_feedback_erased_at,
            blueprint_id::text AS blueprint_id,
            source_version_id::text AS source_version_id,promoted_version_id::text AS promoted_version_id,
            promoted_at::text AS promoted_at,target_type,target_id::text AS target_id,proposal_type,
@@ -1820,6 +1825,7 @@ export class CbbChangeService {
             const pendingResult = await client.query<ChangeProposalRow>(
               `SELECT id::text AS id,source_feedback_id::text AS source_feedback_id,
                   supersedes_proposal_id::text AS supersedes_proposal_id,
+                  source_feedback_erased_at::text AS source_feedback_erased_at,
                   blueprint_id::text AS blueprint_id,source_version_id::text AS source_version_id,target_type,
                   target_id::text AS target_id,proposed_state,proposed_payload,status
                FROM business_change_proposals
@@ -1831,6 +1837,11 @@ export class CbbChangeService {
             if (!pending) throw new NotFoundException('Business change proposal not found for this factory');
             if (pending.status !== 'PENDING') {
               throw new ConflictException(`Business change proposal is already ${String(pending.status).toLowerCase()}`);
+            }
+            if (pending.source_feedback_erased_at) {
+              throw new ConflictException(
+                'Business change proposal cannot be approved because its originating feedback has been erased',
+              );
             }
             const payload = pending.proposed_payload ?? {};
             const requestedState = String(pending.proposed_state ?? payload.state ?? '').trim().toUpperCase();
@@ -1867,6 +1878,7 @@ export class CbbChangeService {
           factory_id::text AS factory_id,
           source_feedback_id::text AS source_feedback_id,
           supersedes_proposal_id::text AS supersedes_proposal_id,
+          source_feedback_erased_at::text AS source_feedback_erased_at,
           blueprint_id::text AS blueprint_id,
           source_version_id::text AS source_version_id,
           promoted_version_id::text AS promoted_version_id,
@@ -1896,6 +1908,7 @@ export class CbbChangeService {
           factory_id::text AS factory_id,
           source_feedback_id::text AS source_feedback_id,
           supersedes_proposal_id::text AS supersedes_proposal_id,
+          source_feedback_erased_at::text AS source_feedback_erased_at,
           blueprint_id::text AS blueprint_id,
           source_version_id::text AS source_version_id,
           promoted_version_id::text AS promoted_version_id,
@@ -2437,6 +2450,9 @@ export class CbbChangeService {
 
       supersedesProposalId:
         row.supersedes_proposal_id ?? null,
+
+      sourceFeedbackErasedAt:
+        row.source_feedback_erased_at ?? null,
 
       blueprintId:
         row.blueprint_id,
