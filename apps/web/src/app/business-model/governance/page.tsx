@@ -732,7 +732,6 @@ export default function BusinessModelGovernanceActionsPage() {
         return next;
       });
       await loadFeedbackReviewInbox(0);
-      await loadFeedbackHistory(0);
     }
   }
 
