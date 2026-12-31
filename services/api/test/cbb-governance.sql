@@ -170,9 +170,9 @@ BEGIN
      OR position('CBB_FEEDBACK_PROPOSAL_REPLACEMENT_LINEAGE_IS_IMMUTABLE'
         IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_replacement()'::regprocedure))=0
      OR position('successor.supersedes_proposal_id=cp.id'
-        IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_replacement()'::regprocedure))=0
+        IN regexp_replace(pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_replacement()'::regprocedure), '[[:space:]]+', '', 'g'))=0
      OR position('successor.supersedes_proposal_id=cp.id'
-        IN pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_close()'::regprocedure))=0
+        IN regexp_replace(pg_get_functiondef('public.factoryos_guard_cbb_feedback_proposal_close()'::regprocedure), '[[:space:]]+', '', 'g'))=0
      OR position('supersedes_proposal_id'
         IN pg_get_indexdef('public.uq_business_change_proposals_supersedes_proposal'::regclass))=0 THEN
     RAISE EXCEPTION 'CBB_FEEDBACK_PROPOSAL_REPLACEMENT_SCHEMA_OR_GUARD_MISSING';
