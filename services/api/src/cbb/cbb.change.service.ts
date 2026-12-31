@@ -381,9 +381,14 @@ export class CbbChangeService {
               `SELECT id::text AS id,status,blueprint_id::text AS blueprint_id,target_type,
                       target_id::text AS target_id,promoted_version_id::text AS promoted_version_id,
                       promoted_at::text AS promoted_at
-                 FROM business_change_proposals
-                WHERE tenant_id=$1 AND factory_id=$2 AND source_feedback_id=$3
-                ORDER BY requested_at DESC,id DESC
+                 FROM business_change_proposals cp
+                WHERE cp.tenant_id=$1 AND cp.factory_id=$2 AND cp.source_feedback_id=$3
+                  AND NOT EXISTS (
+                    SELECT 1 FROM business_change_proposals successor
+                    WHERE successor.tenant_id=cp.tenant_id AND successor.factory_id=cp.factory_id
+                      AND successor.supersedes_proposal_id=cp.id
+                  )
+                ORDER BY cp.requested_at DESC,cp.id DESC
                 LIMIT 1 FOR UPDATE`,
               [tenantId, factoryId, sourceFeedbackId],
             );
@@ -997,6 +1002,11 @@ export class CbbChangeService {
            WHERE cp.tenant_id=f.tenant_id
              AND cp.factory_id=f.factory_id
              AND cp.source_feedback_id=f.id
+           AND NOT EXISTS (
+             SELECT 1 FROM business_change_proposals successor
+             WHERE successor.tenant_id=cp.tenant_id AND successor.factory_id=cp.factory_id
+               AND successor.supersedes_proposal_id=cp.id
+           )
            ORDER BY cp.requested_at DESC,cp.id DESC
            LIMIT 1
          ) linked ON TRUE
@@ -1081,6 +1091,11 @@ export class CbbChangeService {
           WHERE cp.tenant_id=f.tenant_id
             AND cp.factory_id=f.factory_id
             AND cp.source_feedback_id=f.id
+          AND NOT EXISTS (
+            SELECT 1 FROM business_change_proposals successor
+            WHERE successor.tenant_id=cp.tenant_id AND successor.factory_id=cp.factory_id
+              AND successor.supersedes_proposal_id=cp.id
+          )
           ORDER BY cp.requested_at DESC,cp.id DESC
           LIMIT 1
         ) linked_proposal ON TRUE
@@ -1220,6 +1235,11 @@ export class CbbChangeService {
           WHERE cp.tenant_id=f.tenant_id
             AND cp.factory_id=f.factory_id
             AND cp.source_feedback_id=f.id
+          AND NOT EXISTS (
+            SELECT 1 FROM business_change_proposals successor
+            WHERE successor.tenant_id=cp.tenant_id AND successor.factory_id=cp.factory_id
+              AND successor.supersedes_proposal_id=cp.id
+          )
           ORDER BY cp.requested_at DESC,cp.id DESC
           LIMIT 1
         ) linked_proposal ON TRUE
