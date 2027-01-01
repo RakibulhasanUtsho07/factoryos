@@ -192,7 +192,7 @@ test('source receipt signer refuses symlinked receipt files', () => {
     const keyPath = join(directory, 'collector-private.pem');
     const actualPath = join(directory, 'actual-receipt.json');
     const linkedPath = join(directory, 'receipt-link.json');
-    writeFileSync(keyPath, privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    writeFileSync(keyPath, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
     writeFileSync(actualPath, JSON.stringify(fixture()));
     symlinkSync(actualPath, linkedPath);
     const resultArtifactPath = join(directory, 'provider-result.json');
