@@ -1122,7 +1122,7 @@ export class SaasTenantPropagationService {
       this.database.query<QueryResultRow & { status: string; propagation_run_id: string | null; propagation_manifest_digest: string | null; propagation_verified_at: string | null }>(
         `SELECT status,propagation_run_id::text AS propagation_run_id,propagation_manifest_digest,propagation_verified_at
          FROM saas_tenant_data_erasure_requests
-         WHERE tenant_id=$1 AND request_id=$2 AND version=1`,
+         WHERE tenant_id=$1 AND request_id=$2`,
         [tenantId, requestId], scope,
       ),
       this.database.query<QueryResultRow & {
@@ -1149,7 +1149,7 @@ export class SaasTenantPropagationService {
         resource_class: string; manifest_digest: string; resource_count: string | number;
         state: string; sealed_at: string | null; policy_versions: Record<string, unknown> | string;
         prepared_count: string | number; delete_requested_count: string | number;
-        deleted_count: string | number; verified_count: string | number; blocked_count: string | number;
+        deleted_count: string | number; verified_count: string | number; verified_bound_count: string | number; blocked_count: string | number;
         retained_count: string | number; retryable_count: string | number; missing_event_count: string | number;
       }>(
         `SELECT m.id::text AS manifest_id,m.target_id,m.store_kind,m.adapter_key,m.adapter_version,
@@ -1158,6 +1158,8 @@ export class SaasTenantPropagationService {
                 count(i.id) FILTER (WHERE latest.outcome_code='DELETE_REQUESTED')::integer AS delete_requested_count,
                 count(i.id) FILTER (WHERE latest.outcome_code='DELETED')::integer AS deleted_count,
                 count(i.id) FILTER (WHERE latest.outcome_code='VERIFIED')::integer AS verified_count,
+                count(i.id) FILTER (WHERE latest.outcome_code='VERIFIED'
+                  AND latest.verified_manifest_digest=m.manifest_digest AND latest.residual_count=0)::integer AS verified_bound_count,
                 count(i.id) FILTER (WHERE latest.outcome_code='BLOCKED')::integer AS blocked_count,
                 count(i.id) FILTER (WHERE latest.outcome_code='RETAINED')::integer AS retained_count,
                 count(i.id) FILTER (WHERE latest.outcome_code='FAILED_RETRYABLE')::integer AS retryable_count,
@@ -1166,7 +1168,7 @@ export class SaasTenantPropagationService {
          LEFT JOIN saas_tenant_external_propagation_manifest_items i
            ON i.tenant_id=m.tenant_id AND i.manifest_id=m.id
          LEFT JOIN LATERAL (
-           SELECT e.outcome_code
+           SELECT e.outcome_code,e.verified_manifest_digest,e.residual_count
            FROM saas_tenant_external_propagation_resource_events e
            WHERE e.tenant_id=i.tenant_id AND e.manifest_id=i.manifest_id AND e.resource_id=i.id
            ORDER BY e.attempt_no DESC,e.event_no DESC LIMIT 1
@@ -1210,7 +1212,7 @@ export class SaasTenantPropagationService {
       policyVersions: this.jsonObject(row.policy_versions),
       latestResourceOutcomes: {
         prepared: Number(row.prepared_count), deleteRequested: Number(row.delete_requested_count),
-        deleted: Number(row.deleted_count), verified: Number(row.verified_count),
+        deleted: Number(row.deleted_count), verified: Number(row.verified_count), verifiedBound: Number(row.verified_bound_count),
         blocked: Number(row.blocked_count), retained: Number(row.retained_count),
         failedRetryable: Number(row.retryable_count), missing: Number(row.missing_event_count),
       },
@@ -1244,7 +1246,7 @@ export class SaasTenantPropagationService {
           || manifest.manifestDigest !== receipt.manifest_digest
           || manifest.resourceCount !== Number(receipt.planned_copies)) return false;
         const outcomes = manifest.latestResourceOutcomes;
-        return outcomes.verified === manifest.resourceCount && outcomes.missing === 0
+        return outcomes.verified === manifest.resourceCount && outcomes.verifiedBound === manifest.resourceCount && outcomes.missing === 0
           && outcomes.prepared === 0 && outcomes.deleteRequested === 0 && outcomes.deleted === 0
           && outcomes.blocked === 0 && outcomes.retained === 0 && outcomes.failedRetryable === 0;
       });
@@ -1257,6 +1259,7 @@ export class SaasTenantPropagationService {
     const requestBoundToThisRun = erasureRequest.status === 'VERIFIED'
       && erasureRequest.propagation_run_id === runId
       && erasureRequest.propagation_manifest_digest === run.manifest_digest
+      && !!erasureRequest.propagation_verified_at
       && run.status === 'VERIFIED' && !!run.manifest_digest;
     const wholeTenantErasureVerified = requestBoundToThisRun && targetReceiptCoverageComplete
       && perResourceEventCoverageComplete && runTotalsMatchLatestReceipts && latestResidual === 0n
