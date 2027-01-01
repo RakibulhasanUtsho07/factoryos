@@ -747,8 +747,9 @@ test('external inventory source results and pagination page chains are signed an
   assert.match(evidenceDoc, /FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON/);
   assert.ok(runbook.includes('API re-reads all seven result artifacts, seven pagination-proof artifacts and all four provider evidence artifacts per provider'));
   assert.ok(runbook.includes('validates their content'));
-  assert.ok(runbook.includes('one-way request/next-cursor digest'));
-  assert.ok(runbook.includes('final null continuation cursor'));
+  assert.ok(runbook.includes('verifiable pagination page-chain proofs'));
+  assert.ok(runbook.includes('Source page proofs establish continuity/integrity of collector-declared pages'));
+  assert.match(evidenceDoc, /last page must have `next_cursor_sha256: null`/);
   assert.ok(runbook.includes('exactly one independent provider-scope attestation for each provider reference'));
   assert.ok(runbook.includes('FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON'));
   assert.ok(runbook.includes('exactly one independent provider-scope attestation'));
