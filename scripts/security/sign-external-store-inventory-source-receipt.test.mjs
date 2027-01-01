@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, verify } from 'node:crypto';
 import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 
-const script = resolve('scripts/security/sign-external-store-inventory-source-receipt.mjs');
+const script = resolve(dirname(fileURLToPath(import.meta.url)), 'sign-external-store-inventory-source-receipt.mjs');
 const RESULT_ARTIFACT_BYTES = Buffer.from('provider-native query result', 'utf8');
 
 function fixture(overrides = {}) {
