@@ -131,7 +131,7 @@ function providerGateway(options: {
         scopesCovered = [scopeA, scopeB];
       }
       if (options.sensitiveValue && !options.nextPage && !options.missingScopeCoverage && !options.oversizedPage) {
-        items = [{ scope: scopeA, reference: source_kind.toLowerCase() + '.resource-secret-test', value: { secret_access_key: 'never-persist' } }];
+        items = [{ scope: scopeA, reference: source_kind.toLowerCase() + '.resource-a', value: { secret_access_key: 'never-persist' } }];
         scopesCovered = [scopeA];
       }
       return {
