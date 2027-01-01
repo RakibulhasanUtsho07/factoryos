@@ -17,18 +17,18 @@ import {
   EXTERNAL_INVENTORY_PROVIDER_SCOPE_ATTESTATION_SCHEMA,
   EXTERNAL_INVENTORY_READ_ONLY_PERMISSION_SCHEMA,
   EXTERNAL_INVENTORY_SCOPE_ENUMERATION_SCHEMA,
-} from './external-store-inventory-provider-scope-attestation';
+} from './external-inventory-provider-scope-attestation';
 
 const tenant = '16000000-0000-4000-8000-000000000001';
 const manifestId = '17000000-0000-4000-8000-000000000001';
-const priorSourceTrust = process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON;
-const priorScopeTrust = process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
 const scope = {
   provider_references: ['provider.aws-account-001'],
   account_references: ['account.001'],
   project_references: ['project.factoryos'],
   region_references: ['region.ap-southeast-1'],
 };
+const priorSourceTrust = process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON;
+const priorScopeTrust = process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
 const scopeKeyPair = generateKeyPairSync('ed25519');
 const scopeKeyId = 'scope-attester.aws-test';
 const scopeOwner = 'owner.scope-attester.aws-test';
@@ -48,13 +48,14 @@ const trustedSourceKeys = JSON.stringify([...collectorKeys.entries()].map(([sour
   sourceKinds: [sourceKind],
   publicKeyPem: key.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
 })));
-process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON = trustedSourceKeys;
-process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = JSON.stringify([{
+const scopeTrustJson = JSON.stringify([{
   keyId: scopeKeyId,
   ownerReference: scopeOwner,
-  providerReferences: scope.provider_references,
+  providerReferences: [...scope.provider_references],
   publicKeyPem: scopeKeyPair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
 }]);
+process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON = trustedSourceKeys;
+process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = scopeTrustJson;
 afterAll(() => {
   if (priorSourceTrust === undefined) delete process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON;
   else process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON = priorSourceTrust;
@@ -493,9 +494,9 @@ describe('external-store inventory manifest', () => {
 
       process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = JSON.stringify([{
         keyId: 'scope.wrong-provider',
-        ownerReference: providerScopeOwner,
+        ownerReference: scopeOwner,
         providerReferences: ['provider.other'],
-        publicKeyPem: providerScopeKeyPair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+        publicKeyPem: scopeKeyPair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
       }]);
       expect(() => validateExternalStoreInventoryManifest(
         Buffer.from(JSON.stringify(base)), tenant, 'BUSINESS_DATA',
