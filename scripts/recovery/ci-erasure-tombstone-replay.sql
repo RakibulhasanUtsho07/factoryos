@@ -18,6 +18,7 @@ SELECT 'FACTORYOS_ERASURE_REPLAYED_REQUESTS=' || count(*) FROM deleted;
 -- Synthetic CI fixture only: production SQL must recompute these values from its authoritative ledger source.
 \echo FACTORYOS_ERASURE_LEDGER_CONTENT_SHA256=:ledger_sha256
 \echo FACTORYOS_ERASURE_LEDGER_ENTRY_COUNT=:ledger_entry_count
+\echo FACTORYOS_ERASURE_LEDGER_TENANT_COUNT=:ledger_tenant_count
 \echo FACTORYOS_ERASURE_LEDGER_SCOPE=:ledger_scope
 \echo FACTORYOS_ERASURE_LEDGER_REFERENCE=:ledger_reference
 \echo FACTORYOS_ERASURE_REPLAY_CANDIDATE_SHA=:candidate_sha
