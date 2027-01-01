@@ -35,6 +35,11 @@ erasure_replay_sql="${FACTORYOS_RESTORE_ERASURE_REPLAY_SQL:-}"
 erasure_verify_sql="${FACTORYOS_RESTORE_ERASURE_VERIFY_SQL:-}"
 erasure_ledger_reference="${FACTORYOS_RESTORE_ERASURE_LEDGER_REFERENCE:-}"
 erasure_ledger_sha256="${FACTORYOS_RESTORE_ERASURE_LEDGER_SHA256:-}"
+erasure_ledger_manifest="${FACTORYOS_RESTORE_ERASURE_LEDGER_MANIFEST:-}"
+erasure_ledger_signature="${FACTORYOS_RESTORE_ERASURE_LEDGER_SIGNATURE:-}"
+erasure_ledger_public_key="${FACTORYOS_RESTORE_ERASURE_LEDGER_PUBLIC_KEY:-}"
+erasure_ledger_trusted_key_id="${FACTORYOS_RESTORE_ERASURE_LEDGER_TRUSTED_KEY_ID:-}"
+erasure_ledger_trusted_key_sha256="${FACTORYOS_RESTORE_ERASURE_LEDGER_TRUSTED_KEY_SHA256:-}"
 candidate_sha="${FACTORYOS_CANDIDATE_SHA:-}"
 
 current_stage="configuration"
@@ -63,6 +68,19 @@ tenant_isolation_status="NOT_REPORTED"
 audit_continuity_status="NOT_REPORTED"
 erasure_replay_status="NOT_RUN"
 erasure_ledger_watermark_utc=""
+erasure_ledger_scope=""
+erasure_ledger_source_reference=""
+erasure_ledger_key_id=""
+erasure_ledger_signer_fingerprint=""
+erasure_ledger_manifest_sha256=""
+erasure_ledger_signature_sha256=""
+erasure_ledger_coverage_from_utc=""
+erasure_ledger_coverage_through_utc=""
+erasure_ledger_generated_at_utc=""
+erasure_ledger_entry_count=""
+erasure_ledger_tenant_count=""
+erasure_ledger_signature_status="NOT_RUN"
+erasure_ledger_enumeration_status="NOT_RUN"
 erasure_replayed_requests=""
 erasure_replay_residuals=""
 erasure_verified_requests=""
@@ -133,6 +151,19 @@ emit_evidence() {
   export FACTORYOS_DR_ERASURE_REPLAY_STATUS="$erasure_replay_status"
   export FACTORYOS_DR_ERASURE_LEDGER_REFERENCE="$erasure_ledger_reference"
   export FACTORYOS_DR_ERASURE_LEDGER_SHA256="$erasure_ledger_sha256"
+  export FACTORYOS_DR_ERASURE_LEDGER_SCOPE="$erasure_ledger_scope"
+  export FACTORYOS_DR_ERASURE_LEDGER_SOURCE_REFERENCE="$erasure_ledger_source_reference"
+  export FACTORYOS_DR_ERASURE_LEDGER_KEY_ID="$erasure_ledger_key_id"
+  export FACTORYOS_DR_ERASURE_LEDGER_SIGNER_FINGERPRINT="$erasure_ledger_signer_fingerprint"
+  export FACTORYOS_DR_ERASURE_LEDGER_MANIFEST_SHA256="$erasure_ledger_manifest_sha256"
+  export FACTORYOS_DR_ERASURE_LEDGER_SIGNATURE_SHA256="$erasure_ledger_signature_sha256"
+  export FACTORYOS_DR_ERASURE_LEDGER_COVERAGE_FROM_UTC="$erasure_ledger_coverage_from_utc"
+  export FACTORYOS_DR_ERASURE_LEDGER_COVERAGE_THROUGH_UTC="$erasure_ledger_coverage_through_utc"
+  export FACTORYOS_DR_ERASURE_LEDGER_GENERATED_AT_UTC="$erasure_ledger_generated_at_utc"
+  export FACTORYOS_DR_ERASURE_LEDGER_ENTRY_COUNT="$erasure_ledger_entry_count"
+  export FACTORYOS_DR_ERASURE_LEDGER_TENANT_COUNT="$erasure_ledger_tenant_count"
+  export FACTORYOS_DR_ERASURE_LEDGER_SIGNATURE_STATUS="$erasure_ledger_signature_status"
+  export FACTORYOS_DR_ERASURE_LEDGER_ENUMERATION_STATUS="$erasure_ledger_enumeration_status"
   export FACTORYOS_DR_ERASURE_LEDGER_WATERMARK_UTC="$erasure_ledger_watermark_utc"
   export FACTORYOS_DR_ERASURE_REPLAYED_REQUESTS="$erasure_replayed_requests"
   export FACTORYOS_DR_ERASURE_REPLAY_RESIDUALS="$erasure_replay_residuals"
@@ -240,9 +271,23 @@ if [[ "$dr_mode" == "RELEASE_GATE" ]]; then
   need_value FACTORYOS_RESTORE_ERASURE_VERIFY_SQL "$erasure_verify_sql"
   need_value FACTORYOS_RESTORE_ERASURE_LEDGER_REFERENCE "$erasure_ledger_reference"
   need_value FACTORYOS_RESTORE_ERASURE_LEDGER_SHA256 "$erasure_ledger_sha256"
+  need_value FACTORYOS_RESTORE_ERASURE_LEDGER_MANIFEST "$erasure_ledger_manifest"
+  need_value FACTORYOS_RESTORE_ERASURE_LEDGER_SIGNATURE "$erasure_ledger_signature"
+  need_value FACTORYOS_RESTORE_ERASURE_LEDGER_PUBLIC_KEY "$erasure_ledger_public_key"
+  need_value FACTORYOS_RESTORE_ERASURE_LEDGER_TRUSTED_KEY_ID "$erasure_ledger_trusted_key_id"
+  need_value FACTORYOS_RESTORE_ERASURE_LEDGER_TRUSTED_KEY_SHA256 "$erasure_ledger_trusted_key_sha256"
   [[ "$candidate_sha" =~ ^[a-f0-9]{40}$ ]] || die "candidate SHA must be a full 40-character lowercase commit SHA"
   [[ "$erasure_ledger_reference" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{2,199}$ ]] || die "erasure ledger reference must be a safe opaque identifier"
   [[ "$erasure_ledger_sha256" =~ ^[a-f0-9]{64}$ ]] || die "erasure ledger SHA-256 must be 64 lowercase hexadecimal characters"
+  [[ "$erasure_ledger_trusted_key_id" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$ ]] || die "erasure ledger trusted key ID is invalid"
+  [[ "$erasure_ledger_trusted_key_sha256" =~ ^[a-f0-9]{64}$ ]] || die "erasure ledger trusted public-key SHA-256 pin is invalid"
+  for ledger_file in "$erasure_ledger_manifest" "$erasure_ledger_signature" "$erasure_ledger_public_key"; do
+    [[ "$ledger_file" == /* && -f "$ledger_file" && -r "$ledger_file" && ! -L "$ledger_file" ]] || die "erasure ledger manifest, signature and public key must be absolute readable regular files, not symlinks"
+    ledger_file_mode="$(stat -c '%a' -- "$ledger_file")" || die "could not inspect erasure ledger attestation file permissions"
+    [[ "$ledger_file_mode" =~ ^[0-7]{3,4}$ ]] || die "erasure ledger attestation file permissions could not be verified"
+    (( (8#$ledger_file_mode & 0022) == 0 )) || die "erasure ledger attestation files must not be group/world writable"
+  done
+  [[ "$(readlink -f -- "$erasure_ledger_manifest")" != "$(readlink -f -- "$erasure_ledger_signature")"     && "$(readlink -f -- "$erasure_ledger_manifest")" != "$(readlink -f -- "$erasure_ledger_public_key")"     && "$(readlink -f -- "$erasure_ledger_signature")" != "$(readlink -f -- "$erasure_ledger_public_key")" ]]     || die "erasure ledger manifest, signature and public key must be separate files"
   [[ "$evidence_file" == /* ]] || die "evidence output must be an absolute path"
   [[ -d "$(dirname "$evidence_file")" ]] || die "evidence output directory must already exist"
   [[ ! -e "$evidence_file" && ! -L "$evidence_file" ]] || die "evidence output already exists; refusing to overwrite a receipt"
@@ -475,6 +520,33 @@ if [[ "$dr_mode" == "RELEASE_GATE" ]]; then
   (( restored_watermark_epoch <= event_epoch )) || die "event cutoff precedes the restored durable-write watermark"
   observed_rpo_seconds="$(( event_epoch - restored_watermark_epoch ))"
   current_stage="erasure_tombstone_replay"
+  ledger_attestation_receipt="$tmpdir/erasure-ledger-attestation.json"
+  node "$repo_root/scripts/recovery/verify-erasure-tombstone-ledger.mjs" \
+    --manifest "$erasure_ledger_manifest" \
+    --signature "$erasure_ledger_signature" \
+    --public-key "$erasure_ledger_public_key" \
+    --trusted-key-id "$erasure_ledger_trusted_key_id" \
+    --trusted-key-sha256 "$erasure_ledger_trusted_key_sha256" \
+    --ledger-reference "$erasure_ledger_reference" \
+    --ledger-sha256 "$erasure_ledger_sha256" \
+    --snapshot-watermark-utc "$restored_watermark_utc" \
+    --incident-cutoff-utc "$event_time_utc" \
+    --output "$ledger_attestation_receipt" || die "signed external erasure ledger attestation failed; restore target remains quarantined"
+  erasure_ledger_manifest_sha256="$(node -e 'const r=require(process.argv[1]); process.stdout.write(r.manifestSha256)' "$ledger_attestation_receipt")" || die "could not read verified erasure ledger manifest digest"
+  erasure_ledger_signature_sha256="$(node -e 'const r=require(process.argv[1]); process.stdout.write(r.signatureSha256)' "$ledger_attestation_receipt")" || die "could not read verified erasure ledger signature digest"
+  erasure_ledger_signer_fingerprint="$(node -e 'const r=require(process.argv[1]); process.stdout.write(r.signerFingerprint)' "$ledger_attestation_receipt")" || die "could not read verified erasure ledger signer fingerprint"
+  erasure_ledger_key_id="$(node -e 'const r=require(process.argv[1]); process.stdout.write(r.keyId)' "$ledger_attestation_receipt")" || die "could not read verified erasure ledger key ID"
+  erasure_ledger_scope="$(node -e 'const r=require(process.argv[1]); process.stdout.write(r.scope)' "$ledger_attestation_receipt")" || die "could not read verified erasure ledger scope"
+  erasure_ledger_source_reference="$(node -e 'const r=require(process.argv[1]); process.stdout.write(r.sourceReference)' "$ledger_attestation_receipt")" || die "could not read verified erasure ledger source reference"
+  erasure_ledger_coverage_from_utc="$(node -e 'const r=require(process.argv[1]); process.stdout.write(r.coverageFromUtc)' "$ledger_attestation_receipt")" || die "could not read verified erasure ledger coverage start"
+  erasure_ledger_coverage_through_utc="$(node -e 'const r=require(process.argv[1]); process.stdout.write(r.coverageThroughUtc)' "$ledger_attestation_receipt")" || die "could not read verified erasure ledger coverage watermark"
+  erasure_ledger_generated_at_utc="$(node -e 'const r=require(process.argv[1]); process.stdout.write(r.generatedAtUtc)' "$ledger_attestation_receipt")" || die "could not read verified erasure ledger generation time"
+  erasure_ledger_entry_count="$(node -e 'const r=require(process.argv[1]); process.stdout.write(String(r.entryCount))' "$ledger_attestation_receipt")" || die "could not read verified erasure ledger entry count"
+  erasure_ledger_tenant_count="$(node -e 'const r=require(process.argv[1]); process.stdout.write(String(r.tenantCount))' "$ledger_attestation_receipt")" || die "could not read verified erasure ledger tenant count"
+  erasure_ledger_signature_status="$(node -e 'const r=require(process.argv[1]); process.stdout.write(r.signatureStatus)' "$ledger_attestation_receipt")" || die "could not read verified erasure ledger signature status"
+  erasure_ledger_enumeration_status="$(node -e 'const r=require(process.argv[1]); process.stdout.write(r.enumerationStatus)' "$ledger_attestation_receipt")" || die "could not read verified erasure ledger enumeration status"
+  [[ "$(sha256sum -- "$erasure_ledger_manifest" | awk '{print $1}')" == "$erasure_ledger_manifest_sha256" ]] || die "erasure ledger manifest changed after signature verification"
+  [[ "$(sha256sum -- "$erasure_ledger_signature" | awk '{print $1}')" == "$erasure_ledger_signature_sha256" ]] || die "erasure ledger signature changed after verification"
   erasure_replay_sql_sha256="$(sha256sum -- "$erasure_replay_sql" | awk '{print $1}')"
   erasure_verify_sql_sha256="$(sha256sum -- "$erasure_verify_sql" | awk '{print $1}')"
   replay_log="$tmpdir/erasure-replay.log"
@@ -486,6 +558,8 @@ if [[ "$dr_mode" == "RELEASE_GATE" ]]; then
       -v "incident_cutoff_utc=$event_time_utc" \
       -v "ledger_reference=$erasure_ledger_reference" \
       -v "ledger_sha256=$erasure_ledger_sha256" \
+      -v "ledger_scope=$erasure_ledger_scope" \
+      -v "ledger_entry_count=$erasure_ledger_entry_count" \
       -f "$erasure_replay_sql" > "$replay_log" 2>&1; then
     die "out-of-band erasure tombstone replay SQL failed; restore target remains quarantined"
   fi
@@ -495,11 +569,18 @@ if [[ "$dr_mode" == "RELEASE_GATE" ]]; then
   replay_reference_marker="$(read_single_marker FACTORYOS_ERASURE_LEDGER_REFERENCE "$replay_log")"
   replay_candidate_marker="$(read_single_marker FACTORYOS_ERASURE_REPLAY_CANDIDATE_SHA "$replay_log")"
   replay_target_marker="$(read_single_marker FACTORYOS_ERASURE_REPLAY_TARGET_IDENTITY "$replay_log")"
+  replay_content_sha_marker="$(read_single_marker FACTORYOS_ERASURE_LEDGER_CONTENT_SHA256 "$replay_log")"
+  replay_entry_count_marker="$(read_single_marker FACTORYOS_ERASURE_LEDGER_ENTRY_COUNT "$replay_log")"
+  replay_scope_marker="$(read_single_marker FACTORYOS_ERASURE_LEDGER_SCOPE "$replay_log")"
   erasure_ledger_watermark_utc="$(read_single_marker FACTORYOS_ERASURE_LEDGER_WATERMARK_UTC "$replay_log")"
   erasure_replayed_requests="$(read_single_marker FACTORYOS_ERASURE_REPLAYED_REQUESTS "$replay_log")"
   erasure_replay_residuals="$(read_single_marker FACTORYOS_ERASURE_REPLAY_RESIDUALS "$replay_log")"
   [[ "$replay_status_marker" == "PASS" ]] || die "erasure replay SQL did not report PASS"
   [[ "$replay_ledger_marker" == "$erasure_ledger_sha256" ]] || die "erasure replay ledger digest does not match the approved external ledger"
+  [[ "$replay_content_sha_marker" == "$erasure_ledger_sha256" ]] || die "erasure replay SQL did not independently verify the exact external ledger content digest"
+  [[ "$replay_entry_count_marker" == "$erasure_ledger_entry_count" ]] || die "erasure replay SQL entry count does not match the signed ledger attestation"
+  [[ "$replay_scope_marker" == "$erasure_ledger_scope" ]] || die "erasure replay SQL scope does not match the signed ledger attestation"
+  [[ "$erasure_ledger_watermark_utc" == "$erasure_ledger_coverage_through_utc" ]] || die "erasure replay watermark does not match the signed ledger coverage watermark"
   [[ "$replay_reference_marker" == "$erasure_ledger_reference" ]] || die "erasure replay ledger reference does not match the approved external ledger"
   [[ "$replay_candidate_marker" == "$candidate_sha" ]] || die "erasure replay receipt is bound to a different candidate SHA"
   [[ "$replay_target_marker" == "$target_identity" ]] || die "erasure replay receipt is bound to a different restore database"
@@ -520,6 +601,8 @@ if [[ "$dr_mode" == "RELEASE_GATE" ]]; then
       -v "incident_cutoff_utc=$event_time_utc" \
       -v "ledger_reference=$erasure_ledger_reference" \
       -v "ledger_sha256=$erasure_ledger_sha256" \
+      -v "ledger_scope=$erasure_ledger_scope" \
+      -v "ledger_entry_count=$erasure_ledger_entry_count" \
       -f "$erasure_verify_sql" > "$verify_log" 2>&1; then
     die "independent read-only erasure replay verification SQL failed; restore target remains quarantined"
   fi
@@ -529,13 +612,16 @@ if [[ "$dr_mode" == "RELEASE_GATE" ]]; then
   verify_reference_marker="$(read_single_marker FACTORYOS_ERASURE_VERIFY_LEDGER_REFERENCE "$verify_log")"
   verify_candidate_marker="$(read_single_marker FACTORYOS_ERASURE_VERIFY_CANDIDATE_SHA "$verify_log")"
   verify_target_marker="$(read_single_marker FACTORYOS_ERASURE_VERIFY_TARGET_IDENTITY "$verify_log")"
+  verify_content_sha_marker="$(read_single_marker FACTORYOS_ERASURE_VERIFY_LEDGER_CONTENT_SHA256 "$verify_log")"
+  verify_entry_count_marker="$(read_single_marker FACTORYOS_ERASURE_VERIFY_LEDGER_ENTRY_COUNT "$verify_log")"
+  verify_scope_marker="$(read_single_marker FACTORYOS_ERASURE_VERIFY_LEDGER_SCOPE "$verify_log")"
   verify_requests_marker="$(read_single_marker FACTORYOS_ERASURE_VERIFY_REPLAYED_REQUESTS "$verify_log")"
   verify_residuals_marker="$(read_single_marker FACTORYOS_ERASURE_VERIFY_RESIDUALS "$verify_log")"
   erasure_verified_requests="$verify_requests_marker"
   erasure_verification_residuals="$verify_residuals_marker"
   verify_method_marker="$(read_single_marker FACTORYOS_ERASURE_VERIFY_METHOD "$verify_log")"
   erasure_verify_method="$verify_method_marker"
-  [[ "$verify_status_marker" == "PASS" && "$verify_ledger_marker" == "$erasure_ledger_sha256" && "$verify_reference_marker" == "$erasure_ledger_reference" && "$verify_candidate_marker" == "$candidate_sha" && "$verify_target_marker" == "$target_identity" && "$verify_requests_marker" == "$erasure_replayed_requests" && "$verify_residuals_marker" == "0" && "$verify_method_marker" == "INDEPENDENT_READ_ONLY" ]] || die "independent erasure replay verification did not reconcile to the exact ledger, candidate and restore target"
+  [[ "$verify_status_marker" == "PASS" && "$verify_ledger_marker" == "$erasure_ledger_sha256" && "$verify_reference_marker" == "$erasure_ledger_reference" && "$verify_candidate_marker" == "$candidate_sha" && "$verify_target_marker" == "$target_identity" && "$verify_content_sha_marker" == "$erasure_ledger_sha256" && "$verify_entry_count_marker" == "$erasure_ledger_entry_count" && "$verify_scope_marker" == "$erasure_ledger_scope" && "$verify_requests_marker" == "$erasure_replayed_requests" && "$verify_residuals_marker" == "0" && "$verify_method_marker" == "INDEPENDENT_READ_ONLY" ]] || die "independent erasure replay verification did not reconcile to the exact signed ledger, candidate and restore target"
   erasure_replay_status="PASS"
 fi
 
