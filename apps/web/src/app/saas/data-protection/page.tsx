@@ -107,11 +107,11 @@ function MultiCategories({ value, onChange, label }: { value: string[]; onChange
 }
 
 function PropagationHistoryPanel({
-  kind, data, busy, canReadRetention, onInspectRun, onInspectResource, onNextPage, onBackToRuns, onBackToEvidence,
+  kind, data, busy, canReadRetention, onInspectRun, onInspectResource, onNextPage, onNextEventPage, onBackToRuns, onBackToEvidence,
 }: {
   kind: ErasureHistoryState["kind"]; data: unknown; busy: boolean; canReadRetention: boolean;
   onInspectRun: (runId: string) => void; onInspectResource: (resourceId: string) => void;
-  onNextPage: () => void; onBackToRuns: () => void; onBackToEvidence: () => void;
+  onNextPage: () => void; onNextEventPage: () => void; onBackToRuns: () => void; onBackToEvidence: () => void;
 }) {
   if (kind === "EXECUTION") return <JsonPanel title="Erasure execution history" data={data} />;
   if (kind === "PROPAGATION") {
@@ -155,10 +155,11 @@ function PropagationHistoryPanel({
       <button type="button" className={SECONDARY} disabled={busy} onClick={onBackToRuns}>Back to propagation runs</button>
     </div>;
   }
-  const history = row(data); const resource = row(history.resource); const events = list(row(history.events).items);
+  const history = row(data); const resource = row(history.resource); const eventPage = row(history.events); const events = list(eventPage.items);
   return <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3">
     <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-bold">Per-resource immutable event history</p><p className="mt-1 break-all font-mono text-[9px] text-slate-500">SHA-256 {valueOf(resource.identityDigest)}</p></div><Status value={resource.resourceKind} /></div>
     {events.length ? <div className="overflow-x-auto"><table className="w-full min-w-[650px] text-left text-[10px]"><thead className="text-slate-500"><tr><th className="p-2">Attempt / event</th><th className="p-2">Outcome</th><th className="p-2">Residual</th><th className="p-2">Failure</th><th className="p-2">Recorded</th></tr></thead><tbody className="divide-y divide-slate-100">{events.map((event, index) => <tr key={valueOf(event.attemptNo) + "-" + valueOf(event.eventNo, String(index))}><td className="p-2">{valueOf(event.attemptNo)} / {valueOf(event.eventNo)}</td><td className="p-2"><Status value={event.outcomeCode} /></td><td className="p-2">{valueOf(event.residualCount)}</td><td className="p-2">{valueOf(event.failureCode, "—")}</td><td className="p-2">{dateOf(event.createdAt)}</td></tr>)}</tbody></table></div> : <Empty>No events were returned for this resource.</Empty>}
+    {eventPage.hasMore === true ? <button type="button" className={SECONDARY} disabled={busy || !canReadRetention} onClick={onNextEventPage}>Load next event page</button> : null}
     <button type="button" className={SECONDARY} disabled={busy} onClick={onBackToEvidence}>Back to run evidence</button>
   </div>;
 }
@@ -604,6 +605,15 @@ export default function SaasDataProtectionWorkbenchPage() {
               const requestId = currentErasureRunState.requestId!; const runId = currentErasureRunState.runId!;
               const value = await api().listPropagationResourceEvents(requestId, runId, resourceId);
               setErasureRunRows({ factoryId: activeFactoryId, kind: "RESOURCE_EVENTS", data: value, requestId, runId, resourceId });
+              return value;
+            }, false)}
+            onNextEventPage={() => void perform("Next resource event page", async () => {
+              const requestId = currentErasureRunState.requestId!; const runId = currentErasureRunState.runId!;
+              const history = row(currentErasureRunState.data); const page = row(history.events);
+              const offset = Number(page.offset ?? 0) + Number(page.limit ?? 100);
+              const value = await api().listPropagationResourceEvents(requestId, runId, currentErasureRunState.resourceId!, Number(page.limit ?? 100), offset);
+              const next = row(value); const events = row(next.events);
+              setErasureRunRows({ factoryId: activeFactoryId, kind: "RESOURCE_EVENTS", data: { ...next, events: { ...events, items: [...list(page.items), ...list(events.items)] } }, requestId, runId, resourceId: currentErasureRunState.resourceId });
               return value;
             }, false)}
             onNextPage={() => void perform("Next resource evidence page", async () => {
