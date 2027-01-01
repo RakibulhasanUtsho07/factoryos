@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { ConflictException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { SaasTenantPropagationService } from './saas-tenant-propagation.service';
 import { BackupCopyClassEvidenceArtifactReader } from './backup-copy-class-evidence-artifact-reader';
 import type { BackupCopyEvidenceMountVerifier } from './backup-copy-class-evidence-mount-verifier';
@@ -289,6 +289,68 @@ describe('SaasTenantPropagationService', () => {
       tenant, propagationExecutor, requestId, '16060000-0000-4000-8000-000000000004',
       '16080000-0000-4000-8000-000000000004',
     )).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+
+  it('does not mark a VERIFIED request complete when a resource VERIFIED event digest differs from its sealed manifest', async () => {
+    const runId = '16060000-0000-4000-8000-000000000005';
+    const runDigest = 'a'.repeat(64);
+    const targetDigest = 'd'.repeat(64);
+    database.query.mockImplementation(async (...args: unknown[]) => {
+      const sql = String(args[0]);
+      if (sql.includes('FROM saas_tenant_external_propagation_runs') && sql.includes('SELECT *')) return { rows: [{
+        run_id: runId, status: 'VERIFIED', manifest_digest: runDigest,
+        target_count: 1, verified_targets: 1, planned_copies: '1', deleted_copies: '1',
+        residual_copies: '0', failure_code: null,
+        external_manifest: { targetIds: ['target-main'] },
+      }] };
+      if (sql.includes('FROM saas_tenant_data_erasure_requests')) return { rows: [{
+        status: 'VERIFIED', propagation_run_id: runId, propagation_manifest_digest: runDigest,
+        propagation_verified_at: '2027-01-01T00:03:00Z',
+      }] };
+      if (sql.includes('FROM saas_tenant_external_propagation_receipts')) return { rows: [{
+        target_id: 'target-main', store_kind: 'OBJECT_STORAGE', attempt_no: 1, status: 'VERIFIED',
+        outcome_code: 'COMPLETED', manifest_kind: 'RESOURCE_IDENTITIES', resource_class: 'OBJECT',
+        adapter_version: '1.0.0', planned_copies: '1', deleted_copies: '1', residual_copies: '0',
+        manifest_digest: targetDigest, verified_manifest_digest: targetDigest,
+        verification_reference: 'verify.ref.verified', provider_receipt_reference: 'provider.ref.verified',
+        residual_manifest: [], failure_code: null, residual_reason: null, policy_versions: {},
+        max_page_size: 100, max_batch_size: 50, created_at: '2027-01-01T00:00:00Z',
+        completed_at: '2027-01-01T00:01:00Z',
+      }] };
+      if (sql.includes('FROM saas_tenant_external_propagation_manifests') && sql.includes('GROUP BY m.id')) return { rows: [{
+        manifest_id: '16070000-0000-4000-8000-000000000005', target_id: 'target-main',
+        store_kind: 'OBJECT_STORAGE', adapter_key: 'object-store.v1', adapter_version: '1.0.0',
+        resource_class: 'OBJECT', manifest_digest: targetDigest, resource_count: 1, state: 'SEALED',
+        sealed_at: '2027-01-01T00:00:00Z', policy_versions: {}, prepared_count: 0,
+        delete_requested_count: 0, deleted_count: 0, verified_count: 1, verified_bound_count: 0,
+        blocked_count: 0, retained_count: 0, retryable_count: 0, missing_event_count: 0,
+      }] };
+      if (sql.includes('FROM saas_tenant_external_propagation_manifests m')
+        && sql.includes('i.resource_ordinal') && sql.includes('LIMIT $4 OFFSET $5')) return { rows: [{
+          manifest_id: '16070000-0000-4000-8000-000000000005', target_id: 'target-main',
+          resource_id: '16080000-0000-4000-8000-000000000005', resource_ordinal: 1,
+          resource_kind: 'OBJECT_VERSION', resource_identity_digest: 'f'.repeat(64),
+          latest_outcome: 'VERIFIED', latest_attempt_no: 1, latest_event_no: 4,
+          residual_count: '0', failure_code: null, last_event_at: '2027-01-01T00:02:00Z',
+        }] };
+      throw new Error('Unexpected mismatched-digest evidence query: ' + sql);
+    });
+
+    const result = await service.getPropagationRunEvidence(tenant, propagationExecutor, requestId, runId);
+    expect(result.verificationSummary).toMatchObject({
+      requestBoundToThisRun: true, targetReceiptCoverageComplete: true,
+      perResourceEventCoverageComplete: false, runTotalsMatchLatestReceipts: true,
+      aggregateResidualCopies: '0', wholeTenantErasureVerified: false,
+    });
+  });
+
+  it('rejects unbounded propagation evidence pagination before querying tenant data', async () => {
+    await expect(service.getPropagationRunEvidence(
+      tenant, propagationExecutor, requestId, '16060000-0000-4000-8000-000000000006', '501', '0',
+    )).rejects.toBeInstanceOf(BadRequestException);
+    expect(database.query).not.toHaveBeenCalled();
+    expect(iam.authorize).toHaveBeenCalledWith(propagationExecutor, tenant, 'saas.data_retention.read');
   });
 
 });
