@@ -18,11 +18,15 @@ describe('SaasTenantRetentionController', () => {
     listErasureRequests: jest.fn<(...args: unknown[]) => unknown>(),
     reviewErasureRequest: jest.fn<(...args: unknown[]) => unknown>(),
   };
+  const propagation = {
+    getPropagationRunEvidence: jest.fn<(...args: unknown[]) => unknown>(),
+    listPropagationResourceEvents: jest.fn<(...args: unknown[]) => unknown>(),
+  };
   let controller: SaasTenantRetentionController;
 
   beforeEach(() => {
     jest.clearAllMocks();
-    controller = new SaasTenantRetentionController(service as unknown as SaasTenantRetentionService);
+    controller = new SaasTenantRetentionController(service as unknown as SaasTenantRetentionService, {} as never, propagation as never, {} as never);
   });
 
   it('rejects missing verified tenant or actor context before invoking the service', () => {
@@ -61,4 +65,30 @@ describe('SaasTenantRetentionController', () => {
       tenant, actor, 'a4f8f4b8-a72b-4d28-b2f2-9b35ac55c1f0', body,
     );
   });
+
+  it('forwards scoped propagation evidence through the authenticated read-only controller boundary', () => {
+    const request = { factoryos: { tenantId: tenant, userId: actor } } as never;
+    const requestId = 'a4f8f4b8-a72b-4d28-b2f2-9b35ac55c1f0';
+    const runId = 'b4f8f4b8-a72b-4d28-b2f2-9b35ac55c1f0';
+    propagation.getPropagationRunEvidence.mockReturnValue({ run: { runId }, resources: { items: [] } });
+    expect(controller.getPropagationRunEvidence(request, requestId, runId, '50', '100'))
+      .toEqual({ run: { runId }, resources: { items: [] } });
+    expect(propagation.getPropagationRunEvidence).toHaveBeenCalledWith(
+      tenant, actor, requestId, runId, '50', '100',
+    );
+  });
+
+  it('forwards only the selected tenant/request/run/resource event scope', () => {
+    const request = { factoryos: { tenantId: tenant, userId: actor } } as never;
+    const requestId = 'a4f8f4b8-a72b-4d28-b2f2-9b35ac55c1f0';
+    const runId = 'b4f8f4b8-a72b-4d28-b2f2-9b35ac55c1f0';
+    const resourceId = 'c4f8f4b8-a72b-4d28-b2f2-9b35ac55c1f0';
+    propagation.listPropagationResourceEvents.mockReturnValue({ events: { items: [] } });
+    expect(controller.listPropagationResourceEvents(request, requestId, runId, resourceId, '20', '5'))
+      .toEqual({ events: { items: [] } });
+    expect(propagation.listPropagationResourceEvents).toHaveBeenCalledWith(
+      tenant, actor, requestId, runId, resourceId, '20', '5',
+    );
+  });
+
 });
