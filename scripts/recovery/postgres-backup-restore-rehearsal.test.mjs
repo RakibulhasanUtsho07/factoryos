@@ -123,9 +123,13 @@ test('release-gate mode requires an externally reviewed erasure replay ledger be
       FACTORYOS_RECOVERY_OPERATOR: 'CI operator',
       FACTORYOS_RECOVERY_APPROVER: 'CI approver',
       FACTORYOS_CANDIDATE_SHA: 'a'.repeat(40),
+      FACTORYOS_RESTORE_ERASURE_REPLAY_SQL: erasureReplaySql,
+      FACTORYOS_RESTORE_ERASURE_VERIFY_SQL: erasureVerifySql,
+      FACTORYOS_RESTORE_ERASURE_LEDGER_REFERENCE: 'ci-ledger-missing-attestation-v1',
+      FACTORYOS_RESTORE_ERASURE_LEDGER_SHA256: 'a'.repeat(64),
     }));
     assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /required environment variable is missing: FACTORYOS_RESTORE_ERASURE_REPLAY_SQL/);
+    assert.match(result.stderr, /required environment variable is missing: FACTORYOS_RESTORE_ERASURE_LEDGER_MANIFEST/);
     assert.equal(result.stderr.includes('could not establish source database identity'), false);
   } finally {
     rmSync(directory, { recursive: true, force: true });
