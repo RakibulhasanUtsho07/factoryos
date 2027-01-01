@@ -29,6 +29,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const MAX_BYTES = 16 * 1024 * 1024;
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+const KEY_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
 
 function usage() {
   throw new Error(
@@ -155,6 +156,19 @@ function validateProviderEvidence(attestation, manifest, artifacts) {
   const scope = manifest.scope;
   if (!scope || typeof scope !== 'object' || Array.isArray(scope)) throw new Error('manifest.scope must be an object');
   const providers = referenceArray(scope.provider_references, 'scope.provider_references');
+  const declaredScope = {
+    provider_references: providers,
+    account_references: referenceArray(scope.account_references, 'scope.account_references'),
+    project_references: referenceArray(scope.project_references, 'scope.project_references'),
+    region_references: referenceArray(scope.region_references, 'scope.region_references'),
+  };
+  const declaredScopeDigest = createHash('sha256').update(JSON.stringify(declaredScope), 'utf8').digest('hex');
+  if (manifest.scope_sha256 !== declaredScopeDigest) throw new Error('manifest.scope_sha256 does not match its canonical scope');
+  if (typeof attestation.attestation_key_id !== 'string' || !KEY_ID.test(attestation.attestation_key_id)
+    || typeof attestation.attestation_owner_reference !== 'string'
+    || !REFERENCE.test(attestation.attestation_owner_reference)) {
+    throw new Error('attestation_key_id or attestation_owner_reference is invalid');
+  }
   const globalAccounts = referenceArray(scope.account_references, 'scope.account_references');
   const globalProjects = referenceArray(scope.project_references, 'scope.project_references');
   const globalRegions = referenceArray(scope.region_references, 'scope.region_references');
@@ -172,6 +186,7 @@ function validateProviderEvidence(attestation, manifest, artifacts) {
     throw new Error('attestation account/project/region references exceed the global manifest scope');
   }
   const providerScopeSha = scopeDigest(attestation.provider_reference, accounts, projects, regions);
+  if (attestation.provider_scope_sha256 !== providerScopeSha) throw new Error('provider_scope_sha256 does not match the canonical provider scope');
   if (attestation.provider_scope_sha256 !== providerScopeSha) {
     throw new Error('provider_scope_sha256 does not match the canonical provider scope');
   }
@@ -303,8 +318,19 @@ function main() {
     attestation.enumeration_artifact_reference, attestation.audit_artifact_reference,
   ];
   if (new Set(refs).size !== refs.length) throw new Error('provider scope evidence artifact references must be unique');
-  if (refs.some((reference) => [args.get('--manifest-file')].includes(reference))) {
-    throw new Error('provider evidence artifact references must not alias local manifest paths');
+  const priorArtifactReferences = new Set();
+  for (const source of manifest.sources) {
+    priorArtifactReferences.add(source.result_artifact_reference);
+    priorArtifactReferences.add(source.pagination_proof_reference);
+  }
+  for (const priorAttestation of manifest.provider_scope_attestations ?? []) {
+    if (priorAttestation === attestation) continue;
+    for (const field of ['identity_artifact_reference','permission_artifact_reference','enumeration_artifact_reference','audit_artifact_reference']) {
+      if (typeof priorAttestation[field] === 'string') priorArtifactReferences.add(priorAttestation[field]);
+    }
+  }
+  if (refs.some((reference) => priorArtifactReferences.has(reference))) {
+    throw new Error('provider evidence artifact references must be distinct from all source and other provider evidence artifacts');
   }
   const privateKeyBytes = readStableEvidence(args.get('--private-key-file'), 'attester private key');
   // Key material may be read-only; enforce no group/other permission bits before parsing.
