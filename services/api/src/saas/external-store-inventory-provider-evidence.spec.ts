@@ -263,7 +263,7 @@ describe('external-store provider-native inventory capture contract', () => {
         attestation_key_id: 'collector.external-inventory.v1',
         attestation_owner_reference: 'owner.collector.external-inventory',
       });
-      expect(receipt.attestation_signature).toBeUndefined();
+      expect('attestation_signature' in receipt).toBe(false);
       expect(receipt.pagination_proof_sha256).toBe(digest(source.pagination_proof_bytes));
       expect(receipt.pagination_proof_size_bytes).toBe(source.pagination_proof_bytes.length);
     }
