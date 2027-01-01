@@ -172,6 +172,7 @@ if (args.decision === 'PASS') {
     ['erasure ledger enumeration completeness', evidence.verification?.erasureLedgerEnumerationStatus === 'COMPLETE_PAGINATION_EXHAUSTED'],
     ['signed erasure ledger entry count', Number.isSafeInteger(evidence.verification?.erasureLedgerEntryCount) && evidence.verification.erasureLedgerEntryCount >= 0 && evidence.verification.erasureReplayRequests <= evidence.verification.erasureLedgerEntryCount],
     ['signed erasure ledger tenant count', Number.isSafeInteger(evidence.verification?.erasureLedgerTenantCount) && evidence.verification.erasureLedgerTenantCount >= 0 && evidence.verification.erasureLedgerTenantCount <= evidence.verification.erasureLedgerEntryCount],
+    ['independently verified tenant count matches signed ledger', Number.isSafeInteger(evidence.verification?.erasureLedgerVerifiedTenantCount) && evidence.verification.erasureLedgerVerifiedTenantCount === evidence.verification?.erasureLedgerTenantCount],
     ['erasure ledger coverage timestamps', erasureLedgerCoverageFrom !== null && erasureLedgerCoverageThrough !== null && erasureLedgerGeneratedAt !== null],
     ['erasure ledger coverage includes restored snapshot', Number.isFinite(restoredWatermarkMs) && erasureLedgerCoverageFrom !== null && erasureLedgerCoverageFrom <= restoredWatermarkMs / 1000],
     ['erasure ledger coverage watermark matches replay watermark', erasureLedgerCoverageThrough !== null && erasureLedgerWatermark !== null && erasureLedgerCoverageThrough === erasureLedgerWatermark],
