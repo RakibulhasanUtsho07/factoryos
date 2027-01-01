@@ -29,6 +29,7 @@ export type ExternalStoreInventoryProviderSourceKind =
 const SAFE_REFERENCE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SHA256 = /^[a-f0-9]{64}$/;
+const KEY_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
 const DEFAULT_PAGE_SIZE = 500;
 const MAX_PAGE_SIZE = 1000;
 const DEFAULT_MAX_PAGES_PER_SCOPE = 1000;
@@ -56,6 +57,8 @@ export interface ExternalStoreInventoryProviderScope {
 export interface ExternalStoreInventoryProviderScopeDiscovery {
   scopes: ExternalStoreInventoryProviderScope[];
   principal_reference: string;
+  attestation_key_id: string;
+  attestation_owner_reference: string;
   discovery_reference: string;
   discovery_audit_reference: string;
   provider_policy_audit_reference: string;
@@ -133,6 +136,31 @@ export interface ExternalStoreInventoryProviderCaptureInput {
   now?: Date;
 }
 
+export interface ExternalStoreInventoryUnsignedSourceReceipt {
+  tenant_id: string;
+  category_code: string;
+  manifest_id: string;
+  source_kind: ExternalStoreInventoryProviderSourceKind;
+  source_reference: string;
+  collection_run_reference: string;
+  status: 'COMPLETE';
+  pagination_exhausted: true;
+  pages_fetched: number;
+  item_count: number;
+  result_sha256: string;
+  result_artifact_reference: string;
+  result_artifact_size_bytes: number;
+  query_sha256: string;
+  pagination_proof_reference: string;
+  pagination_proof_sha256: string;
+  pagination_proof_size_bytes: number;
+  scope_sha256: string;
+  started_at: string;
+  completed_at: string;
+  attestation_key_id: string;
+  attestation_owner_reference: string;
+}
+
 export interface ExternalStoreInventoryProviderSourceCapture {
   source_kind: ExternalStoreInventoryProviderSourceKind;
   source_reference: string;
@@ -151,6 +179,8 @@ export interface ExternalStoreInventoryProviderSourceCapture {
   started_at: string;
   completed_at: string;
   audit_references: string[];
+  /** Direct input for the collector signer after result/proof files are staged read-only. */
+  unsigned_source_receipt: ExternalStoreInventoryUnsignedSourceReceipt;
   /** Exact page payload bytes, in page order, newline-delimited. Stage as a read-only file. */
   result_artifact_bytes: Buffer;
   /** Exact v1 page-chain proof JSON bytes. Stage as a separate read-only file. */
@@ -342,6 +372,8 @@ function manifestScope(scopes: ExternalStoreInventoryProviderScope[]): ExternalS
 function validateDiscovery(value: ExternalStoreInventoryProviderScopeDiscovery): {
   scopes: ExternalStoreInventoryProviderScope[];
   principal: string;
+  attestationKeyId: string;
+  attestationOwner: string;
   discovery: string;
   discoveryAudit: string;
   policyAudit: string;
@@ -351,6 +383,10 @@ function validateDiscovery(value: ExternalStoreInventoryProviderScopeDiscovery):
   if (!isRecord(value)) return fail('provider scope discovery evidence is missing');
   const scopes = canonicalProviderScopes(value.scopes);
   const principal = safeReference(value.principal_reference, 'provider inventory collector principal');
+  if (typeof value.attestation_key_id !== 'string' || !KEY_ID.test(value.attestation_key_id)) {
+    return fail('provider collector attestation key ID is invalid');
+  }
+  const attestationOwner = safeReference(value.attestation_owner_reference, 'provider collector attestation owner');
   const discovery = safeReference(value.discovery_reference, 'provider scope discovery reference');
   const discoveryAudit = safeReference(value.discovery_audit_reference, 'provider scope discovery audit reference');
   const policyAudit = safeReference(value.provider_policy_audit_reference, 'provider read-only policy audit reference');
@@ -368,7 +404,8 @@ function validateDiscovery(value: ExternalStoreInventoryProviderScopeDiscovery):
     return fail('provider scope discovery page count is outside its bounded limit');
   }
   return {
-    scopes, principal, discovery, discoveryAudit, policyAudit,
+    scopes, principal, attestationKeyId: value.attestation_key_id, attestationOwner,
+    discovery, discoveryAudit, policyAudit,
     policyDigest: value.read_only_policy_sha256, pagesFetched: value.pages_fetched,
   };
 }
@@ -477,6 +514,10 @@ async function captureSource(
   principal: string,
   manifestScopeSha256: string,
   manifestId: string,
+  tenantId: string,
+  categoryCode: string,
+  attestationKeyId: string,
+  attestationOwner: string,
   baseRunReference: string,
   startedAt: string,
   bounds: { pageSize: number; maxPages: number; now: Date },
@@ -608,6 +649,33 @@ async function captureSource(
   if (resultBytes.length > 16 * 1024 * 1024 || proofBytes.length > 16 * 1024 * 1024) {
     return fail(kind + ' result or pagination proof artifact exceeds 16 MiB');
   }
+  const resultArtifactReference = proof.result_artifact_reference;
+  const paginationProofReference = artifactReference(manifestId, kind, 'pagination');
+  const completedAt = bounds.now.toISOString();
+  const unsignedSourceReceipt: ExternalStoreInventoryUnsignedSourceReceipt = {
+    tenant_id: tenantId,
+    category_code: categoryCode,
+    manifest_id: manifestId.toLowerCase(),
+    source_kind: kind,
+    source_reference: sourceReference,
+    collection_run_reference: sourceRunReference,
+    status: 'COMPLETE',
+    pagination_exhausted: true,
+    pages_fetched: pagesFetched,
+    item_count: itemCount,
+    result_sha256: resultDigest,
+    result_artifact_reference: resultArtifactReference,
+    result_artifact_size_bytes: resultBytes.length,
+    query_sha256: querySha,
+    pagination_proof_reference: paginationProofReference,
+    pagination_proof_sha256: sha256(proofBytes),
+    pagination_proof_size_bytes: proofBytes.length,
+    scope_sha256: manifestScopeSha256,
+    started_at: startedAt,
+    completed_at: completedAt,
+    attestation_key_id: attestationKeyId,
+    attestation_owner_reference: attestationOwner,
+  };
   return {
     source_kind: kind,
     source_reference: sourceReference,
@@ -624,8 +692,9 @@ async function captureSource(
     pagination_proof_size_bytes: proofBytes.length,
     scope_sha256: manifestScopeSha256,
     started_at: startedAt,
-    completed_at: bounds.now.toISOString(),
+    completed_at: completedAt,
     audit_references: [...auditReferences].sort(),
+    unsigned_source_receipt: unsignedSourceReceipt,
     result_artifact_bytes: resultBytes,
     pagination_proof_bytes: proofBytes,
   };
@@ -658,7 +727,8 @@ export async function captureExternalStoreInventoryProvider(
   for (const kind of EXTERNAL_STORE_INVENTORY_PROVIDER_SOURCE_KINDS) {
     const captured = await captureSource(
       gateway, kind, discovery.scopes, providerScopeSha256, discovery.principal,
-      manifestScopeSha256, input.manifest_id, input.collection_run_reference,
+      manifestScopeSha256, input.manifest_id, input.tenant_id.toLowerCase(), input.category_code,
+      discovery.attestationKeyId, discovery.attestationOwner, input.collection_run_reference,
       startedAt, bounds, { items: itemBudget, pages: pageBudget },
     );
     const proofObject = JSON.parse(captured.pagination_proof_bytes.toString('utf8')) as Record<string, unknown>;
