@@ -62,6 +62,10 @@ interface InventoryManifestFixture {
     result_sha256: string;
     result_artifact_reference: string;
     result_artifact_size_bytes: number;
+    query_sha256: string;
+    pagination_proof_reference: string;
+    pagination_proof_sha256: string;
+    pagination_proof_size_bytes: number;
     scope_sha256: string;
     started_at: string;
     completed_at: string;
@@ -96,6 +100,10 @@ function manifest(overrides: Partial<InventoryManifestFixture> = {}): InventoryM
       result_sha256: createHash('sha256').update(sourceKind).digest('hex'),
       result_artifact_reference: 'artifact.inventory.' + sourceKind.toLowerCase(),
       result_artifact_size_bytes: Buffer.byteLength(sourceKind, 'utf8'),
+      query_sha256: createHash('sha256').update('query:' + sourceKind).digest('hex'),
+      pagination_proof_reference: 'artifact.pagination.' + sourceKind.toLowerCase(),
+      pagination_proof_sha256: '',
+      pagination_proof_size_bytes: 0,
       scope_sha256: scopeSha256,
       started_at: now,
       completed_at: now,
@@ -103,6 +111,36 @@ function manifest(overrides: Partial<InventoryManifestFixture> = {}): InventoryM
       attestation_owner_reference: collectorKeys.get(sourceKind)!.ownerReference,
       attestation_signature: '',
     })).map((source) => {
+      const resultBytes = Buffer.from(source.source_kind, 'utf8');
+      const proofBytes = Buffer.from(JSON.stringify({
+        schema: 'factoryos.external-store-inventory-pagination-proof/v1',
+        tenant_id: tenant,
+        category_code: 'BUSINESS_DATA',
+        manifest_id: manifestId,
+        source_kind: source.source_kind,
+        source_reference: source.source_reference,
+        collection_run_reference: source.collection_run_reference,
+        scope_sha256: source.scope_sha256,
+        query_sha256: source.query_sha256,
+        result_artifact_reference: source.result_artifact_reference,
+        result_sha256: source.result_sha256,
+        result_size_bytes: source.result_artifact_size_bytes,
+        pagination_exhausted: true,
+        total_pages: source.pages_fetched,
+        total_items: source.item_count,
+        pages: [{
+          page_number: 1,
+          request_cursor_sha256: createHash('sha256')
+            .update('factoryos.external-store-inventory.pagination.initial-cursor.v1').digest('hex'),
+          next_cursor_sha256: null,
+          response_offset_bytes: 0,
+          response_size_bytes: resultBytes.length,
+          response_sha256: createHash('sha256').update(resultBytes).digest('hex'),
+          item_count: source.item_count,
+        }],
+      }), 'utf8');
+      source.pagination_proof_sha256 = createHash('sha256').update(proofBytes).digest('hex');
+      source.pagination_proof_size_bytes = proofBytes.length;
       const key = collectorKeys.get(source.source_kind as typeof REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS[number])!;
       const message = Buffer.from(canonicalizeExternalStoreInventorySourceReceipt(source, {
         tenantId: tenant, categoryCode: 'BUSINESS_DATA', manifestId,
@@ -258,20 +296,51 @@ describe('external-store inventory manifest', () => {
     );
     const seen: string[] = [];
     const reader = {
-      verifyArtifact: jest.fn(async (reference: string, digest: string) => {
+      readVerifiedArtifact: jest.fn(async (reference: string) => {
         seen.push(reference);
-        const source = validated.sources.find((item) => item.result_artifact_reference === reference);
+        const source = validated.sources.find((item) => item.result_artifact_reference === reference
+          || item.pagination_proof_reference === reference)!;
+        const resultBytes = Buffer.from(source.source_kind, 'utf8');
+        const proofBytes = Buffer.from(JSON.stringify({
+          schema: 'factoryos.external-store-inventory-pagination-proof/v1',
+          tenant_id: tenant,
+          category_code: 'BUSINESS_DATA',
+          manifest_id: manifestId,
+          source_kind: source.source_kind,
+          source_reference: source.source_reference,
+          collection_run_reference: source.collection_run_reference,
+          scope_sha256: source.scope_sha256,
+          query_sha256: source.query_sha256,
+          result_artifact_reference: source.result_artifact_reference,
+          result_sha256: source.result_sha256,
+          result_size_bytes: source.result_artifact_size_bytes,
+          pagination_exhausted: true,
+          total_pages: source.pages_fetched,
+          total_items: source.item_count,
+          pages: [{
+            page_number: 1,
+            request_cursor_sha256: createHash('sha256')
+              .update('factoryos.external-store-inventory.pagination.initial-cursor.v1').digest('hex'),
+            next_cursor_sha256: null,
+            response_offset_bytes: 0,
+            response_size_bytes: resultBytes.length,
+            response_sha256: createHash('sha256').update(resultBytes).digest('hex'),
+            item_count: source.item_count,
+          }],
+        }), 'utf8');
+        const bytes = reference === source.result_artifact_reference ? resultBytes : proofBytes;
         return {
           reference,
-          sha256: digest,
-          sizeBytes: source?.result_artifact_size_bytes ?? 0,
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+          sizeBytes: bytes.length,
+          bytes,
         };
       }),
     };
     await expect(verifyExternalStoreInventorySourceArtifacts(validated, reader, 'outer-inventory-manifest'))
       .resolves.toBeUndefined();
-    expect(reader.verifyArtifact).toHaveBeenCalledTimes(REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.length);
-    expect(new Set(seen).size).toBe(REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.length);
+    expect(reader.readVerifiedArtifact).toHaveBeenCalledTimes(REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.length * 2);
+    expect(new Set(seen).size).toBe(REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.length * 2);
   });
 
   it('rejects changed source bytes, wrong byte counts and manifest self-reference during read-back', async () => {
@@ -280,26 +349,32 @@ describe('external-store inventory manifest', () => {
     );
     const first = validated.sources[0]!;
     const wrongDigestReader = {
-      verifyArtifact: jest.fn(async (reference: string) => ({
-        reference, sha256: 'f'.repeat(64), sizeBytes: first.result_artifact_size_bytes,
-      })),
+      readVerifiedArtifact: jest.fn(async (reference: string) => {
+        const bytes = Buffer.from(first.source_kind, 'utf8');
+        return { reference, sha256: 'f'.repeat(64), sizeBytes: bytes.length, bytes };
+      }),
     };
     await expect(verifyExternalStoreInventorySourceArtifacts(validated, wrongDigestReader, 'outer-manifest'))
       .rejects.toThrow(/does not match the signed digest and byte count/);
 
     const wrongSizeReader = {
-      verifyArtifact: jest.fn(async (reference: string, digest: string) => ({
-        reference, sha256: digest, sizeBytes: first.result_artifact_size_bytes + 1,
-      })),
+      readVerifiedArtifact: jest.fn(async (reference: string) => {
+        const bytes = Buffer.from(first.source_kind, 'utf8');
+        return {
+          reference, sha256: createHash('sha256').update(bytes).digest('hex'),
+          sizeBytes: bytes.length + 1, bytes,
+        };
+      }),
     };
     await expect(verifyExternalStoreInventorySourceArtifacts(validated, wrongSizeReader, 'outer-manifest'))
       .rejects.toThrow(/does not match the signed digest and byte count/);
 
     await expect(verifyExternalStoreInventorySourceArtifacts(
       validated,
-      { verifyArtifact: jest.fn(async (reference: string, digest: string) => ({
-        reference, sha256: digest, sizeBytes: first.result_artifact_size_bytes,
-      })) },
+      { readVerifiedArtifact: jest.fn(async (reference: string) => {
+        const bytes = Buffer.from(first.source_kind, 'utf8');
+        return { reference, sha256: createHash('sha256').update(bytes).digest('hex'), sizeBytes: bytes.length, bytes };
+      }) },
       first.result_artifact_reference,
     )).rejects.toThrow(/distinct from the inventory manifest/);
   });
