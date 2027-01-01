@@ -250,6 +250,39 @@ export class SaasTenantRetentionController {
     return this.propagation.listPropagationRuns(context.tenantId, context.userId, requestId, limit);
   }
 
+  @Get('erasure-requests/:requestId/propagation-runs/:runId/evidence')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('saas.data_retention.read')
+  getPropagationRunEvidence(
+    @Req() request: RetentionRequest,
+    @Param('requestId', new ParseUUIDPipe()) requestId: string,
+    @Param('runId', new ParseUUIDPipe()) runId: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    const context = this.context(request);
+    return this.propagation.getPropagationRunEvidence(
+      context.tenantId, context.userId, requestId, runId, limit, offset,
+    );
+  }
+
+  @Get('erasure-requests/:requestId/propagation-runs/:runId/evidence/resources/:resourceId/events')
+  @UseGuards(PermissionGuard)
+  @RequirePermission('saas.data_retention.read')
+  listPropagationResourceEvents(
+    @Req() request: RetentionRequest,
+    @Param('requestId', new ParseUUIDPipe()) requestId: string,
+    @Param('runId', new ParseUUIDPipe()) runId: string,
+    @Param('resourceId', new ParseUUIDPipe()) resourceId: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    const context = this.context(request);
+    return this.propagation.listPropagationResourceEvents(
+      context.tenantId, context.userId, requestId, runId, resourceId, limit, offset,
+    );
+  }
+
   @Post('finance-policies')
   @UseGuards(PermissionGuard)
   @RequirePermission('saas.data_retention.write')

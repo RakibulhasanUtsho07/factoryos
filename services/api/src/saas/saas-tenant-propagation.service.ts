@@ -69,7 +69,7 @@ type BackupCopyClassCoverageRow = QueryResultRow & {
 };
 
 type PropagationRunRow = QueryResultRow & {
-  run_id: string; request_hash: string; status: 'RUNNING' | 'PARTIAL' | 'FAILED' | 'VERIFIED';
+  run_id: string; request_version: string | number; request_hash: string; status: 'RUNNING' | 'PARTIAL' | 'FAILED' | 'VERIFIED';
   external_manifest: Record<string, unknown> | string; manifest_digest: string | null; target_count: number;
   verified_targets: number; planned_copies: string | number; deleted_copies: string | number;
   residual_copies: string | number; failure_code: string | null;
@@ -1091,6 +1091,306 @@ export class SaasTenantPropagationService {
     return { items: result.rows.map((row) => this.mapRun(row)), count: result.rows.length, limit };
   }
 
+  async getPropagationRunEvidence(
+    tenantValue: string, actorValue: string, requestValue: string, runValue: string,
+    rawLimit?: string, rawOffset?: string,
+  ) {
+    const tenantId = this.uuid(tenantValue, 'tenantId');
+    const actorUserId = this.uuid(actorValue, 'actorUserId');
+    const requestId = this.uuid(requestValue, 'requestId');
+    const runId = this.uuid(runValue, 'runId');
+    await this.iamService.authorize(actorUserId, tenantId, 'saas.data_retention.read');
+    const limit = rawLimit === undefined || rawLimit.trim() === '' ? 100 : Number(rawLimit);
+    const offset = rawOffset === undefined || rawOffset.trim() === '' ? 0 : Number(rawOffset);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) {
+      throw new BadRequestException('limit must be between 1 and 500');
+    }
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1000000) {
+      throw new BadRequestException('offset must be between 0 and 1000000');
+    }
+
+    return this.database.transaction(async (client) => {
+    const runResult = await client.query<PropagationRunRow>(
+      `SELECT * FROM saas_tenant_external_propagation_runs
+       WHERE tenant_id=$1 AND request_id=$2 AND run_id=$3`,
+      [tenantId, requestId, runId],
+    );
+    const run = runResult.rows[0];
+    if (!run) throw new NotFoundException('External propagation run not found');
+
+    const [requestResult, receiptResult, manifestResult, resourceResult] = await Promise.all([
+      client.query<QueryResultRow & { status: string; export_bundle_digest: string | null; propagation_run_id: string | null; propagation_manifest_digest: string | null; propagation_verified_at: string | null }>(
+        `SELECT status,export_bundle_digest,propagation_run_id::text AS propagation_run_id,propagation_manifest_digest,propagation_verified_at
+         FROM saas_tenant_data_erasure_requests
+         WHERE tenant_id=$1 AND request_id=$2 AND version=$3`,
+        [tenantId, requestId, run.request_version],
+      ),
+      client.query<QueryResultRow & {
+        target_id: string; store_kind: string; attempt_no: number; status: string; outcome_code: string;
+        manifest_kind: string; resource_class: string; adapter_version: string | null;
+        planned_copies: string | number; deleted_copies: string | number; residual_copies: string | number;
+        manifest_digest: string; verified_manifest_digest: string | null; verification_reference: string | null;
+        provider_receipt_reference: string | null; residual_manifest: unknown[] | string;
+        failure_code: string | null; policy_versions: Record<string, unknown> | string;
+        max_page_size: number | null; max_batch_size: number | null; created_at: string; completed_at: string;
+      }>(
+        `SELECT target_id,store_kind,attempt_no,status,outcome_code,manifest_kind,resource_class,
+                adapter_version,planned_copies,deleted_copies,residual_copies,manifest_digest,
+                verified_manifest_digest,verification_reference,provider_receipt_reference,
+                residual_manifest,failure_code,policy_versions,max_page_size,max_batch_size,
+                created_at,completed_at
+         FROM saas_tenant_external_propagation_receipts
+         WHERE tenant_id=$1 AND request_id=$2 AND run_id=$3
+         ORDER BY target_id,attempt_no`,
+        [tenantId, requestId, runId],
+      ),
+      client.query<QueryResultRow & {
+        manifest_id: string; target_id: string; store_kind: string; adapter_key: string; adapter_version: string;
+        resource_class: string; manifest_digest: string; resource_count: string | number;
+        state: string; sealed_at: string | null; policy_versions: Record<string, unknown> | string;
+        prepared_count: string | number; delete_requested_count: string | number;
+        deleted_count: string | number; verified_count: string | number; verified_bound_count: string | number; blocked_count: string | number;
+        retained_count: string | number; retryable_count: string | number; missing_event_count: string | number;
+      }>(
+        `SELECT m.id::text AS manifest_id,m.target_id,m.store_kind,m.adapter_key,m.adapter_version,
+                m.resource_class,m.manifest_digest,m.resource_count,m.state,m.sealed_at,m.policy_versions,
+                count(i.id) FILTER (WHERE latest.outcome_code='PREPARED')::integer AS prepared_count,
+                count(i.id) FILTER (WHERE latest.outcome_code='DELETE_REQUESTED')::integer AS delete_requested_count,
+                count(i.id) FILTER (WHERE latest.outcome_code='DELETED')::integer AS deleted_count,
+                count(i.id) FILTER (WHERE latest.outcome_code='VERIFIED')::integer AS verified_count,
+                count(i.id) FILTER (WHERE latest.outcome_code='VERIFIED'
+                  AND latest.verified_manifest_digest=m.manifest_digest AND latest.residual_count=0)::integer AS verified_bound_count,
+                count(i.id) FILTER (WHERE latest.outcome_code='BLOCKED')::integer AS blocked_count,
+                count(i.id) FILTER (WHERE latest.outcome_code='RETAINED')::integer AS retained_count,
+                count(i.id) FILTER (WHERE latest.outcome_code='FAILED_RETRYABLE')::integer AS retryable_count,
+                count(i.id) FILTER (WHERE latest.outcome_code IS NULL)::integer AS missing_event_count
+         FROM saas_tenant_external_propagation_manifests m
+         LEFT JOIN saas_tenant_external_propagation_manifest_items i
+           ON i.tenant_id=m.tenant_id AND i.manifest_id=m.id
+         LEFT JOIN LATERAL (
+           SELECT e.outcome_code,e.verified_manifest_digest,e.residual_count
+           FROM saas_tenant_external_propagation_resource_events e
+           WHERE e.tenant_id=i.tenant_id AND e.manifest_id=i.manifest_id AND e.resource_id=i.id
+           ORDER BY e.attempt_no DESC,e.event_no DESC LIMIT 1
+         ) latest ON true
+         WHERE m.tenant_id=$1 AND m.request_id=$2 AND m.run_id=$3
+         GROUP BY m.id
+         ORDER BY m.target_id,m.created_at,m.id`,
+        [tenantId, requestId, runId],
+      ),
+      client.query<QueryResultRow & {
+        manifest_id: string; target_id: string; resource_id: string; resource_ordinal: number;
+        resource_kind: string; resource_identity_digest: string; latest_outcome: string | null;
+        latest_attempt_no: number | null; latest_event_no: number | null; residual_count: string | number | null;
+        failure_code: string | null; last_event_at: string | null;
+      }>(
+        `SELECT m.id::text AS manifest_id,m.target_id,i.id::text AS resource_id,i.resource_ordinal,
+                i.resource_kind,i.resource_identity_digest,latest.outcome_code AS latest_outcome,
+                latest.attempt_no AS latest_attempt_no,latest.event_no AS latest_event_no,
+                latest.residual_count,latest.failure_code,latest.created_at AS last_event_at
+         FROM saas_tenant_external_propagation_manifests m
+         JOIN saas_tenant_external_propagation_manifest_items i
+           ON i.tenant_id=m.tenant_id AND i.manifest_id=m.id
+         LEFT JOIN LATERAL (
+           SELECT e.outcome_code,e.attempt_no,e.event_no,e.residual_count,e.failure_code,e.created_at
+           FROM saas_tenant_external_propagation_resource_events e
+           WHERE e.tenant_id=i.tenant_id AND e.manifest_id=i.manifest_id AND e.resource_id=i.id
+           ORDER BY e.attempt_no DESC,e.event_no DESC LIMIT 1
+         ) latest ON true
+         WHERE m.tenant_id=$1 AND m.request_id=$2 AND m.run_id=$3
+         ORDER BY m.target_id,m.created_at,m.id,i.resource_ordinal
+         LIMIT $4 OFFSET $5`,
+        [tenantId, requestId, runId, limit, offset],
+      ),
+    ]);
+
+    const manifests = manifestResult.rows.map((row) => ({
+      manifestId: row.manifest_id, targetId: row.target_id, storeKind: row.store_kind,
+      adapterKey: row.adapter_key, adapterVersion: row.adapter_version, resourceClass: row.resource_class,
+      manifestDigest: row.manifest_digest, resourceCount: Number(row.resource_count),
+      state: row.state, sealedAt: row.sealed_at,
+      policyVersions: this.jsonObject(row.policy_versions),
+      latestResourceOutcomes: {
+        prepared: Number(row.prepared_count), deleteRequested: Number(row.delete_requested_count),
+        deleted: Number(row.deleted_count), verified: Number(row.verified_count), verifiedBound: Number(row.verified_bound_count),
+        blocked: Number(row.blocked_count), retained: Number(row.retained_count),
+        failedRetryable: Number(row.retryable_count), missing: Number(row.missing_event_count),
+      },
+    }));
+    const totalResources = manifests.reduce((sum, row) => sum + row.resourceCount, 0);
+    const erasureRequest = requestResult.rows[0];
+    if (!erasureRequest) throw new NotFoundException('Tenant erasure request not found');
+    const persistedRunManifest = this.jsonObject(run.external_manifest);
+    const expectedTargetIds = Array.isArray(persistedRunManifest.targetIds)
+      ? persistedRunManifest.targetIds.map(String).sort() : [];
+    const sourceExportBoundToRequest = typeof persistedRunManifest.sourceExportDigest === 'string'
+      && erasureRequest.export_bundle_digest === persistedRunManifest.sourceExportDigest;
+    const runVerifiedTargetCountMatches = Number(run.verified_targets) === expectedTargetIds.length
+      && expectedTargetIds.length === Number(run.target_count);
+    const latestReceiptByTarget = new Map<string, (typeof receiptResult.rows)[number]>();
+    for (const receipt of receiptResult.rows) latestReceiptByTarget.set(receipt.target_id, receipt);
+    const latestReceipts = [...latestReceiptByTarget.values()];
+    const receiptByTarget = latestReceiptByTarget;
+    const manifestByTarget = new Map(manifests.map((manifest) => [manifest.targetId, manifest]));
+    const targetReceiptCoverageComplete = new Set(expectedTargetIds).size === expectedTargetIds.length
+      && runVerifiedTargetCountMatches
+      && expectedTargetIds.length === Number(run.target_count)
+      && latestReceipts.length === expectedTargetIds.length
+      && expectedTargetIds.every((targetId) => {
+        const receipt = receiptByTarget.get(targetId);
+        return !!receipt && receipt.status === 'VERIFIED' && receipt.outcome_code === 'COMPLETED'
+          && receipt.manifest_kind === 'RESOURCE_IDENTITIES'
+          && receipt.verified_manifest_digest === receipt.manifest_digest
+          && String(receipt.residual_copies) === '0'
+          && String(receipt.deleted_copies) === String(receipt.planned_copies);
+      });
+    const perResourceEventCoverageComplete = expectedTargetIds.length === manifests.length
+      && expectedTargetIds.every((targetId) => {
+        const manifest = manifestByTarget.get(targetId);
+        const receipt = receiptByTarget.get(targetId);
+        if (!manifest || !receipt || manifest.state !== 'SEALED'
+          || manifest.manifestDigest !== receipt.manifest_digest
+          || manifest.resourceCount !== Number(receipt.planned_copies)) return false;
+        const outcomes = manifest.latestResourceOutcomes;
+        return outcomes.verified === manifest.resourceCount && outcomes.verifiedBound === manifest.resourceCount && outcomes.missing === 0
+          && outcomes.prepared === 0 && outcomes.deleteRequested === 0 && outcomes.deleted === 0
+          && outcomes.blocked === 0 && outcomes.retained === 0 && outcomes.failedRetryable === 0;
+      });
+    const latestPlanned = latestReceipts.reduce((sum, receipt) => sum + BigInt(String(receipt.planned_copies)), 0n);
+    const latestDeleted = latestReceipts.reduce((sum, receipt) => sum + BigInt(String(receipt.deleted_copies)), 0n);
+    const latestResidual = latestReceipts.reduce((sum, receipt) => sum + BigInt(String(receipt.residual_copies)), 0n);
+    const runTotalsMatchLatestReceipts = latestPlanned === BigInt(String(run.planned_copies))
+      && latestDeleted === BigInt(String(run.deleted_copies))
+      && latestResidual === BigInt(String(run.residual_copies));
+    const requestBoundToThisRun = sourceExportBoundToRequest
+      && erasureRequest.status === 'VERIFIED'
+      && erasureRequest.propagation_run_id === runId
+      && erasureRequest.propagation_manifest_digest === run.manifest_digest
+      && !!erasureRequest.propagation_verified_at
+      && run.status === 'VERIFIED' && !!run.manifest_digest;
+    const wholeTenantErasureVerified = requestBoundToThisRun && targetReceiptCoverageComplete
+      && perResourceEventCoverageComplete && runTotalsMatchLatestReceipts && latestResidual === 0n
+      && latestDeleted === latestPlanned;
+    return {
+      run: this.mapRun(run),
+      verificationSummary: {
+        requestStatus: erasureRequest.status,
+        sourceExportBoundToRequest,
+        requestBoundToThisRun,
+        runVerifiedTargetCountMatches,
+        targetReceiptCoverageComplete,
+        perResourceEventCoverageComplete,
+        runTotalsMatchLatestReceipts,
+        aggregatePlannedCopies: latestPlanned.toString(),
+        aggregateDeletedCopies: latestDeleted.toString(),
+        aggregateResidualCopies: latestResidual.toString(),
+        wholeTenantErasureVerified,
+      },
+      receiptAttempts: receiptResult.rows.map((row) => ({
+        targetId: row.target_id, storeKind: row.store_kind, attemptNo: Number(row.attempt_no),
+        status: row.status, outcomeCode: row.outcome_code, manifestKind: row.manifest_kind,
+        resourceClass: row.resource_class, adapterVersion: row.adapter_version,
+        plannedCopies: String(row.planned_copies), deletedCopies: String(row.deleted_copies),
+        residualCopies: String(row.residual_copies), manifestDigest: row.manifest_digest,
+        verifiedManifestDigest: row.verified_manifest_digest, verificationReference: row.verification_reference,
+        providerReceiptReference: row.provider_receipt_reference,
+        residualReferenceCount: this.jsonArray(row.residual_manifest).length,
+        failureCode: row.failure_code,
+        policyVersions: this.jsonObject(row.policy_versions),
+        maxPageSize: row.max_page_size, maxBatchSize: row.max_batch_size,
+        createdAt: row.created_at, completedAt: row.completed_at,
+      })),
+      manifests,
+      resources: {
+        limit, offset, totalCount: totalResources,
+        hasMore: offset + resourceResult.rows.length < totalResources,
+        items: resourceResult.rows.map((row) => ({
+          manifestId: row.manifest_id, targetId: row.target_id, resourceId: row.resource_id,
+          ordinal: Number(row.resource_ordinal), resourceKind: row.resource_kind,
+          identityDigest: row.resource_identity_digest, latestOutcome: row.latest_outcome,
+          latestAttemptNo: row.latest_attempt_no === null ? null : Number(row.latest_attempt_no),
+          latestEventNo: row.latest_event_no === null ? null : Number(row.latest_event_no),
+          residualCount: row.residual_count === null ? null : String(row.residual_count),
+          failureCode: row.failure_code, lastEventAt: row.last_event_at,
+        })),
+      },
+      privacy: { rawSourceManifestIncluded: false, providerResourceReferencesIncluded: false, configReferencesIncluded: false },
+    };
+    }, { tenantId, userId: actorUserId, isolationLevel: 'REPEATABLE READ', readOnly: true });
+  }
+
+  async listPropagationResourceEvents(
+    tenantValue: string, actorValue: string, requestValue: string, runValue: string,
+    resourceValue: string, rawLimit?: string, rawOffset?: string,
+  ) {
+    const tenantId = this.uuid(tenantValue, 'tenantId');
+    const actorUserId = this.uuid(actorValue, 'actorUserId');
+    const requestId = this.uuid(requestValue, 'requestId');
+    const runId = this.uuid(runValue, 'runId');
+    const resourceId = this.uuid(resourceValue, 'resourceId');
+    await this.iamService.authorize(actorUserId, tenantId, 'saas.data_retention.read');
+    const limit = rawLimit === undefined || rawLimit.trim() === '' ? 100 : Number(rawLimit);
+    const offset = rawOffset === undefined || rawOffset.trim() === '' ? 0 : Number(rawOffset);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
+      throw new BadRequestException('limit must be between 1 and 200');
+    }
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > 100000) {
+      throw new BadRequestException('offset must be between 0 and 100000');
+    }
+    return this.database.transaction(async (client) => {
+    const resourceResult = await client.query<QueryResultRow & {
+      manifest_id: string; target_id: string; resource_id: string; resource_kind: string;
+      resource_identity_digest: string; manifest_digest: string;
+    }>(
+      `SELECT m.id::text AS manifest_id,m.target_id,i.id::text AS resource_id,i.resource_kind,
+              i.resource_identity_digest,m.manifest_digest
+       FROM saas_tenant_external_propagation_manifests m
+       JOIN saas_tenant_external_propagation_manifest_items i
+         ON i.tenant_id=m.tenant_id AND i.manifest_id=m.id
+       JOIN saas_tenant_external_propagation_runs r
+         ON r.tenant_id=m.tenant_id AND r.request_id=m.request_id AND r.run_id=m.run_id
+       WHERE m.tenant_id=$1 AND m.request_id=$2 AND m.run_id=$3 AND i.id=$4::uuid
+         AND r.request_id=$2`,
+      [tenantId, requestId, runId, resourceId],
+    );
+    const resource = resourceResult.rows[0];
+    if (!resource) throw new NotFoundException('External propagation resource not found');
+    const eventResult = await client.query<QueryResultRow & {
+      attempt_no: number; event_no: number; outcome_code: string;
+      provider_receipt_reference: string | null; verification_reference: string | null;
+      verified_manifest_digest: string | null; residual_count: string | number;
+      failure_code: string | null; created_at: string;
+    }>(
+      `SELECT attempt_no,event_no,outcome_code,provider_receipt_reference,verification_reference,
+              verified_manifest_digest,residual_count,failure_code,created_at
+       FROM saas_tenant_external_propagation_resource_events
+       WHERE tenant_id=$1 AND manifest_id=$2::uuid AND resource_id=$3::uuid
+       ORDER BY attempt_no,event_no
+       LIMIT $4 OFFSET $5`,
+      [tenantId, resource.manifest_id, resourceId, limit + 1, offset],
+    );
+    return {
+      resource: {
+        manifestId: resource.manifest_id, targetId: resource.target_id, resourceId: resource.resource_id,
+        resourceKind: resource.resource_kind, identityDigest: resource.resource_identity_digest,
+        manifestDigest: resource.manifest_digest,
+      },
+      events: {
+        limit, offset, items: eventResult.rows.slice(0, limit).map((row) => ({
+          attemptNo: Number(row.attempt_no), eventNo: Number(row.event_no), outcomeCode: row.outcome_code,
+          providerReceiptReference: row.provider_receipt_reference,
+          verificationReference: row.verification_reference,
+          verifiedManifestDigest: row.verified_manifest_digest,
+          residualCount: String(row.residual_count), failureCode: row.failure_code,
+          createdAt: row.created_at,
+        })),
+        hasMore: eventResult.rows.length > limit,
+      },
+      privacy: { rawResourceReferenceIncluded: false, resourceContentIncluded: false },
+    };
+    }, { tenantId, userId: actorUserId, isolationLevel: 'REPEATABLE READ', readOnly: true });
+  }
+
   private async persistResourceManifestAndRunPlan(input: {
     tenantId: string;
     actorUserId: string;
@@ -1945,9 +2245,69 @@ export class SaasTenantPropagationService {
   }
   private mapRun(row: PropagationRunRow) {
     return { runId: row.run_id, status: row.status, manifestDigest: row.manifest_digest,
-      externalManifest: this.jsonObject(row.external_manifest), targetCount: Number(row.target_count),
+      externalManifest: this.safeExternalManifest(row.external_manifest), targetCount: Number(row.target_count),
       verifiedTargets: Number(row.verified_targets), plannedCopies: String(row.planned_copies),
       deletedCopies: String(row.deleted_copies), residualCopies: String(row.residual_copies), failureCode: row.failure_code };
+  }
+
+  private safeExternalManifest(value: unknown): Record<string, unknown> {
+    const source = this.jsonObject(value);
+    const rawPlans = this.jsonObject(source.plans ?? {});
+    const plans: Record<string, unknown> = {};
+    for (const [targetId, value] of Object.entries(rawPlans)) {
+      const plan = this.jsonObject(value);
+      plans[targetId] = {
+        resourceManifestId: plan.resourceManifestId ?? null,
+        manifestDigest: plan.manifestDigest ?? null,
+        plannedCopies: plan.plannedCopies ?? null,
+        storeKind: plan.storeKind ?? null,
+        adapterKey: plan.adapterKey ?? null,
+        adapterVersion: plan.adapterVersion ?? null,
+        resourceClass: plan.resourceClass ?? null,
+      };
+    }
+    const rawTargets = this.jsonObject(source.targetManifest ?? {});
+    const targetManifest: Record<string, unknown> = {};
+    for (const [targetId, value] of Object.entries(rawTargets)) {
+      const target = this.jsonObject(value);
+      targetManifest[targetId] = {
+        storeKind: target.storeKind ?? null, status: target.status ?? null,
+        plannedCopies: target.plannedCopies ?? null, deletedCopies: target.deletedCopies ?? null,
+        residualCopies: target.residualCopies ?? null, manifestDigest: target.manifestDigest ?? null,
+        verifiedManifestDigest: target.verifiedManifestDigest ?? null, failureCode: target.failureCode ?? null,
+      };
+    }
+    const global = this.jsonObject(source.globalPreparation ?? {});
+    const result = this.jsonObject(source.result ?? {});
+    const barrier = this.jsonObject(source.deletionBarrier ?? {});
+    return {
+      version: source.version ?? null, requestId: source.requestId ?? null,
+      requestVersion: source.requestVersion ?? null, sourceExportDigest: source.sourceExportDigest ?? null,
+      sourceManifestDigest: source.sourceManifestDigest ?? null,
+      policyVersions: this.jsonObject(source.retentionPolicyVersions ?? source.policyVersions ?? {}),
+      policyBlockedCategories: Array.isArray(source.policyBlockedCategories) ? source.policyBlockedCategories : [],
+      activeLegalHoldCategories: Array.isArray(source.activeLegalHoldCategories) ? source.activeLegalHoldCategories : [],
+      targetIds: Array.isArray(source.targetIds) ? source.targetIds : [],
+      copyClassCoverageDigest: source.copyClassCoverageDigest ?? null,
+      backupCopyClassCoverageDigest: source.backupCopyClassCoverageDigest ?? null,
+      plans, targetManifest,
+      globalPreparation: Object.keys(global).length ? {
+        outcome: global.outcome ?? null, preparedTargetIds: Array.isArray(global.preparedTargetIds) ? global.preparedTargetIds : [],
+        blockedTargets: Array.isArray(global.blockedTargets) ? global.blockedTargets.map((item) => {
+          const entry = this.jsonObject(item);
+          return { targetId: entry.targetId ?? null, failureCode: entry.failureCode ?? null };
+        }) : [],
+      } : null,
+      deletionBarrier: Object.keys(barrier).length ? {
+        outcome: barrier.outcome ?? null, blockedAfterTarget: barrier.blockedAfterTarget ?? null,
+        failureCode: barrier.failureCode ?? null,
+      } : null,
+      result: Object.keys(result).length ? {
+        status: result.status ?? null, failureCode: result.failureCode ?? null,
+        plannedCopies: result.plannedCopies ?? null, deletedCopies: result.deletedCopies ?? null,
+        residualCopies: result.residualCopies ?? null,
+      } : null,
+    };
   }
   private uuid(value: unknown, field: string) { if (typeof value !== 'string' || !isUUID(value)) throw new BadRequestException(field + ' must be a UUID'); return value; }
   private integer(value: unknown, field: string, min: number, max: number) {

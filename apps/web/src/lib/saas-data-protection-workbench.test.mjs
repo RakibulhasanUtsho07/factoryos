@@ -169,6 +169,9 @@ test("client delegates authenticated requests to exact v2 routes and URL-encodes
   await client.createPolicy({ category_code: "AUDIT_LOG" });
   await client.releaseLegalHold(id, { expected_version: 1 });
   await client.executeErasure(id, { expected_version: 1 });
+  await client.listPropagationRuns(id);
+  await client.getPropagationRunEvidence(id, id, 100, 100);
+  await client.listPropagationResourceEvents(id, id, id, 50, 10);
   await client.createExport({ source_schema_version: "2.1.0" });
   await client.transitionMigration(id, { action: "START", expected_version: 1 });
   await client.currentBackupCopyClassCoverage("EVIDENCE");
@@ -177,11 +180,14 @@ test("client delegates authenticated requests to exact v2 routes and URL-encodes
   assert.equal(calls[1].path, "/v2/saas/data-retention/policies");
   assert.equal(calls[2].path, "/v2/saas/data-retention/legal-holds/" + id + "/release");
   assert.equal(calls[3].path, "/v2/saas/data-retention/erasure-requests/" + id + "/execute");
-  assert.equal(calls[4].path, "/v2/saas/data-transfers/exports");
-  assert.equal(calls[5].path, "/v2/saas/data-transfers/migrations/" + id + "/transitions");
-  assert.equal(calls[6].path, "/v2/saas/data-retention/backup-copy-classes/EVIDENCE/current");
-  assert.equal(calls[7].path, "/v2/saas/data-transfers/compatibility-rules");
-  assert.equal(calls[7].options.method, "POST");
+  assert.equal(calls[4].path, "/v2/saas/data-retention/erasure-requests/" + id + "/propagation-runs?limit=100");
+  assert.equal(calls[5].path, "/v2/saas/data-retention/erasure-requests/" + id + "/propagation-runs/" + id + "/evidence?limit=100&offset=100");
+  assert.equal(calls[6].path, "/v2/saas/data-retention/erasure-requests/" + id + "/propagation-runs/" + id + "/evidence/resources/" + id + "/events?limit=50&offset=10");
+  assert.equal(calls[7].path, "/v2/saas/data-transfers/exports");
+  assert.equal(calls[8].path, "/v2/saas/data-transfers/migrations/" + id + "/transitions");
+  assert.equal(calls[9].path, "/v2/saas/data-retention/backup-copy-classes/EVIDENCE/current");
+  assert.equal(calls[10].path, "/v2/saas/data-transfers/compatibility-rules");
+  assert.equal(calls[10].options.method, "POST");
   assert.equal(calls[1].options.method, "POST");
 });
 

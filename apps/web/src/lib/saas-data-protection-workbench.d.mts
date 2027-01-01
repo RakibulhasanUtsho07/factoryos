@@ -15,6 +15,8 @@ export interface SaasDataProtectionClient {
   propagateErasure(id: string, body: DataProtectionPayload): Promise<unknown>;
   listErasureRuns(id: string, limit?: number): Promise<unknown>;
   listPropagationRuns(id: string, limit?: number): Promise<unknown>;
+  getPropagationRunEvidence(requestId: string, runId: string, limit?: number, offset?: number): Promise<unknown>;
+  listPropagationResourceEvents(requestId: string, runId: string, resourceId: string, limit?: number, offset?: number): Promise<unknown>;
   listRetentionRuns(filters?: Record<string, string | number | undefined>): Promise<unknown>;
   listExternalTargets(): Promise<unknown>;
   registerExternalTarget(body: DataProtectionPayload): Promise<unknown>;

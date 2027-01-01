@@ -298,6 +298,15 @@ export function createSaasDataProtectionClient(request) {
     propagateErasure: (id, body) => post(retention + "/erasure-requests/" + encodedId(id, "requestId") + "/propagate", body),
     listErasureRuns: (id, limit = 100) => get(retention + "/erasure-requests/" + encodedId(id, "requestId") + "/runs" + queryString({ limit })),
     listPropagationRuns: (id, limit = 100) => get(retention + "/erasure-requests/" + encodedId(id, "requestId") + "/propagation-runs" + queryString({ limit })),
+    getPropagationRunEvidence: (requestId, runId, limit = 100, offset = 0) => get(
+      retention + "/erasure-requests/" + encodedId(requestId, "requestId") + "/propagation-runs/"
+      + encodedId(runId, "runId") + "/evidence" + queryString({ limit, offset }),
+    ),
+    listPropagationResourceEvents: (requestId, runId, resourceId, limit = 100, offset = 0) => get(
+      retention + "/erasure-requests/" + encodedId(requestId, "requestId") + "/propagation-runs/"
+      + encodedId(runId, "runId") + "/evidence/resources/" + encodedId(resourceId, "resourceId")
+      + "/events" + queryString({ limit, offset }),
+    ),
     listRetentionRuns: (filters = {}) => get(retention + "/runs" + queryString(filters)),
     listExternalTargets: () => get(retention + "/external-targets"),
     registerExternalTarget: (body) => post(retention + "/external-targets", body),
