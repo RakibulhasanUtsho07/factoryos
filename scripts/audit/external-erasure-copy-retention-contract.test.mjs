@@ -687,7 +687,7 @@ test('external inventory source results and pagination page chains are signed an
   assert.ok(collectorSigner.includes('factoryos.external-store-inventory-source-receipt/v3'));
   assert.match(collectorSigner, /validatePaginationProof/);
   assert.match(collectorSigner, /raw continuation tokens are not allowed/);
-  assert.match(collectorTests, /plaintext cursor tokens in collector proof signatures/);
+  assert.ok(collectorTests.includes('raw continuation tokens are not allowed'));
   assert.match(collectorSigner, /final page must have a null next_cursor_sha256/);
   assert.match(collectorTests, /verifies pagination proof digest and terminal-page semantics before signing/);
   assert.match(collectorTests, /pagination-proof-file has unsafe file permissions/);
