@@ -1328,8 +1328,8 @@ export class SaasTenantPropagationService {
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > 100000) {
       throw new BadRequestException('offset must be between 0 and 100000');
     }
-    const scope = { tenantId, userId: actorUserId };
-    const resourceResult = await this.database.query<QueryResultRow & {
+    return this.database.transaction(async (client) => {
+    const resourceResult = await client.query<QueryResultRow & {
       manifest_id: string; target_id: string; resource_id: string; resource_kind: string;
       resource_identity_digest: string; manifest_digest: string;
     }>(
@@ -1342,11 +1342,11 @@ export class SaasTenantPropagationService {
          ON r.tenant_id=m.tenant_id AND r.request_id=m.request_id AND r.run_id=m.run_id
        WHERE m.tenant_id=$1 AND m.request_id=$2 AND m.run_id=$3 AND i.id=$4::uuid
          AND r.request_id=$2`,
-      [tenantId, requestId, runId, resourceId], scope,
+      [tenantId, requestId, runId, resourceId],
     );
     const resource = resourceResult.rows[0];
     if (!resource) throw new NotFoundException('External propagation resource not found');
-    const eventResult = await this.database.query<QueryResultRow & {
+    const eventResult = await client.query<QueryResultRow & {
       attempt_no: number; event_no: number; outcome_code: string;
       provider_receipt_reference: string | null; verification_reference: string | null;
       verified_manifest_digest: string | null; residual_count: string | number;
@@ -1358,7 +1358,7 @@ export class SaasTenantPropagationService {
        WHERE tenant_id=$1 AND manifest_id=$2::uuid AND resource_id=$3::uuid
        ORDER BY attempt_no,event_no
        LIMIT $4 OFFSET $5`,
-      [tenantId, resource.manifest_id, resourceId, limit + 1, offset], scope,
+      [tenantId, resource.manifest_id, resourceId, limit + 1, offset],
     );
     return {
       resource: {
@@ -1373,12 +1373,13 @@ export class SaasTenantPropagationService {
           verificationReference: row.verification_reference,
           verifiedManifestDigest: row.verified_manifest_digest,
           residualCount: String(row.residual_count), failureCode: row.failure_code,
-          residualReason: row.residual_reason, createdAt: row.created_at,
+          createdAt: row.created_at,
         })),
         hasMore: eventResult.rows.length > limit,
       },
       privacy: { rawResourceReferenceIncluded: false, resourceContentIncluded: false },
     };
+    }, { tenantId, userId: actorUserId, isolationLevel: 'REPEATABLE READ', readOnly: true });
   }
 
   private async persistResourceManifestAndRunPlan(input: {
