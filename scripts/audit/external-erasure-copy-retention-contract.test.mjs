@@ -667,7 +667,7 @@ test('external store provider-native capture and independent residual scan remai
   assert.match(providerEvidence, /write_permissions_absent !== true/);
   assert.match(providerEvidence, /read_only_policy_sha256/);
   assert.match(providerEvidence, /scopes_covered/);
-  assert.match(providerEvidence, /every authoritative scope/);
+  assert.match(providerEvidence, /every authoritative account\/project\/region scope/);
   assert.match(providerEvidence, /externalInventoryInitialCursorDigest/);
   assert.match(providerEvidence, /pagination_proof_bytes/);
   assert.match(providerEvidence, /source_receipts_signable: false/);
