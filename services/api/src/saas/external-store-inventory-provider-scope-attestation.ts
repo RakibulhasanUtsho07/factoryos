@@ -70,7 +70,13 @@ interface ManifestLike {
     region_references: string[];
   };
   scope_sha256: string;
-  sources: Array<{ collection_run_reference: string; started_at: string; completed_at: string }>;
+  sources: Array<{
+    collection_run_reference: string;
+    started_at: string;
+    completed_at: string;
+    result_artifact_reference: string;
+    pagination_proof_reference: string;
+  }>;
   provider_scope_attestations: ExternalInventoryProviderScopeAttestation[];
 }
 
