@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign, verify } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 
-const script = resolve('scripts/security/sign-external-copy-coverage-evidence.mjs');
+const script = resolve(dirname(fileURLToPath(import.meta.url)), 'sign-external-copy-coverage-evidence.mjs');
 const tenantId = '28000000-0000-4000-8000-000000000001';
 const inventorySourceKinds = [
   'TENANT_SCOPE_CATALOG', 'RESOURCE_TYPE_CATALOG', 'IAM_WRITER_PRINCIPALS',
