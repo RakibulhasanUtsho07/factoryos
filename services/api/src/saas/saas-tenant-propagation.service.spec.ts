@@ -247,6 +247,8 @@ describe('SaasTenantPropagationService', () => {
     expect(database.transaction).toHaveBeenCalledWith(expect.any(Function), {
       tenantId, userId: propagationExecutor, isolationLevel: 'REPEATABLE READ', readOnly: true,
     });
+    const requestVersionQuery = clientQuery.mock.calls.find((call) => String(call[0]).includes('FROM saas_tenant_data_erasure_requests'));
+    expect(requestVersionQuery?.[1]).toEqual([tenant, requestId, 1]);
     expect(result.verificationSummary).toMatchObject({
       requestStatus: 'PROPAGATION_PENDING', requestBoundToThisRun: false,
       targetReceiptCoverageComplete: true, perResourceEventCoverageComplete: true,
