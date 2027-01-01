@@ -208,7 +208,7 @@ describe('SaasTenantPropagationService', () => {
       planned_copies: '1', deleted_copies: '1', residual_copies: '0', failure_code: null,
       external_manifest: { version: 2, targetIds: ['target-main'], sourceManifest: { secret: 'not-for-readback' } },
     };
-    database.query.mockImplementation(async (...args: unknown[]) => {
+    clientQuery.mockImplementation(async (...args: unknown[]) => {
       const sql = String(args[0]);
       if (sql.includes('FROM saas_tenant_data_erasure_requests')) return { rows: [{ status: 'PROPAGATION_PENDING', propagation_run_id: null, propagation_manifest_digest: null, propagation_verified_at: null }] };
       if (sql.includes('FROM saas_tenant_external_propagation_runs') && sql.includes('SELECT *')) return { rows: [run] };
@@ -284,7 +284,7 @@ describe('SaasTenantPropagationService', () => {
   });
 
   it('does not disclose an event timeline for a resource outside the requested run', async () => {
-    database.query.mockResolvedValue({ rows: [] } as never);
+    clientQuery.mockResolvedValue({ rows: [] } as never);
     await expect(service.listPropagationResourceEvents(
       tenant, propagationExecutor, requestId, '16060000-0000-4000-8000-000000000004',
       '16080000-0000-4000-8000-000000000004',
