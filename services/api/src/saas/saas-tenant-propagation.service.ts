@@ -1109,8 +1109,9 @@ export class SaasTenantPropagationService {
       throw new BadRequestException('offset must be between 0 and 1000000');
     }
 
+    return this.database.transaction(async (client) => {
     const scope = { tenantId, userId: actorUserId };
-    const runResult = await this.database.query<PropagationRunRow>(
+    const runResult = await client.query<PropagationRunRow>(
       `SELECT * FROM saas_tenant_external_propagation_runs
        WHERE tenant_id=$1 AND request_id=$2 AND run_id=$3`,
       [tenantId, requestId, runId], scope,
@@ -1119,13 +1120,13 @@ export class SaasTenantPropagationService {
     if (!run) throw new NotFoundException('External propagation run not found');
 
     const [requestResult, receiptResult, manifestResult, resourceResult] = await Promise.all([
-      this.database.query<QueryResultRow & { status: string; propagation_run_id: string | null; propagation_manifest_digest: string | null; propagation_verified_at: string | null }>(
+      client.query<QueryResultRow & { status: string; propagation_run_id: string | null; propagation_manifest_digest: string | null; propagation_verified_at: string | null }>(
         `SELECT status,propagation_run_id::text AS propagation_run_id,propagation_manifest_digest,propagation_verified_at
          FROM saas_tenant_data_erasure_requests
          WHERE tenant_id=$1 AND request_id=$2`,
         [tenantId, requestId], scope,
       ),
-      this.database.query<QueryResultRow & {
+      client.query<QueryResultRow & {
         target_id: string; store_kind: string; attempt_no: number; status: string; outcome_code: string;
         manifest_kind: string; resource_class: string; adapter_version: string | null;
         planned_copies: string | number; deleted_copies: string | number; residual_copies: string | number;
@@ -1144,7 +1145,7 @@ export class SaasTenantPropagationService {
          ORDER BY target_id,attempt_no`,
         [tenantId, requestId, runId], scope,
       ),
-      this.database.query<QueryResultRow & {
+      client.query<QueryResultRow & {
         manifest_id: string; target_id: string; store_kind: string; adapter_key: string; adapter_version: string;
         resource_class: string; manifest_digest: string; resource_count: string | number;
         state: string; sealed_at: string | null; policy_versions: Record<string, unknown> | string;
@@ -1178,7 +1179,7 @@ export class SaasTenantPropagationService {
          ORDER BY m.target_id,m.created_at,m.id`,
         [tenantId, requestId, runId], scope,
       ),
-      this.database.query<QueryResultRow & {
+      client.query<QueryResultRow & {
         manifest_id: string; target_id: string; resource_id: string; resource_ordinal: number;
         resource_kind: string; resource_identity_digest: string; latest_outcome: string | null;
         latest_attempt_no: number | null; latest_event_no: number | null; residual_count: string | number | null;
@@ -1307,6 +1308,7 @@ export class SaasTenantPropagationService {
       },
       privacy: { rawSourceManifestIncluded: false, providerResourceReferencesIncluded: false, configReferencesIncluded: false },
     };
+    }, { tenantId, userId: actorUserId, isolationLevel: 'REPEATABLE READ', readOnly: true });
   }
 
   async listPropagationResourceEvents(
