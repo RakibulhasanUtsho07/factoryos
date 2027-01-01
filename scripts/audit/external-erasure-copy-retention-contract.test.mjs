@@ -478,12 +478,12 @@ test('external copy-coverage decisions require trusted signatures and exact sour
   assert.ok(inventoryManifest.includes('EXTERNAL_STORE_INVENTORY_SOURCE_RECEIPT_SCHEMA'));
   assert.ok(inventoryManifest.includes('FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON'));
   assert.ok(inventoryManifest.includes('canonicalizeExternalStoreInventorySourceReceipt'));
-  assert.ok(sourceReceiptSigner.includes('factoryos.external-store-inventory-source-receipt/v2'));
+  assert.ok(sourceReceiptSigner.includes('factoryos.external-store-inventory-source-receipt/v3'));
   assert.ok(sourceReceiptSigner.includes('pagination_exhausted'));
   assert.ok(sourceReceiptSignerTest.includes('valid Ed25519 signature'));
   assert.ok(sourceReceiptSignerTest.includes('rejects incomplete pagination'));
   assert.ok(sourceTrustExample.includes('FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON=[]'));
-  assert.ok(inventoryEvidenceDoc.includes('factoryos.external-store-inventory/v3'));
+  assert.ok(inventoryEvidenceDoc.includes('factoryos.external-store-inventory/v4'));
   assert.ok(inventoryEvidenceDoc.includes('Independently trusted source receipts'));
   assert.ok(inventoryEvidenceDoc.includes('does **not** independently call cloud provider APIs'));
   assert.ok(propagation.includes('validateExternalStoreInventoryManifest'));
@@ -677,7 +677,7 @@ test('external inventory source results and pagination page chains are signed an
   assert.match(paginationProof, /final page must have a null next_cursor_sha256/);
   assert.match(paginationProof, /raw continuation tokens are not allowed/);
   assert.match(paginationProofTests, /plaintext cursor\/token fields/);
-  assert.match(paginationProof, /response byte ranges must cover the complete result artifact/);
+  assert.match(paginationProof, /page byte ranges must cover the complete result artifact/);
   assert.match(paginationProofTests, /rejects repeated or stalled cursors/);
   assert.match(paginationProofTests, /rejects byte-range gaps, overlap, trailing bytes and page response digest tampering/);
   assert.match(coverage, /await verifyExternalStoreInventorySourceArtifacts/);
