@@ -18,39 +18,21 @@ import {
   EXTERNAL_INVENTORY_READ_ONLY_PERMISSION_SCHEMA,
   EXTERNAL_INVENTORY_SCOPE_ENUMERATION_SCHEMA,
 } from './external-store-inventory-provider-scope-attestation';
-import {
-  canonicalizeExternalInventoryProviderScopeAttestation,
-  digestExternalInventoryProviderScope,
-  EXTERNAL_INVENTORY_PROVIDER_AUDIT_SCHEMA,
-  EXTERNAL_INVENTORY_PROVIDER_IDENTITY_SCHEMA,
-  EXTERNAL_INVENTORY_PROVIDER_SCOPE_ATTESTATION_SCHEMA,
-  EXTERNAL_INVENTORY_READ_ONLY_PERMISSION_SCHEMA,
-  EXTERNAL_INVENTORY_SCOPE_ENUMERATION_SCHEMA,
-} from './external-store-inventory-provider-scope-attestation';
 
 const tenant = '16000000-0000-4000-8000-000000000001';
 const manifestId = '17000000-0000-4000-8000-000000000001';
 const priorSourceTrust = process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON;
 const priorScopeTrust = process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
+const scope = {
+  provider_references: ['provider.aws-account-001'],
+  account_references: ['account.001'],
+  project_references: ['project.factoryos'],
+  region_references: ['region.ap-southeast-1'],
+};
 const scopeKeyPair = generateKeyPairSync('ed25519');
 const scopeKeyId = 'scope-attester.aws-test';
 const scopeOwner = 'owner.scope-attester.aws-test';
 const scopeArtifactBytes = new Map<string, Buffer>();
-process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = JSON.stringify([{
-  keyId: scopeKeyId, ownerReference: scopeOwner, providerReferences: scope.provider_references,
-  publicKeyPem: scopeKeyPair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
-}]);
-const priorScopeTrust = process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
-const providerScopeKeyPair = generateKeyPairSync('ed25519');
-const providerScopeKeyId = 'scope-attester.aws.v1';
-const providerScopeOwner = 'owner.scope-attester.aws';
-const providerScopeTrust = JSON.stringify([{
-  keyId: providerScopeKeyId,
-  ownerReference: providerScopeOwner,
-  providerReferences: ['provider.aws-account-001'],
-  publicKeyPem: providerScopeKeyPair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
-}]);
-const providerScopeArtifacts = new Map<string, Buffer>();
 const collectorKeys = new Map(REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.map((sourceKind) => {
   const pair = generateKeyPairSync('ed25519');
   return [sourceKind, {
@@ -67,19 +49,18 @@ const trustedSourceKeys = JSON.stringify([...collectorKeys.entries()].map(([sour
   publicKeyPem: key.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
 })));
 process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON = trustedSourceKeys;
-process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = providerScopeTrust;
+process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = JSON.stringify([{
+  keyId: scopeKeyId,
+  ownerReference: scopeOwner,
+  providerReferences: scope.provider_references,
+  publicKeyPem: scopeKeyPair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+}]);
 afterAll(() => {
   if (priorSourceTrust === undefined) delete process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON;
   else process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON = priorSourceTrust;
   if (priorScopeTrust === undefined) delete process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
   else process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = priorScopeTrust;
 });
-const scope = {
-  provider_references: ['provider.aws-account-001'],
-  account_references: ['account.001'],
-  project_references: ['project.factoryos'],
-  region_references: ['region.ap-southeast-1'],
-};
 
 interface InventoryManifestFixture {
   schema: string;
@@ -592,7 +573,7 @@ describe('external-store inventory manifest', () => {
           }), 'utf8');
           bytes = reference === source.result_artifact_reference ? resultBytes : proofBytes;
         } else {
-          bytes = providerScopeArtifacts.get(reference);
+          bytes = scopeArtifactBytes.get(reference);
         }
         if (!bytes) throw new Error('Unexpected artifact reference: ' + reference);
         return {
