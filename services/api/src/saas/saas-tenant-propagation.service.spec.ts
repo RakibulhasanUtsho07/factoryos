@@ -178,6 +178,11 @@ describe('SaasTenantPropagationService', () => {
           adapterKey: 'object-store.v1', adapterVersion: '1.0.0', resourceClass: 'OBJECT',
           configReference: 'PRIVATE_VAULT_CONFIG_REFERENCE', planReference: 'PRIVATE_PROVIDER_SNAPSHOT_CURSOR',
         } },
+        targetManifest: { 'target-main': {
+          storeKind: 'OBJECT_STORAGE', status: 'FAILED', plannedCopies: '2', deletedCopies: '1',
+          residualCopies: '1', manifestDigest: 'd'.repeat(64), residualManifest: ['raw-private-bucket/key'],
+          providerReceiptReference: 'PROVIDER_RECEIPT_PRIVATE',
+        } },
       },
     }] } as never);
 
@@ -186,6 +191,8 @@ describe('SaasTenantPropagationService', () => {
     expect(serialized).not.toContain('RAW_SOURCE_EXPORT_PAYLOAD');
     expect(serialized).not.toContain('PRIVATE_VAULT_CONFIG_REFERENCE');
     expect(serialized).not.toContain('PRIVATE_PROVIDER_SNAPSHOT_CURSOR');
+    expect(serialized).not.toContain('raw-private-bucket/key');
+    expect(serialized).not.toContain('PROVIDER_RECEIPT_PRIVATE');
     expect(result.items[0]).toMatchObject({
       runId: '16060000-0000-4000-8000-000000000001', status: 'PARTIAL',
       externalManifest: { sourceManifestDigest: 'c'.repeat(64) },
@@ -203,6 +210,7 @@ describe('SaasTenantPropagationService', () => {
     };
     database.query.mockImplementation(async (...args: unknown[]) => {
       const sql = String(args[0]);
+      if (sql.includes('FROM saas_tenant_data_erasure_requests')) return { rows: [{ status: 'PROPAGATION_PENDING', propagation_run_id: null, propagation_manifest_digest: null, propagation_verified_at: null }] };
       if (sql.includes('FROM saas_tenant_external_propagation_runs') && sql.includes('SELECT *')) return { rows: [run] };
       if (sql.includes('FROM saas_tenant_external_propagation_receipts')) return { rows: [{
         target_id: 'target-main', store_kind: 'OBJECT_STORAGE', attempt_no: 1, status: 'VERIFIED',
@@ -236,6 +244,11 @@ describe('SaasTenantPropagationService', () => {
       tenant, propagationExecutor, requestId, run.run_id, '1', '0',
     );
     expect(result.run.status).toBe('PARTIAL');
+    expect(result.verificationSummary).toMatchObject({
+      requestStatus: 'PROPAGATION_PENDING', requestBoundToThisRun: false,
+      targetReceiptCoverageComplete: true, perResourceEventCoverageComplete: true,
+      runTotalsMatchLatestReceipts: true, aggregateResidualCopies: '0', wholeTenantErasureVerified: false,
+    });
     expect(result.receiptAttempts[0]).toMatchObject({ targetId: 'target-main', outcomeCode: 'COMPLETED', residualCopies: '0' });
     expect(result.manifests[0].latestResourceOutcomes.verified).toBe(1);
     expect(result.resources).toMatchObject({ limit: 1, offset: 0, totalCount: 1, hasMore: false });
