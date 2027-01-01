@@ -1357,7 +1357,7 @@ export class SaasTenantPropagationService {
        WHERE tenant_id=$1 AND manifest_id=$2::uuid AND resource_id=$3::uuid
        ORDER BY attempt_no,event_no
        LIMIT $4 OFFSET $5`,
-      [tenantId, resource.manifest_id, resourceId, limit, offset], scope,
+      [tenantId, resource.manifest_id, resourceId, limit + 1, offset], scope,
     );
     return {
       resource: {
@@ -1366,7 +1366,7 @@ export class SaasTenantPropagationService {
         manifestDigest: resource.manifest_digest,
       },
       events: {
-        limit, offset, items: eventResult.rows.map((row) => ({
+        limit, offset, items: eventResult.rows.slice(0, limit).map((row) => ({
           attemptNo: Number(row.attempt_no), eventNo: Number(row.event_no), outcomeCode: row.outcome_code,
           providerReceiptReference: row.provider_receipt_reference,
           verificationReference: row.verification_reference,
@@ -1374,7 +1374,7 @@ export class SaasTenantPropagationService {
           residualCount: String(row.residual_count), failureCode: row.failure_code,
           residualReason: row.residual_reason, createdAt: row.created_at,
         })),
-        hasMore: eventResult.rows.length === limit,
+        hasMore: eventResult.rows.length > limit,
       },
       privacy: { rawResourceReferenceIncluded: false, resourceContentIncluded: false },
     };
