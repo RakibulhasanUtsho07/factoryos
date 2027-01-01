@@ -6,6 +6,7 @@ import {
   EXTERNAL_STORE_INVENTORY_MANIFEST_SCHEMA,
   REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS,
   validateExternalStoreInventoryManifest,
+  verifyExternalStoreInventorySourceArtifacts,
 } from './external-store-inventory-manifest';
 
 const tenant = '16000000-0000-4000-8000-000000000001';
@@ -58,6 +59,8 @@ interface InventoryManifestFixture {
     pages_fetched: number;
     item_count: number;
     result_sha256: string;
+    result_artifact_reference: string;
+    result_artifact_size_bytes: number;
     scope_sha256: string;
     started_at: string;
     completed_at: string;
@@ -90,6 +93,8 @@ function manifest(overrides: Partial<InventoryManifestFixture> = {}): InventoryM
       pages_fetched: 1,
       item_count: 0,
       result_sha256: createHash('sha256').update(sourceKind).digest('hex'),
+      result_artifact_reference: 'artifact.inventory.' + sourceKind.toLowerCase(),
+      result_artifact_size_bytes: Buffer.byteLength(sourceKind, 'utf8'),
       scope_sha256: scopeSha256,
       started_at: now,
       completed_at: now,
@@ -209,6 +214,93 @@ describe('external-store inventory manifest', () => {
     const unknownKind = manifest({ discovered_store_kinds: ['OBJECT_STORAGE', 'NEW_UNKNOWN_STORE'] });
     expect(() => validateExternalStoreInventoryManifest(Buffer.from(JSON.stringify(unknownKind)), tenant, 'BUSINESS_DATA'))
       .toThrow(/catalogued external store kinds/);
+  });
+
+  it('requires unique, bounded opaque result artifact references and exact byte counts', () => {
+    const base = manifest();
+    const duplicate = manifest({
+      sources: base.sources.map((source, index) => index === 1
+        ? { ...source, result_artifact_reference: base.sources[0]!.result_artifact_reference } : source),
+    });
+    expect(() => validateExternalStoreInventoryManifest(
+      Buffer.from(JSON.stringify(duplicate)), tenant, 'BUSINESS_DATA',
+    )).toThrow(/unique result artifact reference/);
+
+    const invalid = manifest({
+      sources: base.sources.map((source, index) => index === 0
+        ? { ...source, result_artifact_reference: '../outside' } : source),
+    });
+    expect(() => validateExternalStoreInventoryManifest(
+      Buffer.from(JSON.stringify(invalid)), tenant, 'BUSINESS_DATA',
+    )).toThrow(/non-secret opaque reference/);
+
+    const oversized = manifest({
+      sources: base.sources.map((source, index) => index === 0
+        ? { ...source, result_artifact_size_bytes: 16 * 1024 * 1024 + 1 } : source),
+    });
+    expect(() => validateExternalStoreInventoryManifest(
+      Buffer.from(JSON.stringify(oversized)), tenant, 'BUSINESS_DATA',
+    )).toThrow(/no greater than 16 MiB/);
+
+    const missing = manifest({
+      sources: base.sources.map((source, index) => index === 0
+        ? { ...source, result_artifact_size_bytes: undefined as never } : source),
+    });
+    expect(() => validateExternalStoreInventoryManifest(
+      Buffer.from(JSON.stringify(missing)), tenant, 'BUSINESS_DATA',
+    )).toThrow(/positive size no greater than 16 MiB/);
+  });
+
+  it('independently reads every source result artifact and matches digest and byte count', async () => {
+    const validated = validateExternalStoreInventoryManifest(
+      Buffer.from(JSON.stringify(manifest())), tenant, 'BUSINESS_DATA',
+    );
+    const seen: string[] = [];
+    const reader = {
+      verifyArtifact: jest.fn(async (reference: string, digest: string) => {
+        seen.push(reference);
+        const source = validated.sources.find((item) => item.result_artifact_reference === reference);
+        return {
+          reference,
+          sha256: digest,
+          sizeBytes: source?.result_artifact_size_bytes ?? 0,
+        };
+      }),
+    };
+    await expect(verifyExternalStoreInventorySourceArtifacts(validated, reader, 'outer-inventory-manifest'))
+      .resolves.toBeUndefined();
+    expect(reader.verifyArtifact).toHaveBeenCalledTimes(REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.length);
+    expect(new Set(seen).size).toBe(REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.length);
+  });
+
+  it('rejects changed source bytes, wrong byte counts and manifest self-reference during read-back', async () => {
+    const validated = validateExternalStoreInventoryManifest(
+      Buffer.from(JSON.stringify(manifest())), tenant, 'BUSINESS_DATA',
+    );
+    const first = validated.sources[0]!;
+    const wrongDigestReader = {
+      verifyArtifact: jest.fn(async (reference: string) => ({
+        reference, sha256: 'f'.repeat(64), sizeBytes: first.result_artifact_size_bytes,
+      })),
+    };
+    await expect(verifyExternalStoreInventorySourceArtifacts(validated, wrongDigestReader, 'outer-manifest'))
+      .rejects.toThrow(/does not match the signed digest and byte count/);
+
+    const wrongSizeReader = {
+      verifyArtifact: jest.fn(async (reference: string, digest: string) => ({
+        reference, sha256: digest, sizeBytes: first.result_artifact_size_bytes + 1,
+      })),
+    };
+    await expect(verifyExternalStoreInventorySourceArtifacts(validated, wrongSizeReader, 'outer-manifest'))
+      .rejects.toThrow(/does not match the signed digest and byte count/);
+
+    await expect(verifyExternalStoreInventorySourceArtifacts(
+      validated,
+      { verifyArtifact: jest.fn(async (reference: string, digest: string) => ({
+        reference, sha256: digest, sizeBytes: first.result_artifact_size_bytes,
+      })) },
+      first.result_artifact_reference,
+    )).rejects.toThrow(/distinct from the inventory manifest/);
   });
 
   it('rejects source results that are not bound to the declared complete scope', () => {
