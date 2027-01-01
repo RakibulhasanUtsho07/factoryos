@@ -9,6 +9,38 @@ import test from 'node:test';
 
 const script = resolve(dirname(fileURLToPath(import.meta.url)), 'sign-external-store-inventory-source-receipt.mjs');
 const RESULT_ARTIFACT_BYTES = Buffer.from('provider-native query result', 'utf8');
+const INITIAL_CURSOR_DOMAIN = 'factoryos.external-store-inventory.pagination.initial-cursor.v1';
+const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
+
+function paginationProof(receipt, resultBytes = RESULT_ARTIFACT_BYTES, overrides = {}) {
+  return Buffer.from(JSON.stringify({
+    schema: 'factoryos.external-store-inventory-pagination-proof/v1',
+    tenant_id: receipt.tenant_id.toLowerCase(),
+    category_code: receipt.category_code,
+    manifest_id: receipt.manifest_id.toLowerCase(),
+    source_kind: receipt.source_kind,
+    source_reference: receipt.source_reference,
+    collection_run_reference: receipt.collection_run_reference,
+    scope_sha256: receipt.scope_sha256,
+    query_sha256: receipt.query_sha256,
+    result_artifact_reference: receipt.result_artifact_reference,
+    result_sha256: receipt.result_sha256,
+    result_size_bytes: receipt.result_artifact_size_bytes,
+    pagination_exhausted: true,
+    total_pages: receipt.pages_fetched,
+    total_items: receipt.item_count,
+    pages: [{
+      page_number: 1,
+      request_cursor_sha256: digest(INITIAL_CURSOR_DOMAIN),
+      next_cursor_sha256: null,
+      response_offset_bytes: 0,
+      response_size_bytes: resultBytes.length,
+      response_sha256: digest(resultBytes),
+      item_count: receipt.item_count,
+    }],
+    ...overrides,
+  }), 'utf8');
+}
 
 function fixture(overrides = {}) {
   const now = new Date().toISOString();
@@ -28,6 +60,10 @@ function fixture(overrides = {}) {
     result_sha256: createHash('sha256').update(RESULT_ARTIFACT_BYTES).digest('hex'),
     result_artifact_reference: 'artifact.inventory.iam-writer-result-v1',
     result_artifact_size_bytes: RESULT_ARTIFACT_BYTES.length,
+    query_sha256: digest('canonical provider query'),
+    pagination_proof_reference: 'artifact.inventory.iam-pagination-v1',
+    pagination_proof_sha256: '',
+    pagination_proof_size_bytes: 0,
     scope_sha256: createHash('sha256').update('canonical inventory scope').digest('hex'),
     started_at: now,
     completed_at: now,
@@ -35,11 +71,15 @@ function fixture(overrides = {}) {
     attestation_owner_reference: 'owner.collector.iam.v1',
     ...overrides,
   };
+  const proofBytes = paginationProof(receipt);
+  receipt.pagination_proof_sha256 = digest(proofBytes);
+  receipt.pagination_proof_size_bytes = proofBytes.length;
+  return receipt;
 }
 
 function canonicalClaims(receipt) {
   return JSON.stringify({
-    schema: 'factoryos.external-store-inventory-source-receipt/v2',
+    schema: 'factoryos.external-store-inventory-source-receipt/v3',
     attestationKeyId: receipt.attestation_key_id,
     attestationOwnerReference: receipt.attestation_owner_reference,
     tenantId: receipt.tenant_id.toLowerCase(),
@@ -55,6 +95,10 @@ function canonicalClaims(receipt) {
     resultSha256: receipt.result_sha256,
     resultArtifactReference: receipt.result_artifact_reference,
     resultArtifactSizeBytes: receipt.result_artifact_size_bytes,
+    querySha256: receipt.query_sha256,
+    paginationProofReference: receipt.pagination_proof_reference,
+    paginationProofSha256: receipt.pagination_proof_sha256,
+    paginationProofSizeBytes: receipt.pagination_proof_size_bytes,
     scopeSha256: receipt.scope_sha256,
     startedAt: receipt.started_at,
     completedAt: receipt.completed_at,
@@ -65,15 +109,19 @@ function invoke(directory, receipt, privateKeyPem, artifactBytes = RESULT_ARTIFA
   const receiptPath = join(directory, 'receipt.json');
   const keyPath = join(directory, 'collector-private.pem');
   const resultPath = join(directory, 'provider-result.json');
+  const proofPath = join(directory, 'pagination-proof.json');
   // Each invocation gets a fresh artifact inode: prior tests deliberately seal files read-only.
   rmSync(resultPath, { force: true });
   rmSync(keyPath, { force: true });
   writeFileSync(receiptPath, JSON.stringify(receipt), { mode: 0o600 });
   writeFileSync(keyPath, privateKeyPem, { mode: options.privateKeyMode ?? 0o600 });
   writeFileSync(resultPath, artifactBytes, { mode: options.resultArtifactMode ?? 0o400 });
+  const proofBytes = options.paginationProofBytes ?? paginationProof(receipt, artifactBytes);
+  writeFileSync(proofPath, proofBytes, { mode: options.paginationProofMode ?? 0o400 });
   const selectedResultPath = options.resultArtifactPath ?? resultPath;
   return spawnSync(process.execPath, [
-    script, '--receipt', receiptPath, '--result-artifact-file', selectedResultPath, '--private-key-file', keyPath,
+    script, '--receipt', receiptPath, '--result-artifact-file', selectedResultPath,
+    '--pagination-proof-file', proofPath, '--private-key-file', keyPath,
   ], { encoding: 'utf8' });
 }
 
@@ -179,8 +227,11 @@ test('source receipt signer rejects writable or symlinked result artifacts and e
     const keyPath = join(directory, 'collector-private.pem');
     writeFileSync(receiptPath, JSON.stringify(fixture()), { mode: 0o600 });
     writeFileSync(keyPath, key, { mode: 0o600 });
+    const symlinkProof = paginationProof(fixture());
+    writeFileSync(join(directory, 'pagination-proof.json'), symlinkProof, { mode: 0o400 });
     const symlinkResult = spawnSync(process.execPath, [
-      script, '--receipt', receiptPath, '--result-artifact-file', linkedResultPath, '--private-key-file', keyPath,
+      script, '--receipt', receiptPath, '--result-artifact-file', linkedResultPath,
+      '--pagination-proof-file', join(directory, 'pagination-proof.json'), '--private-key-file', keyPath,
     ], { encoding: 'utf8' });
     assert.notEqual(symlinkResult.status, 0);
     assert.match(symlinkResult.stderr, /single-link regular/);
@@ -203,7 +254,7 @@ test('source receipt signer refuses symlinked receipt files', () => {
     writeFileSync(resultArtifactPath, RESULT_ARTIFACT_BYTES, { mode: 0o400 });
     const result = spawnSync(process.execPath, [
       script, '--receipt', linkedPath, '--result-artifact-file', resultArtifactPath,
-      '--private-key-file', keyPath,
+      '--pagination-proof-file', join(directory, 'pagination-proof.json'), '--private-key-file', keyPath,
     ], { encoding: 'utf8' });
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /regular, non-empty file/);
