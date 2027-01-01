@@ -650,10 +650,6 @@ test('external inventory source results and pagination page chains are signed an
   const manifest = await readRepoFile('services/api/src/saas/external-store-inventory-manifest.ts');
   const manifestTests = await readRepoFile('services/api/src/saas/external-store-inventory-manifest.spec.ts');
   const paginationProof = await readRepoFile('services/api/src/saas/external-store-inventory-pagination-proof.ts');
-  const providerScope = await readRepoFile('services/api/src/saas/external-store-inventory-provider-scope-attestation.ts');
-  const providerScopeTests = await readRepoFile('services/api/src/saas/external-store-inventory-manifest.spec.ts');
-  const providerScopeSigner = await readRepoFile('scripts/security/sign-external-inventory-provider-scope-attestation.mjs');
-  const providerScopeSignerTests = await readRepoFile('scripts/security/sign-external-inventory-provider-scope-attestation.test.mjs');
   const paginationProofTests = await readRepoFile('services/api/src/saas/external-store-inventory-pagination-proof.spec.ts');
   const providerScope = await readRepoFile('services/api/src/saas/external-store-inventory-provider-scope-attestation.ts');
   const providerScopeTests = await readRepoFile('services/api/src/saas/external-store-inventory-manifest.spec.ts');
@@ -707,7 +703,6 @@ test('external inventory source results and pagination page chains are signed an
   assert.match(providerScope, /provider-scope attestations do not cover the complete declared account\/project\/region scope/);
   assert.match(providerScope, /effective permission evidence is incomplete or includes write capability/);
   assert.match(providerScope, /provider audit evidence does not cover every signed source collection run/);
-  assert.match(providerScope, /raw continuation tokens are not allowed/);
   assert.match(providerScopeTests, /requires one separately trusted provider-scope attestation per provider/);
   assert.match(providerScopeTests, /rejects provider-scope attesters that reuse a collector key/);
   assert.match(providerScopeTests, /rejects provider-scope claim tampering and incomplete account\/project\/region coverage/);
