@@ -228,7 +228,7 @@ describe('SaasTenantPropagationService', () => {
         resource_class: 'OBJECT', manifest_digest: 'd'.repeat(64), resource_count: 1, state: 'SEALED',
         sealed_at: '2027-01-01T00:00:00Z', policy_versions: {}, prepared_count: 0,
         delete_requested_count: 0, deleted_count: 0, verified_count: 1, blocked_count: 0,
-        retained_count: 0, retryable_count: 0, missing_event_count: 0,
+        retained_count: 0, retryable_count: 0, missing_event_count: 0, verified_bound_count: 1,
       }] };
       if (sql.includes('FROM saas_tenant_external_propagation_manifests m') && sql.includes('i.resource_ordinal') && sql.includes('LIMIT $4 OFFSET $5')) return { rows: [{
         manifest_id: '16070000-0000-4000-8000-000000000002', target_id: 'target-main',
