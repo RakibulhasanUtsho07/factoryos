@@ -91,7 +91,6 @@ function createExternalInventoryManifest(tenantId: string, categoryCode: string)
     chmodSync(backupEvidenceRoot, 0o755);
     writeFileSync(sourceResultPath, Buffer.from('[]', 'utf8'), { mode: 0o444 });
     chmodSync(sourceResultPath, 0o444);
-    chmodSync(backupEvidenceRoot, 0o555);
     return receipt;
   });
   return {
