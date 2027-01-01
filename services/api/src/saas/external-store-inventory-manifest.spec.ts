@@ -12,6 +12,7 @@ import {
 import {
   canonicalizeExternalInventoryProviderScopeAttestation,
   digestExternalInventoryProviderScope,
+  verifyExternalInventoryProviderScopeArtifacts,
   EXTERNAL_INVENTORY_PROVIDER_AUDIT_SCHEMA,
   EXTERNAL_INVENTORY_PROVIDER_IDENTITY_SCHEMA,
   EXTERNAL_INVENTORY_PROVIDER_SCOPE_ATTESTATION_SCHEMA,
@@ -597,6 +598,43 @@ describe('external-store inventory manifest', () => {
       .resolves.toBeUndefined();
     expect(reader.readVerifiedArtifact).toHaveBeenCalledTimes(REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.length * 2 + 4);
     expect(new Set(seen).size).toBe(REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.length * 2 + 4);
+  });
+
+  it('rejects provider permission artifact byte changes during independent read-back', async () => {
+    const validated = validateExternalStoreInventoryManifest(
+      Buffer.from(JSON.stringify(manifest())), tenant, 'BUSINESS_DATA',
+    );
+    const attestation = validated.provider_scope_attestations[0]!;
+    const reference = attestation.permission_artifact_reference;
+    const original = scopeArtifactBytes.get(reference)!;
+    try {
+      const tampered = Buffer.from(JSON.stringify({
+        ...JSON.parse(original.toString('utf8')),
+        effective_write_actions: ['s3:PutObject'],
+      }), 'utf8');
+      scopeArtifactBytes.set(reference, tampered);
+      const sourceReferences = new Set(validated.sources.flatMap((source) => [
+        source.result_artifact_reference, source.pagination_proof_reference,
+      ]));
+      const reader = {
+        readVerifiedArtifact: jest.fn(async (artifactReference: string) => {
+          const bytes = scopeArtifactBytes.get(artifactReference);
+          if (!bytes) throw new Error('Unexpected provider evidence artifact: ' + artifactReference);
+          return {
+            reference: artifactReference,
+            sha256: createHash('sha256').update(bytes).digest('hex'),
+            sizeBytes: bytes.length,
+            bytes,
+          };
+        }),
+      };
+      await expect(verifyExternalInventoryProviderScopeArtifacts(
+        validated.provider_scope_attestations, validated, reader, sourceReferences, 'outer-inventory-manifest',
+      )).rejects.toThrow(/provider identity artifact read-back does not match|read-only permissions artifact read-back does not match/);
+      expect(reader.readVerifiedArtifact).toHaveBeenCalledTimes(2);
+    } finally {
+      scopeArtifactBytes.set(reference, original);
+    }
   });
 
   it('rejects changed source bytes, wrong byte counts and manifest self-reference during read-back', async () => {
