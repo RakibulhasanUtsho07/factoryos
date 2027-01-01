@@ -362,6 +362,7 @@ test('external coverage signer rejects unknown store kinds and path-like evidenc
 test('external coverage signer allows only fail-closed dispositions for an unclassified external store', () => {
   const directory = mkdtempSync(join(tmpdir(), 'factoryos-external-copy-attestation-unclassified-'));
   const priorSourceTrust = process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON;
+  const priorScopeTrust = process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
   try {
     const { privateKey } = generateKeyPairSync('ed25519');
     const keyPath = join(directory, 'owner-private.pem');
@@ -403,6 +404,7 @@ test('external coverage signer allows only fail-closed dispositions for an uncla
 
     const completeEvidence = completeInventoryEvidence();
     process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON = completeEvidence.trustJson;
+    process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = completeEvidence.scopeTrustJson;
     const staleSourceManifest = JSON.parse(completeEvidence.bytes.toString('utf8'));
     staleSourceManifest.sources[0].started_at = new Date(Date.now() - 26 * 60 * 60 * 1000).toISOString();
     staleSourceManifest.sources[0].completed_at = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
@@ -446,6 +448,15 @@ test('external coverage signer allows only fail-closed dispositions for an uncla
     assert.match(result.stderr, /independent source receipt trust is not configured/);
 
     process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON = completeEvidence.trustJson;
+    delete process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
+    result = spawnSync(process.execPath, [
+      script, '--payload', payloadPath, '--evidence-file', evidencePath,
+      '--private-key-file', keyPath, '--tenant-id', tenantId,
+    ], { encoding: 'utf8' });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /independent provider-scope attester trust is not configured/);
+
+    process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = completeEvidence.scopeTrustJson;
     result = spawnSync(process.execPath, [
       script, '--payload', payloadPath, '--evidence-file', evidencePath,
       '--private-key-file', keyPath, '--tenant-id', tenantId,
@@ -455,6 +466,8 @@ test('external coverage signer allows only fail-closed dispositions for an uncla
   } finally {
     if (priorSourceTrust === undefined) delete process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON;
     else process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON = priorSourceTrust;
+    if (priorScopeTrust === undefined) delete process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
+    else process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = priorScopeTrust;
     rmSync(directory, { recursive: true, force: true });
   }
 });
