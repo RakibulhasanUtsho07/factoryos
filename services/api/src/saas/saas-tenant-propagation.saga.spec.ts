@@ -657,6 +657,28 @@ describe('SaasTenantPropagationService external saga', () => {
     expect(adapterMocks.every((adapter) => adapter.erase.mock.calls.length === 0)).toBe(true);
   });
 
+  it('blocks propagation when a persisted source-result artifact changes after collector signing', async () => {
+    const sentinel = externalCopyCoverageRows.find((row) => row.store_kind === UNCLASSIFIED_EXTERNAL_STORE_KIND);
+    if (!sentinel) throw new Error('Unclassified external-store coverage fixture is missing');
+    const manifestPath = join(backupEvidenceRoot, String(sentinel.evidence_reference));
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+      sources: Array<{ result_artifact_reference: string }>;
+    };
+    const resultPath = join(backupEvidenceRoot, manifest.sources[0]!.result_artifact_reference);
+    chmodSync(backupEvidenceRoot, 0o755);
+    chmodSync(resultPath, 0o644);
+    writeFileSync(resultPath, Buffer.from('tampered provider query result', 'utf8'), { mode: 0o644 });
+    chmodSync(resultPath, 0o444);
+    chmodSync(backupEvidenceRoot, 0o555);
+
+    await expect(service.propagateErasure(tenant, propagationExecutor, requestId, {
+      expected_version: 4, reason: 'Raw collector result artifacts must remain byte-identical to their signed digest',
+      idempotency_key: 'external-propagation-source-result-artifact-tamper',
+    })).rejects.toThrow('UNCLASSIFIED_EXTERNAL_STORE coverage lacks a complete, current, scope-bound external inventory manifest');
+    expect(adapterMocks.every((adapter) => adapter.prepare.mock.calls.length === 0)).toBe(true);
+    expect(adapterMocks.every((adapter) => adapter.erase.mock.calls.length === 0)).toBe(true);
+  });
+
   it('fails closed when a backup copy class is unresolved', async () => {
     const wal = backupCopyClassRows.find((row) => row.copy_class_code === 'POSTGRESQL_WAL_PITR');
     if (!wal) throw new Error('WAL/PITR copy-class fixture is missing');
