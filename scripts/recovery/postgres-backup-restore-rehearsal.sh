@@ -585,6 +585,8 @@ if [[ "$dr_mode" == "RELEASE_GATE" ]]; then
   [[ "$replay_candidate_marker" == "$candidate_sha" ]] || die "erasure replay receipt is bound to a different candidate SHA"
   [[ "$replay_target_marker" == "$target_identity" ]] || die "erasure replay receipt is bound to a different restore database"
   [[ "$erasure_replayed_requests" =~ ^(0|[1-9][0-9]*)$ ]] || die "erasure replay request count is invalid"
+  [[ "$erasure_ledger_entry_count" =~ ^(0|[1-9][0-9]*)$ ]] || die "signed erasure ledger entry count is invalid"
+  (( 10#$erasure_replayed_requests <= 10#$erasure_ledger_entry_count )) || die "erasure replay request count exceeds the signed ledger entry count"
   [[ "$erasure_replay_residuals" == "0" ]] || die "erasure tombstone replay left unresolved residuals"
   [[ "$erasure_ledger_watermark_utc" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?Z$ ]] || die "erasure replay ledger watermark must be UTC RFC 3339"
   date -u -d "$erasure_ledger_watermark_utc" +%s >/dev/null 2>&1 || die "erasure replay ledger watermark is invalid"
