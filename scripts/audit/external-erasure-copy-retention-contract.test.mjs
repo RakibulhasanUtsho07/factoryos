@@ -688,6 +688,8 @@ test('external inventory source results and pagination page chains are signed an
   assert.match(paginationProofTests, /rejects byte-range gaps, overlap, trailing bytes and page response digest tampering/);
   assert.match(coverage, /await verifyExternalStoreInventorySourceArtifacts/);
   assert.match(propagation, /await verifyExternalStoreInventorySourceArtifacts/);
+  const propagationSagaTests = await readRepoFile('services/api/src/saas/saas-tenant-propagation.saga.spec.ts');
+  assert.match(propagationSagaTests, /blocks propagation when independently attested provider read-only permission evidence changes after signing/);
   assert.match(collectorSigner, /--result-artifact-file/);
   assert.match(collectorSigner, /--pagination-proof-file/);
   assert.ok(collectorSigner.includes('factoryos.external-store-inventory-source-receipt/v3'));
@@ -717,7 +719,6 @@ test('external inventory source results and pagination page chains are signed an
   assert.ok(ownerSigner.includes('factoryos.external-store-inventory/v5'));
   assert.ok(ownerSigner.includes('factoryos.external-store-inventory-source-receipt/v3'));
   assert.match(ownerSigner, /paginationProofReference/);
-  assert.ok(ownerSigner.includes('factoryos.external-store-inventory/v5'));
   assert.match(ownerSigner, /FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON/);
   assert.match(ownerSigner, /provider-scope signer is not independently trusted/);
   assert.ok(ownerSigner.includes('resultArtifactReferences.has(source.pagination_proof_reference)'));
