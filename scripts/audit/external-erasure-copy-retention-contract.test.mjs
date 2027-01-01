@@ -690,7 +690,7 @@ test('external inventory source results and pagination page chains are signed an
   assert.ok(ownerSigner.includes('factoryos.external-store-inventory/v4'));
   assert.ok(ownerSigner.includes('factoryos.external-store-inventory-source-receipt/v3'));
   assert.match(ownerSigner, /paginationProofReference/);
-  assert.match(ownerSigner, /resultArtifactReferences\\.has\\(source\\.pagination_proof_reference\\)/);
+  assert.ok(ownerSigner.includes('resultArtifactReferences.has(source.pagination_proof_reference)'));
   assert.ok(ownerTests.includes('factoryos.external-store-inventory/v4'));
   assert.match(evidenceDoc, /re-reads all seven source result artifacts and all seven pagination-proof artifacts/);
   assert.match(evidenceDoc, /factoryos.external-store-inventory-pagination-proof\\/v1/);
