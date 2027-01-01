@@ -41,8 +41,9 @@ const MAX_ITEM_BYTES = 64 * 1024;
 const MAX_SCOPES = 1000;
 const MAX_CURSOR_BYTES = 2048;
 const MAX_REFERENCE_SET = 10000;
-const SENSITIVE_KEY = /(secret|password|credential|access.?key|session.?token|private.?key|connection.?string|authorization|bearer|raw.?payload|signed.?url)/i;
+const SENSITIVE_KEY = /(secret|password|credential|access.?key|session.?token|private.?key|connection.?string|authorization|bearer|raw.?payload|signed.?url|^url$|_url$|uri|endpoint)/i;
 const URL_WITH_CREDENTIALS = /^[a-z][a-z0-9+.-]*:\/\/[^/@\s]+:[^/@\s]+@/i;
+const ABSOLUTE_URL = /^[a-z][a-z0-9+.-]*:\/\//i;
 const INITIAL_CURSOR_DOMAIN = 'factoryos.external-store-inventory.pagination.initial-cursor.v1';
 
 export interface ExternalStoreInventoryProviderScope {
@@ -269,10 +270,12 @@ function safeReference(value: unknown, field: string): string {
 }
 
 function canonicalJson(value: unknown): string {
-  if (value === null || typeof value === 'boolean') return JSON.stringify(value);
+  if (value === null || typeof value === 'boolean') return JSON.stringify(value) ?? 'null';
   if (typeof value === 'string') {
-    if (URL_WITH_CREDENTIALS.test(value)) return fail('provider record contains an embedded URL credential');
-    return JSON.stringify(value);
+    if (URL_WITH_CREDENTIALS.test(value) || ABSOLUTE_URL.test(value)) {
+      return fail('provider record contains an absolute URL or embedded URL credential');
+    }
+    return JSON.stringify(value) ?? 'null';
   }
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) return fail('provider record contains a non-finite number');
