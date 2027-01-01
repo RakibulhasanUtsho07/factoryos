@@ -219,7 +219,8 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
       || typeof entry.keyId !== 'string' || !KEY_ID.test(entry.keyId)
       || typeof entry.ownerReference !== 'string' || !SAFE_INVENTORY_REFERENCE.test(entry.ownerReference)
       || !Array.isArray(entry.providerReferences) || entry.providerReferences.length < 1
-      || entry.providerReferences.some((provider) => typeof provider !== 'string' || !SAFE_INVENTORY_REFERENCE.test(provider))
+      || entry.providerReferences.some((provider) => typeof provider !== 'string' || !SAFE_INVENTORY_REFERENCE.test(provider)
+        || provider.includes('://') || /(secret|password|credential|access[-_]?key|token)/i.test(provider))
       || new Set(entry.providerReferences).size !== entry.providerReferences.length
       || typeof entry.publicKeyPem !== 'string' || entry.publicKeyPem.length > 4096
       || !entry.publicKeyPem.includes('-----BEGIN PUBLIC KEY-----')
@@ -248,6 +249,7 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
   const sourceRuns = [...collectionRuns].sort();
   for (const attestation of scopeAttestations) {
     if (!attestation || typeof attestation !== 'object' || Array.isArray(attestation)
+      || attestation.schema !== 'factoryos.external-store-inventory-provider-scope-attestation/v1'
       || typeof attestation.provider_reference !== 'string'
       || !normalizedScope.provider_references.includes(attestation.provider_reference)
       || coveredProviders.has(attestation.provider_reference)
