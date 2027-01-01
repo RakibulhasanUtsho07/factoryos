@@ -263,7 +263,7 @@ test('provider scope signer rejects raw session-token fields in provider identit
     stableJson(fixture.identityPath, identity);
     const result = invoke(fixture);
     assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /credentials or raw session tokens are not permitted/);
+    assert.match(result.stderr, /do not persist provider credentials or raw session tokens/);
     assert.doesNotMatch(result.stdout, /attestation_signature/);
   } finally {
     rmSync(fixture.directory, { recursive: true, force: true });
