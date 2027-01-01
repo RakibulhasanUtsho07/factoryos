@@ -30,6 +30,7 @@ const PRINCIPAL_TYPES = new Set([
 ]);
 
 export interface ExternalInventoryProviderScopeAttestation {
+  schema: typeof EXTERNAL_INVENTORY_PROVIDER_SCOPE_ATTESTATION_SCHEMA;
   provider_reference: string;
   principal_reference: string;
   principal_type: string;
@@ -341,6 +342,9 @@ export function validateExternalInventoryProviderScopeAttestations(
   for (const candidate of manifest.provider_scope_attestations) {
     const attestation = object(candidate) as (Record<string, unknown> & Partial<ExternalInventoryProviderScopeAttestation>) | null;
     if (!attestation) throw new Error('provider-scope attestation must be an object');
+    if (attestation.schema !== EXTERNAL_INVENTORY_PROVIDER_SCOPE_ATTESTATION_SCHEMA) {
+      throw new Error('provider-scope attestation schema is unsupported');
+    }
     const providerReference = safeReference(attestation.provider_reference, 'provider_reference');
     if (!providerReferences.includes(providerReference) || seenProviders.has(providerReference)) {
       throw new Error('provider-scope attestations must uniquely cover every declared provider reference');
