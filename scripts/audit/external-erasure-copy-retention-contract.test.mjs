@@ -732,7 +732,7 @@ test('external inventory source results and pagination page chains are signed an
   assert.ok(providerScope.includes('factoryos.external-store-inventory-provider-scope-attestation/v1'));
   assert.match(providerScope, /provider-scope attesters must use keys distinct from source collectors/);
   assert.match(providerScope, /effective permission evidence is incomplete or includes write capability/);
-  assert.match(providerScope, /provider audit evidence must include at least one read event for every source collection run/);
+  assert.match(providerScopeSigner, /provider audit evidence must include at least one read event for every source collection run/);
   assert.match(providerScopeTests, /requires one separately trusted provider-scope attestation per provider/);
   assert.match(providerScopeTests, /rejects provider-scope claim tampering and incomplete account\/project\/region coverage/);
   assert.match(providerScopeTests, /independently reads every source result artifact and matches digest and byte count/);
