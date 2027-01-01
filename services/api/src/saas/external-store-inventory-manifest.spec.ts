@@ -74,7 +74,7 @@ interface InventoryManifestFixture {
   unclassified_store_count: number;
   discovered_store_kinds: string[];
   manifest_id: string;
-  provider_scope_attestations?: Array<Record<string, unknown>>;
+  provider_scope_attestations: Array<Record<string, unknown>>;
   sources: Array<{
     source_kind: string;
     source_reference: string;
@@ -226,6 +226,7 @@ function manifest(overrides: Partial<InventoryManifestFixture> = {}): InventoryM
     inventory_complete: true,
     unclassified_store_count: 0,
     discovered_store_kinds: ['OBJECT_STORAGE', 'CACHE', 'BACKUP'],
+    provider_scope_attestations: [],
     sources: REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.map((sourceKind) => ({
       source_kind: sourceKind,
       source_reference: 'discovery.' + sourceKind.toLowerCase(),
@@ -286,10 +287,8 @@ function manifest(overrides: Partial<InventoryManifestFixture> = {}): InventoryM
       return source;
     }),
   };
-  const final = { ...base, ...overrides } as InventoryManifestFixture;
-  (final as InventoryManifestFixture & { provider_scope_attestations?: unknown[] }).provider_scope_attestations = [
-    providerScopeAttestationFixture(final),
-  ];
+  const final: InventoryManifestFixture = { ...base, ...overrides };
+  final.provider_scope_attestations = [providerScopeAttestationFixture(final)];
   return final;
 }
 
