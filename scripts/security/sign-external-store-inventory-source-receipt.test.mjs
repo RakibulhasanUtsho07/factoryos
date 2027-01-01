@@ -112,6 +112,7 @@ function invoke(directory, receipt, privateKeyPem, artifactBytes = RESULT_ARTIFA
   const proofPath = join(directory, 'pagination-proof.json');
   // Each invocation gets a fresh artifact inode: prior tests deliberately seal files read-only.
   rmSync(resultPath, { force: true });
+  rmSync(proofPath, { force: true });
   rmSync(keyPath, { force: true });
   writeFileSync(receiptPath, JSON.stringify(receipt), { mode: 0o600 });
   writeFileSync(keyPath, privateKeyPem, { mode: options.privateKeyMode ?? 0o600 });
@@ -235,6 +236,49 @@ test('source receipt signer rejects writable or symlinked result artifacts and e
     ], { encoding: 'utf8' });
     assert.notEqual(symlinkResult.status, 0);
     assert.match(symlinkResult.stderr, /single-link regular/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('source receipt signer verifies pagination proof digest and terminal-page semantics before signing', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'factoryos-source-receipt-pagination-proof-'));
+  try {
+    const { privateKey } = generateKeyPairSync('ed25519');
+    const key = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const receipt = fixture();
+    const terminalCursorProof = paginationProof(receipt, RESULT_ARTIFACT_BYTES, {
+      pages: [{
+        page_number: 1,
+        request_cursor_sha256: digest(INITIAL_CURSOR_DOMAIN),
+        next_cursor_sha256: digest('unexpected extra page'),
+        response_offset_bytes: 0,
+        response_size_bytes: RESULT_ARTIFACT_BYTES.length,
+        response_sha256: digest(RESULT_ARTIFACT_BYTES),
+        item_count: receipt.item_count,
+      }],
+    });
+    receipt.pagination_proof_sha256 = digest(terminalCursorProof);
+    receipt.pagination_proof_size_bytes = terminalCursorProof.length;
+    const terminal = invoke(directory, receipt, key, RESULT_ARTIFACT_BYTES, {
+      paginationProofBytes: terminalCursorProof,
+    });
+    assert.notEqual(terminal.status, 0);
+    assert.match(terminal.stderr, /final page must have a null next_cursor_sha256/);
+    assert.doesNotMatch(terminal.stdout, /attestation_signature/);
+
+    const validReceipt = fixture();
+    const wrongDigest = invoke(directory, validReceipt, key, RESULT_ARTIFACT_BYTES, {
+      paginationProofBytes: Buffer.from('different proof bytes', 'utf8'),
+    });
+    assert.notEqual(wrongDigest.status, 0);
+    assert.match(wrongDigest.stderr, /must match the persisted pagination proof file/);
+
+    const writableProof = invoke(directory, validReceipt, key, RESULT_ARTIFACT_BYTES, {
+      paginationProofMode: 0o600,
+    });
+    assert.notEqual(writableProof.status, 0);
+    assert.match(writableProof.stderr, /pagination-proof-file has unsafe file permissions/);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
