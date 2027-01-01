@@ -104,8 +104,9 @@ function safeReference(value: unknown, field: string): string {
 }
 
 function safeArtifactReference(value: unknown, field: string): string {
-  if (typeof value !== 'string' || !ARTIFACT_REFERENCE.test(value)) {
-    throw new Error(field + ' must be an opaque single-component artifact ID');
+  if (typeof value !== 'string' || !ARTIFACT_REFERENCE.test(value)
+    || /(secret|password|credential|access[-_]?key|token)/i.test(value)) {
+    throw new Error(field + ' must be a non-secret opaque single-component artifact ID');
   }
   return value;
 }
