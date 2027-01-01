@@ -69,7 +69,7 @@ type BackupCopyClassCoverageRow = QueryResultRow & {
 };
 
 type PropagationRunRow = QueryResultRow & {
-  run_id: string; request_hash: string; status: 'RUNNING' | 'PARTIAL' | 'FAILED' | 'VERIFIED';
+  run_id: string; request_version: string | number; request_hash: string; status: 'RUNNING' | 'PARTIAL' | 'FAILED' | 'VERIFIED';
   external_manifest: Record<string, unknown> | string; manifest_digest: string | null; target_count: number;
   verified_targets: number; planned_copies: string | number; deleted_copies: string | number;
   residual_copies: string | number; failure_code: string | null;
@@ -1122,8 +1122,8 @@ export class SaasTenantPropagationService {
       client.query<QueryResultRow & { status: string; propagation_run_id: string | null; propagation_manifest_digest: string | null; propagation_verified_at: string | null }>(
         `SELECT status,propagation_run_id::text AS propagation_run_id,propagation_manifest_digest,propagation_verified_at
          FROM saas_tenant_data_erasure_requests
-         WHERE tenant_id=$1 AND request_id=$2`,
-        [tenantId, requestId],
+         WHERE tenant_id=$1 AND request_id=$2 AND version=$3`,
+        [tenantId, requestId, run.request_version],
       ),
       client.query<QueryResultRow & {
         target_id: string; store_kind: string; attempt_no: number; status: string; outcome_code: string;
