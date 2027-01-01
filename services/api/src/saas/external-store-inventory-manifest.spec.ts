@@ -74,7 +74,7 @@ interface InventoryManifestFixture {
   unclassified_store_count: number;
   discovered_store_kinds: string[];
   manifest_id: string;
-  provider_scope_attestations: Array<Record<string, unknown>>;
+  provider_scope_attestations?: Array<Record<string, unknown>>;
   sources: Array<{
     source_kind: string;
     source_reference: string;
@@ -520,13 +520,22 @@ describe('external-store inventory manifest', () => {
       Buffer.from(JSON.stringify(tampered)), tenant, 'BUSINESS_DATA',
     )).toThrow(/signature does not match its claims/);
 
-    const incomplete = {
-      ...base,
-      provider_scope_attestations: base.provider_scope_attestations.map((attestation) => ({
-        ...attestation,
+    const incompleteAttestation = {
+      ...base.provider_scope_attestations![0]!,
+      region_references: [],
+      provider_scope_sha256: digestExternalInventoryProviderScope({
+        provider_reference: scope.provider_references[0]!,
+        account_references: scope.account_references,
+        project_references: scope.project_references,
         region_references: [],
-      })),
+      }),
+      attestation_signature: '',
     };
+    incompleteAttestation.attestation_signature = sign(null, Buffer.from(canonicalizeExternalInventoryProviderScopeAttestation(
+      incompleteAttestation as never,
+      { tenantId: tenant, categoryCode: 'BUSINESS_DATA', manifestId, scopeSha256: base.scope_sha256 },
+    ), 'utf8'), scopeKeyPair.privateKey).toString('base64url');
+    const incomplete = { ...base, provider_scope_attestations: [incompleteAttestation] };
     expect(() => validateExternalStoreInventoryManifest(
       Buffer.from(JSON.stringify(incomplete)), tenant, 'BUSINESS_DATA',
     )).toThrow(/do not cover the complete declared account\/project\/region scope/);
