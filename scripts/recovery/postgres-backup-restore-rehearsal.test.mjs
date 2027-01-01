@@ -140,11 +140,17 @@ test('release-gate mode refuses approved SLOs without explicit owner-approved RP
     const watermarkSql = join(directory, 'watermark.sql');
     const erasureReplaySql = join(directory, 'erasure-replay.sql');
     const erasureVerifySql = join(directory, 'erasure-verify.sql');
+    const erasureLedgerManifest = join(directory, 'ledger.manifest.json');
+    const erasureLedgerSignature = join(directory, 'ledger.manifest.sig');
+    const erasureLedgerPublicKey = join(directory, 'ledger-public.pem');
     writeFileSync(smokeSql, 'SELECT 1;\n', { mode: 0o600 });
     writeFileSync(migrations, 'migrations/151_growth_forecast_evaluation_calibration.sql\n', { mode: 0o600 });
     writeFileSync(watermarkSql, "SELECT to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD\\\"T\\\"HH24:MI:SS\\\"Z\\\"');\n", { mode: 0o600 });
     writeFileSync(erasureReplaySql, 'SELECT 1;\\n', { mode: 0o600 });
     writeFileSync(erasureVerifySql, 'SELECT 1;\\n', { mode: 0o600 });
+    writeFileSync(erasureLedgerManifest, '{}\\n', { mode: 0o600 });
+    writeFileSync(erasureLedgerSignature, 'A'.repeat(86) + '\\n', { mode: 0o600 });
+    writeFileSync(erasureLedgerPublicKey, '-----BEGIN PUBLIC KEY-----\\nfixture\\n-----END PUBLIC KEY-----\\n', { mode: 0o600 });
     const result = runScript(commonConfig(directory, {
       FACTORYOS_DR_MODE: 'RELEASE_GATE',
       FACTORYOS_RESTORE_CONFIRM_EMPTY_DATABASE: 'I_HAVE_VERIFIED_EMPTY',
@@ -159,6 +165,11 @@ test('release-gate mode refuses approved SLOs without explicit owner-approved RP
       FACTORYOS_RESTORE_ERASURE_VERIFY_SQL: erasureVerifySql,
       FACTORYOS_RESTORE_ERASURE_LEDGER_REFERENCE: 'ci-ledger-slo-guard-v1',
       FACTORYOS_RESTORE_ERASURE_LEDGER_SHA256: 'a'.repeat(64),
+      FACTORYOS_RESTORE_ERASURE_LEDGER_MANIFEST: erasureLedgerManifest,
+      FACTORYOS_RESTORE_ERASURE_LEDGER_SIGNATURE: erasureLedgerSignature,
+      FACTORYOS_RESTORE_ERASURE_LEDGER_PUBLIC_KEY: erasureLedgerPublicKey,
+      FACTORYOS_RESTORE_ERASURE_LEDGER_TRUSTED_KEY_ID: 'dr-ledger-ci-v1',
+      FACTORYOS_RESTORE_ERASURE_LEDGER_TRUSTED_KEY_SHA256: 'b'.repeat(64),
       FACTORYOS_DR_TARGETS_APPROVED: 'YES',
     }));
     assert.notEqual(result.status, 0);
