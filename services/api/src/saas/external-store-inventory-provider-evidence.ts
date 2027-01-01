@@ -79,6 +79,7 @@ export interface ExternalStoreInventoryProviderPage {
   provider_scope_sha256: string;
   principal_reference: string;
   read_only_access_verified: boolean;
+  write_permissions_absent: boolean;
   query_sha256: string;
   audit_reference: string;
   /** Scopes whose provider catalog segment was observed on this page, including empty catalogs. */
@@ -396,7 +397,10 @@ function validateCaptureInput(input: ExternalStoreInventoryProviderCaptureInput)
     || typeof input.category_code !== 'string' || !/^[A-Z][A-Z0-9_]{1,63}$/.test(input.category_code)) {
     return fail('tenant, manifest and category identity are invalid');
   }
-  safeReference(input.collection_run_reference, 'collection_run_reference');
+  const runReference = safeReference(input.collection_run_reference, 'collection_run_reference');
+  if (runReference.length + 1 + 63 > 200) {
+    return fail('collection_run_reference is too long to derive seven unique source run references');
+  }
 }
 
 function artifactReference(manifestId: string, kind: string, type: 'result' | 'pagination'): string {
@@ -502,7 +506,7 @@ async function captureSource(
       return fail(kind + ' page does not bind to the authoritative provider/account/project/region scope digest');
     }
     if (page.principal_reference !== principal || page.read_only_access_verified !== true
-      || page.query_sha256 !== querySha) {
+      || page.write_permissions_absent !== true || page.query_sha256 !== querySha) {
       return fail(kind + ' page used an unexpected principal, non-read-only identity or different query digest');
     }
     const auditReference = safeReference(page.audit_reference, kind + ' provider query audit reference');
@@ -810,7 +814,8 @@ export async function scanExternalStoreInventoryResidualsIndependently(
           || scopeKey(normalizeScope(page.scope)) !== scopeKey(scope)) {
           return fail('independent residual page was returned for an unexpected source or provider scope');
         }
-        if (page.principal_reference !== discovery.principal || page.read_only_access_verified !== true) {
+        if (page.principal_reference !== discovery.principal || page.read_only_access_verified !== true
+          || page.write_permissions_absent !== true) {
           return fail('independent residual page did not use its verified read-only principal');
         }
         auditReferences.add(safeReference(page.audit_reference, 'independent residual query audit reference'));
