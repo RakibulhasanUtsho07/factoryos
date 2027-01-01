@@ -682,7 +682,7 @@ test('external store provider-native capture and independent residual scan remai
   assert.match(providerTests, /enumerates all seven catalogs over every discovered provider\/account\/project\/region scope/);
   assert.match(providerTests, /accepted by the v1 API page-chain validator/);
   assert.match(providerTests, /requires every page to cover declared scopes/);
-  assert.match(providerTests, /requires an independent verifier that reuses inventory, deletion or archive writer identity/);
+  assert.match(providerTests, /rejects an independent verifier that reuses inventory, deletion or archive writer identity/);
   assert.match(providerTests, /ZERO_RESIDUALS_OBSERVED/);
   assert.match(manifest, /factoryos.external-store-inventory\/v4/);
   assert.match(paginationProof, /factoryos\.external-store-inventory-pagination-proof\/v1/);
