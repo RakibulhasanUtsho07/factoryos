@@ -1119,8 +1119,8 @@ export class SaasTenantPropagationService {
     if (!run) throw new NotFoundException('External propagation run not found');
 
     const [requestResult, receiptResult, manifestResult, resourceResult] = await Promise.all([
-      client.query<QueryResultRow & { status: string; propagation_run_id: string | null; propagation_manifest_digest: string | null; propagation_verified_at: string | null }>(
-        `SELECT status,propagation_run_id::text AS propagation_run_id,propagation_manifest_digest,propagation_verified_at
+      client.query<QueryResultRow & { status: string; export_bundle_digest: string | null; propagation_run_id: string | null; propagation_manifest_digest: string | null; propagation_verified_at: string | null }>(
+        `SELECT status,export_bundle_digest,propagation_run_id::text AS propagation_run_id,propagation_manifest_digest,propagation_verified_at
          FROM saas_tenant_data_erasure_requests
          WHERE tenant_id=$1 AND request_id=$2 AND version=$3`,
         [tenantId, requestId, run.request_version],
@@ -1223,12 +1223,17 @@ export class SaasTenantPropagationService {
     const persistedRunManifest = this.jsonObject(run.external_manifest);
     const expectedTargetIds = Array.isArray(persistedRunManifest.targetIds)
       ? persistedRunManifest.targetIds.map(String).sort() : [];
+    const sourceExportBoundToRequest = typeof persistedRunManifest.sourceExportDigest === 'string'
+      && erasureRequest.export_bundle_digest === persistedRunManifest.sourceExportDigest;
+    const runVerifiedTargetCountMatches = Number(run.verified_targets) === expectedTargetIds.length
+      && expectedTargetIds.length === Number(run.target_count);
     const latestReceiptByTarget = new Map<string, (typeof receiptResult.rows)[number]>();
     for (const receipt of receiptResult.rows) latestReceiptByTarget.set(receipt.target_id, receipt);
     const latestReceipts = [...latestReceiptByTarget.values()];
     const receiptByTarget = latestReceiptByTarget;
     const manifestByTarget = new Map(manifests.map((manifest) => [manifest.targetId, manifest]));
     const targetReceiptCoverageComplete = new Set(expectedTargetIds).size === expectedTargetIds.length
+      && runVerifiedTargetCountMatches
       && expectedTargetIds.length === Number(run.target_count)
       && latestReceipts.length === expectedTargetIds.length
       && expectedTargetIds.every((targetId) => {
@@ -1257,7 +1262,8 @@ export class SaasTenantPropagationService {
     const runTotalsMatchLatestReceipts = latestPlanned === BigInt(String(run.planned_copies))
       && latestDeleted === BigInt(String(run.deleted_copies))
       && latestResidual === BigInt(String(run.residual_copies));
-    const requestBoundToThisRun = erasureRequest.status === 'VERIFIED'
+    const requestBoundToThisRun = sourceExportBoundToRequest
+      && erasureRequest.status === 'VERIFIED'
       && erasureRequest.propagation_run_id === runId
       && erasureRequest.propagation_manifest_digest === run.manifest_digest
       && !!erasureRequest.propagation_verified_at
@@ -1269,7 +1275,9 @@ export class SaasTenantPropagationService {
       run: this.mapRun(run),
       verificationSummary: {
         requestStatus: erasureRequest.status,
+        sourceExportBoundToRequest,
         requestBoundToThisRun,
+        runVerifiedTargetCountMatches,
         targetReceiptCoverageComplete,
         perResourceEventCoverageComplete,
         runTotalsMatchLatestReceipts,
