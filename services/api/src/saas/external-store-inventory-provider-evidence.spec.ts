@@ -106,7 +106,7 @@ function providerGateway(options: {
         scopesCovered = options.pagesInBothScopes ? [scopeA, scopeB] : [scopeA];
         items = [{ scope: scopeA, reference: source_kind.toLowerCase() + '.resource.a', value: { enabled: true, scope: 'account-a' } }];
       } else if (options.nextPage && page_token !== null) {
-        scopesCovered = [scopeB];
+        scopesCovered = options.pagesInBothScopes ? [scopeA, scopeB] : [scopeB];
         items = [{ scope: scopeB, reference: source_kind.toLowerCase() + '.resource.b', value: { enabled: true, scope: 'account-b' } }];
       } else {
         scopesCovered = options.missingScopeCoverage || options.itemOutsidePageCoverage ? [scopeA] : [scopeA, scopeB];
@@ -167,6 +167,7 @@ function residualGateway(options: {
   nextPage?: boolean;
   repeatToken?: boolean;
   nonReadOnlyPage?: boolean;
+  writePermissionsPresentPage?: boolean;
   outsideScope?: boolean;
   duplicateItem?: boolean;
   oversizedPage?: boolean;
@@ -189,6 +190,7 @@ function residualGateway(options: {
         scope: options.outsideScope ? { ...scope, account_reference: 'account.outside-scope' } : scope,
         principal_reference: options.principal ?? independentPrincipal,
         read_only_access_verified: !options.nonReadOnlyPage,
+        write_permissions_absent: !options.writePermissionsPresentPage,
         audit_reference: 'audit.residual.' + source_kind.toLowerCase() + '.' + scope.account_reference,
         items: options.oversizedPage
           ? Array.from({ length: page_size + 1 }, (_, index) => ({
@@ -445,6 +447,9 @@ describe('external-store independent residual verification contract', () => {
     )).rejects.toThrow(/not verified read-only or has write capabilities/);
     await expect(scanExternalStoreInventoryResidualsIndependently(
       residualGateway({ nonReadOnlyPage: true }), residualInput(capture),
+    )).rejects.toThrow(/did not use its verified read-only principal/);
+    await expect(scanExternalStoreInventoryResidualsIndependently(
+      residualGateway({ writePermissionsPresentPage: true }), residualInput(capture),
     )).rejects.toThrow(/did not use its verified read-only principal/);
   });
 
