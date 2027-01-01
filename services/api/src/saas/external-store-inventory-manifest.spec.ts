@@ -232,7 +232,7 @@ describe('external-store inventory manifest', () => {
     });
     expect(() => validateExternalStoreInventoryManifest(
       Buffer.from(JSON.stringify(invalid)), tenant, 'BUSINESS_DATA',
-    )).toThrow(/non-secret opaque reference/);
+    )).toThrow(/opaque single-component artifact ID/);
 
     const oversized = manifest({
       sources: base.sources.map((source, index) => index === 0
