@@ -310,7 +310,7 @@ test('provider scope signer refuses writable artifact files, symlinks and expose
     rmSync(linked.directory, { recursive: true, force: true });
   }
 
-  const exposedKey = createFixture({ privateKeyMode: 0o640 });
+  const exposedKey = createFixture({ privateKeyMode: 0o440 });
   try {
     const result = invoke(exposedKey);
     assert.notEqual(result.status, 0);
