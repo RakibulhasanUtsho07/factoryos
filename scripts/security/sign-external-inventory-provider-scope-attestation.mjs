@@ -331,7 +331,8 @@ function main() {
     ['enumeration_artifact_reference', artifacts.enumeration],
     ['audit_artifact_reference', artifacts.audit],
   ]) {
-    if (typeof attestation[field] !== 'string' || !ARTIFACT_REFERENCE.test(attestation[field])) {
+    if (typeof attestation[field] !== 'string' || !ARTIFACT_REFERENCE.test(attestation[field])
+      || /(secret|password|credential|access[-_]?key|token)/i.test(attestation[field])) {
       throw new Error(field + ' must be a unique opaque artifact identifier');
     }
   }
