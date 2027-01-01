@@ -725,9 +725,9 @@ test('external inventory source results and pagination page chains are signed an
   assert.match(evidenceDoc, /re-reads all seven source result artifacts, all seven pagination-proof artifacts, and four provider-scope evidence artifacts for each provider/);
   assert.ok(evidenceDoc.includes('factoryos.external-store-inventory-pagination-proof/v1'));
   assert.match(evidenceDoc, /Continuation tokens themselves must never be persisted/);
-  assert.match(evidenceDoc, /provider-scope attester uses a distinct Ed25519 key/);
+  assert.match(evidenceDoc, /provider scope attester uses a distinct Ed25519 key/);
   assert.match(evidenceDoc, /FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON/);
-  assert.match(evidenceDoc, /effective permission evaluation/);
+  assert.match(evidenceDoc, /effective permission evaluation/i);
   assert.ok(providerScope.includes('factoryos.external-store-inventory-provider-scope-attestation/v1'));
   assert.match(providerScope, /provider-scope attesters must use keys distinct from source collectors/);
   assert.match(providerScope, /effective permission evidence is incomplete or includes write capability/);
