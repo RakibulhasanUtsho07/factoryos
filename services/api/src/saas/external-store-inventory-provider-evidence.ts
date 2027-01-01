@@ -76,12 +76,12 @@ export interface ExternalStoreInventoryProviderQueryDefinition {
 }
 
 export interface ExternalStoreInventoryProviderPage {
-  scope: ExternalStoreInventoryProviderScope;
+  provider_scope_sha256: string;
   principal_reference: string;
   read_only_access_verified: boolean;
   query_sha256: string;
   audit_reference: string;
-  items: Array<{ reference: string; value: Record<string, unknown> }>;
+  items: Array<{ scope: ExternalStoreInventoryProviderScope; reference: string; value: Record<string, unknown> }>;
   next_page_token: string | null;
 }
 
@@ -99,7 +99,7 @@ export interface ExternalStoreInventoryProviderGateway {
    */
   describeSourceQuery(input: {
     source_kind: ExternalStoreInventoryProviderSourceKind;
-    scope: ExternalStoreInventoryProviderScope;
+    scopes: ExternalStoreInventoryProviderScope[];
   }): ExternalStoreInventoryProviderQueryDefinition;
   /**
    * List one page using provider-native read/list/describe operations only. The gateway
@@ -108,7 +108,8 @@ export interface ExternalStoreInventoryProviderGateway {
    */
   listSourcePage(input: {
     source_kind: ExternalStoreInventoryProviderSourceKind;
-    scope: ExternalStoreInventoryProviderScope;
+    scopes: ExternalStoreInventoryProviderScope[];
+    provider_scope_sha256: string;
     query_definition: ExternalStoreInventoryProviderQueryDefinition;
     query_sha256: string;
     page_token: string | null;
@@ -423,20 +424,31 @@ function validateQueryDefinition(value: unknown): ExternalStoreInventoryProvider
 
 function queryDigest(
   kind: ExternalStoreInventoryProviderSourceKind,
-  entries: Array<{ scope: ExternalStoreInventoryProviderScope; definition: ExternalStoreInventoryProviderQueryDefinition }>,
+  scopes: ExternalStoreInventoryProviderScope[],
+  providerScopeSha256: string,
+  definition: ExternalStoreInventoryProviderQueryDefinition,
 ): string {
-  return sha256(canonicalJson({ schema: 'factoryos.external-store-inventory-provider-query/v1', source_kind: kind, queries: entries }));
+  return sha256(canonicalJson({
+    schema: 'factoryos.external-store-inventory-provider-query/v1',
+    source_kind: kind,
+    provider_scope_sha256: providerScopeSha256,
+    scopes,
+    definition,
+  }));
 }
 
 function normalizeItems(
   items: unknown,
-  scope: ExternalStoreInventoryProviderScope,
+  allowedScopes: ExternalStoreInventoryProviderScope[],
   kind: ExternalStoreInventoryProviderSourceKind,
   globalReferences: Set<string>,
 ): Array<{ scope: ExternalStoreInventoryProviderScope; reference: string; value: Record<string, unknown> }> {
   if (!Array.isArray(items)) return fail(kind + ' provider page items must be an array');
+  const allowedScopeKeys = new Set(allowedScopes.map(scopeKey));
   return items.map((candidate, index) => {
     if (!isRecord(candidate) || !isRecord(candidate.value)) return fail(kind + ' contains malformed provider item ' + index);
+    const scope = normalizeScope(candidate.scope);
+    if (!allowedScopeKeys.has(scopeKey(scope))) return fail(kind + ' returned a resource outside the authoritative provider scope set');
     const reference = safeReference(candidate.reference, kind + ' provider resource reference');
     const identity = [scopeKey(scope), reference].join('\u0000');
     if (globalReferences.has(identity)) return fail(kind + ' contains a duplicate resource reference in one provider scope');
@@ -451,6 +463,7 @@ async function captureSource(
   gateway: ExternalStoreInventoryProviderGateway,
   kind: ExternalStoreInventoryProviderSourceKind,
   scopes: ExternalStoreInventoryProviderScope[],
+  providerScopeSha256: string,
   principal: string,
   manifestScopeSha256: string,
   manifestId: string,
@@ -459,11 +472,8 @@ async function captureSource(
   bounds: { pageSize: number; maxPages: number; now: Date },
   budgets: { items: { total: number; maximum: number }; pages: { total: number; maximum: number } },
 ): Promise<ExternalStoreInventoryProviderSourceCapture> {
-  const queryDefinitions = scopes.map((scope) => ({
-    scope,
-    definition: validateQueryDefinition(gateway.describeSourceQuery({ source_kind: kind, scope })),
-  }));
-  const querySha = queryDigest(kind, queryDefinitions);
+  const definition = validateQueryDefinition(gateway.describeSourceQuery({ source_kind: kind, scopes }));
+  const querySha = queryDigest(kind, scopes, providerScopeSha256, definition);
   const referenceSet = new Set<string>();
   const pageBytes: Buffer[] = [];
   const pageProofs: Array<Record<string, unknown>> = [];
@@ -471,87 +481,84 @@ async function captureSource(
   let itemCount = 0;
   let pagesFetched = 0;
   let byteOffset = 0;
+  let token: string | null = null;
+  let requestCursorSha = externalInventoryInitialCursorDigest();
+  const seenTokens = new Set<string>();
 
-  for (const { scope, definition } of queryDefinitions) {
-    let token: string | null = null;
-    const seenTokens = new Set<string>();
-    let pagesForScope = 0;
-    let requestCursorSha = externalInventoryInitialCursorDigest();
-    do {
-      if (budgets.pages.total >= budgets.pages.maximum) return fail('external inventory exceeded its global page budget');
-      budgets.pages.total += 1;
-      const page = await gateway.listSourcePage({
-        source_kind: kind, scope, query_definition: definition, query_sha256: querySha,
-        page_token: token, page_size: bounds.pageSize,
-      });
-      if (!isRecord(page) || scopeKey(normalizeScope(page.scope)) !== scopeKey(scope)) {
-        return fail(kind + ' returned a page outside the requested provider/account/project/region scope');
-      }
-      if (page.principal_reference !== principal || page.read_only_access_verified !== true
-        || page.query_sha256 !== querySha) {
-        return fail(kind + ' page used an unexpected principal, non-read-only identity or different query digest');
-      }
-      const auditReference = safeReference(page.audit_reference, kind + ' provider query audit reference');
-      auditReferences.add(auditReference);
-      if (!Array.isArray(page.items) || page.items.length > bounds.pageSize) {
-        return fail(kind + ' page items must be an array no larger than the requested page size');
-      }
-      const items = normalizeItems(page.items, scope, kind, referenceSet);
-      const dataBytes = Buffer.from(canonicalJson(items) + '\n', 'utf8');
-      if (dataBytes.length < 1 || dataBytes.length > MAX_ITEM_BYTES * bounds.pageSize) {
-        return fail(kind + ' page data payload exceeds its bounded page response size');
-      }
-      const endOffset = byteOffset + dataBytes.length;
-      if (!Number.isSafeInteger(endOffset)) return fail(kind + ' result artifact byte offset overflowed');
-      pageBytes.push(dataBytes);
-      pageProofs.push({
-        page_number: pagesFetched + 1,
-        request_cursor_sha256: requestCursorSha,
-        next_cursor_sha256: null,
-        response_offset_bytes: byteOffset,
-        response_size_bytes: dataBytes.length,
-        response_sha256: sha256(dataBytes),
-        item_count: items.length,
-      });
-      pagesFetched += 1;
-      pagesForScope += 1;
-      itemCount += items.length;
-      byteOffset = endOffset;
-      budgets.items.total += items.length;
-      if (pagesForScope > bounds.maxPages) return fail(kind + ' exceeded its per-scope page limit');
-      if (itemCount > MAX_TOTAL_ITEMS || budgets.items.total > budgets.items.maximum) {
-        return fail('external inventory exceeded its global item budget');
-      }
-      const next = page.next_page_token;
-      if (next !== null && (typeof next !== 'string' || Buffer.byteLength(next, 'utf8') < 1
-        || Buffer.byteLength(next, 'utf8') > MAX_CURSOR_BYTES)) {
-        return fail(kind + ' returned an invalid provider continuation token');
-      }
-      if (next !== null) {
-        if (seenTokens.has(next)) return fail(kind + ' returned a repeated provider continuation token');
-        seenTokens.add(next);
-      }
-      if (next === null) {
-        pageProofs[pageProofs.length - 1]!.next_cursor_sha256 = null;
-      } else {
-        pageProofs[pageProofs.length - 1]!.next_cursor_sha256 = sha256(next);
-      }
-      requestCursorSha = next === null ? '' : sha256(next);
-      token = next;
-    } while (token !== null);
-  }
+  do {
+    if (budgets.pages.total >= budgets.pages.maximum) return fail('external inventory exceeded its global page budget');
+    budgets.pages.total += 1;
+    const page = await gateway.listSourcePage({
+      source_kind: kind, scopes, provider_scope_sha256: providerScopeSha256,
+      query_definition: definition, query_sha256: querySha,
+      page_token: token, page_size: bounds.pageSize,
+    });
+    if (!isRecord(page) || page.provider_scope_sha256 !== providerScopeSha256) {
+      return fail(kind + ' page does not bind to the authoritative provider/account/project/region scope digest');
+    }
+    if (page.principal_reference !== principal || page.read_only_access_verified !== true
+      || page.query_sha256 !== querySha) {
+      return fail(kind + ' page used an unexpected principal, non-read-only identity or different query digest');
+    }
+    const auditReference = safeReference(page.audit_reference, kind + ' provider query audit reference');
+    auditReferences.add(auditReference);
+    if (!Array.isArray(page.items) || page.items.length > bounds.pageSize) {
+      return fail(kind + ' page items must be an array no larger than the requested page size');
+    }
+    const items = normalizeItems(page.items, scopes, kind, referenceSet);
+    const dataBytes = Buffer.from(canonicalJson(items) + '\n', 'utf8');
+    if (dataBytes.length < 1 || dataBytes.length > MAX_ITEM_BYTES * bounds.pageSize) {
+      return fail(kind + ' page data payload exceeds its bounded page response size');
+    }
+    const endOffset = byteOffset + dataBytes.length;
+    if (!Number.isSafeInteger(endOffset)) return fail(kind + ' result artifact byte offset overflowed');
+    pageBytes.push(dataBytes);
+    const next = page.next_page_token;
+    if (next !== null && (typeof next !== 'string' || Buffer.byteLength(next, 'utf8') < 1
+      || Buffer.byteLength(next, 'utf8') > MAX_CURSOR_BYTES)) {
+      return fail(kind + ' returned an invalid provider continuation token');
+    }
+    if (next !== null && (seenTokens.has(next) || next === token)) {
+      return fail(kind + ' returned a repeated provider continuation token');
+    }
+    if (next !== null) seenTokens.add(next);
+    pageProofs.push({
+      page_number: pagesFetched + 1,
+      request_cursor_sha256: requestCursorSha,
+      next_cursor_sha256: next === null ? null : sha256(next),
+      response_offset_bytes: byteOffset,
+      response_size_bytes: dataBytes.length,
+      response_sha256: sha256(dataBytes),
+      item_count: items.length,
+    });
+    pagesFetched += 1;
+    if (pagesFetched > bounds.maxPages * scopes.length) {
+      return fail(kind + ' exceeded its aggregate provider scope page limit');
+    }
+    itemCount += items.length;
+    byteOffset = endOffset;
+    budgets.items.total += items.length;
+    if (itemCount > MAX_TOTAL_ITEMS || budgets.items.total > budgets.items.maximum) {
+      return fail('external inventory exceeded its global item budget');
+    }
+    if (next !== null) requestCursorSha = sha256(next);
+    token = next;
+  } while (token !== null);
 
   if (pagesFetched < 1) return fail(kind + ' did not produce any provider pages');
   const resultBytes = Buffer.concat(pageBytes);
   const resultDigest = sha256(resultBytes);
+  const kindSuffix = sourceSuffix(kind);
+  const sourceReference = 'provider.inventory.' + kindSuffix;
+  const sourceRunReference = baseRunReference + '.' + kindSuffix;
   const proof = {
     schema: EXTERNAL_STORE_INVENTORY_PAGINATION_PROOF_SCHEMA,
     tenant_id: '',
     category_code: '',
     manifest_id: manifestId.toLowerCase(),
     source_kind: kind,
-    source_reference: 'provider.inventory.' + sourceSuffix(kind),
-    collection_run_reference: baseRunReference + '.' + sourceSuffix(kind),
+    source_reference: sourceReference,
+    collection_run_reference: sourceRunReference,
     scope_sha256: manifestScopeSha256,
     query_sha256: querySha,
     result_artifact_reference: artifactReference(manifestId, kind, 'result'),
@@ -562,17 +569,14 @@ async function captureSource(
     total_items: itemCount,
     pages: pageProofs,
   };
-  // Tenant/category are populated by captureExternalStoreInventoryProvider after this helper
-  // returns so they are always bound to the API request, never supplied by a provider adapter.
   const proofBytes = Buffer.from(JSON.stringify(proof), 'utf8');
-  const proofDigest = sha256(proofBytes);
   if (resultBytes.length > 16 * 1024 * 1024 || proofBytes.length > 16 * 1024 * 1024) {
     return fail(kind + ' result or pagination proof artifact exceeds 16 MiB');
   }
   return {
     source_kind: kind,
-    source_reference: proof.source_reference,
-    collection_run_reference: proof.collection_run_reference,
+    source_reference: sourceReference,
+    collection_run_reference: sourceRunReference,
     status: 'COMPLETE_UNATTESTED',
     pages_fetched: pagesFetched,
     item_count: itemCount,
@@ -581,7 +585,7 @@ async function captureSource(
     result_artifact_reference: proof.result_artifact_reference,
     result_artifact_size_bytes: resultBytes.length,
     pagination_proof_reference: artifactReference(manifestId, kind, 'pagination'),
-    pagination_proof_sha256: proofDigest,
+    pagination_proof_sha256: sha256(proofBytes),
     pagination_proof_size_bytes: proofBytes.length,
     scope_sha256: manifestScopeSha256,
     started_at: startedAt,
@@ -617,23 +621,22 @@ export async function captureExternalStoreInventoryProvider(
   const pageBudget = { total: discovery.pagesFetched, maximum: bounds.maxTotalPages };
   const sourceCaptures: ExternalStoreInventoryProviderSourceCapture[] = [];
   for (const kind of EXTERNAL_STORE_INVENTORY_PROVIDER_SOURCE_KINDS) {
-    sourceCaptures.push(await captureSource(
-      gateway, kind, discovery.scopes, discovery.principal, manifestScopeSha256,
-      input.manifest_id, input.collection_run_reference, startedAt, bounds,
-      { items: itemBudget, pages: pageBudget },
-    ));
-  }
-  const completedSources = sourceCaptures.map((source) => {
-    const proofObject = JSON.parse(source.pagination_proof_bytes.toString('utf8')) as Record<string, unknown>;
+    const captured = await captureSource(
+      gateway, kind, discovery.scopes, providerScopeSha256, discovery.principal,
+      manifestScopeSha256, input.manifest_id, input.collection_run_reference,
+      startedAt, bounds, { items: itemBudget, pages: pageBudget },
+    );
+    const proofObject = JSON.parse(captured.pagination_proof_bytes.toString('utf8')) as Record<string, unknown>;
     proofObject.tenant_id = input.tenant_id.toLowerCase();
     proofObject.category_code = input.category_code;
     const proofBytes = Buffer.from(JSON.stringify(proofObject), 'utf8');
-    if (proofBytes.length > 16 * 1024 * 1024) return fail(source.source_kind + ' pagination proof exceeds 16 MiB after scope binding');
-    source.pagination_proof_bytes = proofBytes;
-    source.pagination_proof_sha256 = sha256(proofBytes);
-    source.pagination_proof_size_bytes = proofBytes.length;
-    return source;
-  });
+    if (proofBytes.length > 16 * 1024 * 1024) return fail(kind + ' pagination proof exceeds 16 MiB after tenant/category binding');
+    captured.pagination_proof_bytes = proofBytes;
+    captured.pagination_proof_sha256 = sha256(proofBytes);
+    captured.pagination_proof_size_bytes = proofBytes.length;
+    sourceCaptures.push(captured);
+  }
+  const completedSources = sourceCaptures;
   return {
     schema: EXTERNAL_STORE_INVENTORY_PROVIDER_CAPTURE_SCHEMA,
     status: 'ENUMERATION_COMPLETE_UNATTESTED',
