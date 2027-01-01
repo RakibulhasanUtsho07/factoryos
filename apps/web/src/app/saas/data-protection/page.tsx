@@ -281,12 +281,6 @@ export default function SaasDataProtectionWorkbenchPage() {
   const currentTransferHistory = transferHistory?.factoryId === activeFactoryId ? transferHistory.data : null;
   const currentErasureRunState = erasureRunRows?.factoryId === activeFactoryId ? erasureRunRows : null;
   const currentErasureRunRows = currentErasureRunState?.data ?? null;
-  const currentPropagationRuns = currentErasureRunState?.kind === "PROPAGATION" ? list(currentErasureRunRows, "items") : [];
-  const currentPropagationEvidence = currentErasureRunState?.kind === "EVIDENCE" ? row(currentErasureRunRows) : null;
-  const currentEvidenceRun = row(currentPropagationEvidence?.run);
-  const currentEvidenceResources = list(row(currentPropagationEvidence?.resources).items);
-  const currentResourceEventHistory = currentErasureRunState?.kind === "RESOURCE_EVENTS" ? row(currentErasureRunRows) : null;
-  const currentResourceEvents = list(row(currentResourceEventHistory?.events).items);
   const currentBackupEvidence = backupEvidence.__factoryId === activeFactoryId ? backupEvidence : {};
   const policies = canReadRetention ? list(visibleData.policies) : [];
   const holds = canReadRetention ? list(visibleData.holds) : [];
