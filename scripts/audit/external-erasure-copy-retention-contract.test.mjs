@@ -672,7 +672,7 @@ test('external inventory source results and pagination page chains are signed an
   assert.match(manifest, /10,000-page proof limit/);
   assert.match(manifestTests, /independently reads every source result artifact and matches digest and byte count/);
   assert.match(manifestTests, /pagination_proof_reference/);
-  assert.match(paginationProof, /factoryos\\.external-store-inventory-pagination-proof\\/v1/);
+  assert.ok(paginationProof.includes('factoryos.external-store-inventory-pagination-proof/v1'));
   assert.match(paginationProof, /cursor chain contains a gap, replay or reordered page/);
   assert.match(paginationProof, /final page must have a null next_cursor_sha256/);
   assert.match(paginationProof, /response byte ranges must cover the complete result artifact/);
@@ -682,7 +682,7 @@ test('external inventory source results and pagination page chains are signed an
   assert.match(propagation, /await verifyExternalStoreInventorySourceArtifacts/);
   assert.match(collectorSigner, /--result-artifact-file/);
   assert.match(collectorSigner, /--pagination-proof-file/);
-  assert.match(collectorSigner, /factoryos.external-store-inventory-source-receipt\\/v3/);
+  assert.ok(collectorSigner.includes('factoryos.external-store-inventory-source-receipt/v3'));
   assert.match(collectorSigner, /validatePaginationProof/);
   assert.match(collectorSigner, /final page must have a null next_cursor_sha256/);
   assert.match(collectorTests, /verifies pagination proof digest and terminal-page semantics before signing/);
@@ -693,7 +693,7 @@ test('external inventory source results and pagination page chains are signed an
   assert.ok(ownerSigner.includes('resultArtifactReferences.has(source.pagination_proof_reference)'));
   assert.ok(ownerTests.includes('factoryos.external-store-inventory/v4'));
   assert.match(evidenceDoc, /re-reads all seven source result artifacts and all seven pagination-proof artifacts/);
-  assert.match(evidenceDoc, /factoryos.external-store-inventory-pagination-proof\\/v1/);
+  assert.ok(evidenceDoc.includes('factoryos.external-store-inventory-pagination-proof/v1'));
   assert.match(evidenceDoc, /Continuation tokens themselves are never stored/);
   assert.match(runbook, /revalidates the page chains/);
   assert.match(runbook, /page-chain cursor continuity/);
