@@ -49,7 +49,10 @@ function readRegularFile(path, label, maxBytes, modePolicy = 'non-writable') {
     || (modePolicy === 'private' && (mode & 0o077) !== 0)) {
     throw new Error(label + ' has unsafe file permissions');
   }
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  if (typeof fsConstants.O_NOFOLLOW !== 'number') {
+    throw new Error('runtime cannot securely open evidence files without O_NOFOLLOW support');
+  }
+  const flags = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | (fsConstants.O_NONBLOCK ?? 0);
   const descriptor = openSync(path, flags);
   try {
     const opened = fstatSync(descriptor);
