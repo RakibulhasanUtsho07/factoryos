@@ -128,9 +128,7 @@ function readStableEvidence(path, label) {
 }
 
 function readJsonDocument(path, label) {
-  const stat = lstatSync(path);
-  if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(label + ' must be a regular file, not a symlink');
-  return JSON.parse(readFileSync(path, 'utf8'));
+  return parseJsonBytes(readStableEvidence(path, label), label);
 }
 
 function scopeDigest(providerReference, accounts, projects, regions) {
@@ -144,6 +142,16 @@ function scopeDigest(providerReference, accounts, projects, regions) {
 
 function validateProviderEvidence(attestation, manifest, artifacts) {
   const now = Date.now();
+  const allowedAttestationFields = new Set([
+    'schema', 'provider_reference', 'principal_reference', 'principal_type', 'session_reference',
+    'account_references', 'project_references', 'region_references', 'provider_scope_sha256',
+    'identity_artifact_reference', 'permission_artifact_reference',
+    'enumeration_artifact_reference', 'audit_artifact_reference', 'attested_at',
+    'attestation_key_id', 'attestation_owner_reference',
+  ]);
+  if (Object.keys(attestation).some((field) => !allowedAttestationFields.has(field))) {
+    throw new Error('attestation contains unsupported fields; provider credentials and raw session tokens are not permitted');
+  }
   if (attestation.schema !== ATTESTATION_SCHEMA || 'attestation_signature' in attestation) {
     throw new Error('Unsigned provider-scope attestation must use the v1 schema and must not already be signed');
   }
@@ -166,7 +174,9 @@ function validateProviderEvidence(attestation, manifest, artifacts) {
   if (manifest.scope_sha256 !== declaredScopeDigest) throw new Error('manifest.scope_sha256 does not match its canonical scope');
   if (typeof attestation.attestation_key_id !== 'string' || !KEY_ID.test(attestation.attestation_key_id)
     || typeof attestation.attestation_owner_reference !== 'string'
-    || !REFERENCE.test(attestation.attestation_owner_reference)) {
+    || !REFERENCE.test(attestation.attestation_owner_reference)
+    || attestation.attestation_owner_reference.includes('://')
+    || /(secret|password|credential|access[-_]?key|token)/i.test(attestation.attestation_owner_reference)) {
     throw new Error('attestation_key_id or attestation_owner_reference is invalid');
   }
   const globalAccounts = referenceArray(scope.account_references, 'scope.account_references');
