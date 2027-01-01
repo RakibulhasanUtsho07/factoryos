@@ -739,6 +739,8 @@ export async function captureExternalStoreInventoryProvider(
     captured.pagination_proof_bytes = proofBytes;
     captured.pagination_proof_sha256 = sha256(proofBytes);
     captured.pagination_proof_size_bytes = proofBytes.length;
+    captured.unsigned_source_receipt.pagination_proof_sha256 = captured.pagination_proof_sha256;
+    captured.unsigned_source_receipt.pagination_proof_size_bytes = captured.pagination_proof_size_bytes;
     sourceCaptures.push(captured);
   }
   const completedSources = sourceCaptures;
