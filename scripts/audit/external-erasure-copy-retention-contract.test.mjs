@@ -646,9 +646,11 @@ test('finance retention is backed by a registered, bounded, read-only ledger inv
 });
 
 
-test('external inventory source result artifacts are independently signed and read back before erasure acceptance', async () => {
+test('external inventory source results and pagination page chains are signed and independently read back before erasure acceptance', async () => {
   const manifest = await readRepoFile('services/api/src/saas/external-store-inventory-manifest.ts');
   const manifestTests = await readRepoFile('services/api/src/saas/external-store-inventory-manifest.spec.ts');
+  const paginationProof = await readRepoFile('services/api/src/saas/external-store-inventory-pagination-proof.ts');
+  const paginationProofTests = await readRepoFile('services/api/src/saas/external-store-inventory-pagination-proof.spec.ts');
   const coverage = await readRepoFile('services/api/src/saas/saas-tenant-external-copy-coverage.service.ts');
   const propagation = await readRepoFile('services/api/src/saas/saas-tenant-propagation.service.ts');
   const collectorSigner = await readRepoFile('scripts/security/sign-external-store-inventory-source-receipt.mjs');
@@ -659,30 +661,42 @@ test('external inventory source result artifacts are independently signed and re
   const runbook = await readRepoFile(RUNBOOK);
   const postgresWorkflow = await readRepoFile('.github/workflows/api-postgres-ci.yml');
 
-  assert.ok(manifest.includes('factoryos.external-store-inventory/v3'));
-  assert.ok(manifest.includes('factoryos.external-store-inventory-source-receipt/v2'));
-  assert.match(manifest, /result_artifact_reference/);
-  assert.match(manifest, /result_artifact_size_bytes/);
-  assert.ok(manifest.includes('MAX_SOURCE_RESULT_ARTIFACT_BYTES = 16 * 1024 * 1024'));
-  assert.match(manifest, /verifyExternalStoreInventorySourceArtifacts/);
-  assert.ok(manifest.includes('reader.verifyArtifact(reference, source.result_sha256)'));
-  assert.match(manifestTests, /independently reads every source result artifact/);
-  assert.match(manifestTests, /rejects changed source bytes, wrong byte counts and manifest self-reference/);
+  assert.ok(manifest.includes('factoryos.external-store-inventory/v4'));
+  assert.ok(manifest.includes('factoryos.external-store-inventory-source-receipt/v3'));
+  assert.match(manifest, /query_sha256/);
+  assert.match(manifest, /pagination_proof_reference/);
+  assert.match(manifest, /pagination_proof_sha256/);
+  assert.match(manifest, /pagination_proof_size_bytes/);
+  assert.ok(manifest.includes('reader.readVerifiedArtifact(artifact.reference, artifact.digest)'));
+  assert.match(manifest, /validateExternalStoreInventoryPaginationProof/);
+  assert.match(manifest, /10,000-page proof limit/);
+  assert.match(manifestTests, /independently reads every source result artifact and matches digest and byte count/);
+  assert.match(manifestTests, /pagination_proof_reference/);
+  assert.match(paginationProof, /factoryos\\.external-store-inventory-pagination-proof\\/v1/);
+  assert.match(paginationProof, /cursor chain contains a gap, replay or reordered page/);
+  assert.match(paginationProof, /final page must have a null next_cursor_sha256/);
+  assert.match(paginationProof, /response byte ranges must cover the complete result artifact/);
+  assert.match(paginationProofTests, /rejects repeated or stalled cursors/);
+  assert.match(paginationProofTests, /rejects byte-range gaps, overlap, trailing bytes and page response digest tampering/);
   assert.match(coverage, /await verifyExternalStoreInventorySourceArtifacts/);
   assert.match(propagation, /await verifyExternalStoreInventorySourceArtifacts/);
   assert.match(collectorSigner, /--result-artifact-file/);
-  assert.match(collectorSigner, /result_sha256 does not match the exact persisted query-result artifact bytes/);
-  assert.match(collectorSigner, /O_NOFOLLOW/);
-  assert.match(collectorSigner, /modePolicy === 'read-only'/);
-  assert.match(collectorTests, /digest or byte count that does not match/);
-  assert.match(collectorTests, /rejects writable or symlinked result artifacts and exposed private keys/);
-  assert.ok(ownerSigner.includes('factoryos.external-store-inventory/v3'));
-  assert.ok(ownerSigner.includes('factoryos.external-store-inventory-source-receipt/v2'));
-  assert.match(ownerSigner, /resultArtifactSizeBytes/);
-  assert.ok(ownerTests.includes('factoryos.external-store-inventory/v3'));
-  assert.match(evidenceDoc, /re-reads all seven source result artifacts/);
-  assert.match(evidenceDoc, /result_artifact_size_bytes/);
-  assert.match(runbook, /API re-reads all seven raw result artifacts/);
+  assert.match(collectorSigner, /--pagination-proof-file/);
+  assert.match(collectorSigner, /factoryos.external-store-inventory-source-receipt\\/v3/);
+  assert.match(collectorSigner, /validatePaginationProof/);
+  assert.match(collectorSigner, /final page must have a null next_cursor_sha256/);
+  assert.match(collectorTests, /verifies pagination proof digest and terminal-page semantics before signing/);
+  assert.match(collectorTests, /pagination-proof-file has unsafe file permissions/);
+  assert.ok(ownerSigner.includes('factoryos.external-store-inventory/v4'));
+  assert.ok(ownerSigner.includes('factoryos.external-store-inventory-source-receipt/v3'));
+  assert.match(ownerSigner, /paginationProofReference/);
+  assert.match(ownerSigner, /resultArtifactReferences\\.has\\(source\\.pagination_proof_reference\\)/);
+  assert.ok(ownerTests.includes('factoryos.external-store-inventory/v4'));
+  assert.match(evidenceDoc, /re-reads all seven source result artifacts and all seven pagination-proof artifacts/);
+  assert.match(evidenceDoc, /factoryos.external-store-inventory-pagination-proof\\/v1/);
+  assert.match(evidenceDoc, /Continuation tokens themselves are never stored/);
+  assert.match(runbook, /revalidates the page chains/);
+  assert.match(runbook, /page-chain cursor continuity/);
   assert.ok(postgresWorkflow.includes('factoryos.dr-erasure-ledger-attestation/v1'));
   assert.match(postgresWorkflow, /FACTORYOS_RESTORE_ERASURE_LEDGER_MANIFEST/);
   assert.match(postgresWorkflow, /FACTORYOS_RESTORE_ERASURE_LEDGER_TRUSTED_KEY_SHA256/);
