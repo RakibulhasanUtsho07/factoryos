@@ -100,6 +100,21 @@ describe('external store inventory pagination proof', () => {
     )).toThrow(/cursor chain contains a gap/);
   });
 
+  it('rejects plaintext cursor/token fields at the proof and page levels', () => {
+    expect(() => validateExternalStoreInventoryPaginationProof(
+      proof({ raw_next_cursor_token: 'provider-secret-cursor' }), resultBytes, source, context,
+    )).toThrow(/raw continuation tokens are not allowed/);
+
+    const valid = JSON.parse(proof().toString('utf8'));
+    const pageWithRawCursor = [{
+      ...valid.pages[0],
+      next_cursor_token: 'provider-secret-cursor',
+    }, valid.pages[1]];
+    expect(() => validateExternalStoreInventoryPaginationProof(
+      proof({}, pageWithRawCursor), resultBytes, source, context,
+    )).toThrow(/raw continuation tokens are not allowed/);
+  });
+
   it('rejects repeated or stalled cursors and a non-terminal final page', () => {
     const valid = JSON.parse(proof().toString('utf8'));
     const repeated = [
