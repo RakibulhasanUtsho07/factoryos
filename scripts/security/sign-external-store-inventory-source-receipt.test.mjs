@@ -274,6 +274,30 @@ test('source receipt signer verifies pagination proof digest and terminal-page s
     assert.notEqual(wrongDigest.status, 0);
     assert.match(wrongDigest.stderr, /must match the persisted pagination proof file/);
 
+    const rawTokenReceipt = fixture();
+    const rawTokenProof = paginationProof(rawTokenReceipt, RESULT_ARTIFACT_BYTES, {
+      raw_next_cursor_token: 'provider-secret-cursor',
+    });
+    rawTokenReceipt.pagination_proof_sha256 = digest(rawTokenProof);
+    rawTokenReceipt.pagination_proof_size_bytes = rawTokenProof.length;
+    const rawToken = invoke(directory, rawTokenReceipt, key, RESULT_ARTIFACT_BYTES, {
+      paginationProofBytes: rawTokenProof,
+    });
+    assert.notEqual(rawToken.status, 0);
+    assert.match(rawToken.stderr, /raw continuation tokens are not allowed/);
+
+    const rawPageReceipt = fixture();
+    const rawPageProofObject = JSON.parse(paginationProof(rawPageReceipt).toString('utf8'));
+    rawPageProofObject.pages[0].next_cursor_token = 'provider-secret-cursor';
+    const rawPageProof = Buffer.from(JSON.stringify(rawPageProofObject), 'utf8');
+    rawPageReceipt.pagination_proof_sha256 = digest(rawPageProof);
+    rawPageReceipt.pagination_proof_size_bytes = rawPageProof.length;
+    const rawPage = invoke(directory, rawPageReceipt, key, RESULT_ARTIFACT_BYTES, {
+      paginationProofBytes: rawPageProof,
+    });
+    assert.notEqual(rawPage.status, 0);
+    assert.match(rawPage.stderr, /raw continuation tokens are not allowed/);
+
     const writableProof = invoke(directory, validReceipt, key, RESULT_ARTIFACT_BYTES, {
       paginationProofMode: 0o600,
     });
