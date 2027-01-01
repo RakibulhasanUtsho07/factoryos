@@ -214,7 +214,7 @@ describe('SaasTenantPropagationService', () => {
         max_page_size: 100, max_batch_size: 50, created_at: '2027-01-01T00:00:00Z',
         completed_at: '2027-01-01T00:01:00Z',
       }] };
-      if (sql.includes('FROM saas_tenant_external_propagation_manifests')) return { rows: [{
+      if (sql.includes('FROM saas_tenant_external_propagation_manifests') && sql.includes('GROUP BY m.id')) return { rows: [{
         manifest_id: '16070000-0000-4000-8000-000000000002', target_id: 'target-main',
         store_kind: 'OBJECT_STORAGE', adapter_key: 'object-store.v1', adapter_version: '1.0.0',
         resource_class: 'OBJECT', manifest_digest: 'd'.repeat(64), resource_count: 1, state: 'SEALED',
@@ -222,7 +222,7 @@ describe('SaasTenantPropagationService', () => {
         delete_requested_count: 0, deleted_count: 0, verified_count: 1, blocked_count: 0,
         retained_count: 0, retryable_count: 0, missing_event_count: 0,
       }] };
-      if (sql.includes('FROM saas_tenant_external_propagation_manifest_items')) return { rows: [{
+      if (sql.includes('FROM saas_tenant_external_propagation_manifests m') && sql.includes('i.resource_ordinal') && sql.includes('LIMIT $4 OFFSET $5')) return { rows: [{
         manifest_id: '16070000-0000-4000-8000-000000000002', target_id: 'target-main',
         resource_id: '16080000-0000-4000-8000-000000000002', resource_ordinal: 1,
         resource_kind: 'OBJECT_VERSION', resource_identity_digest: 'e'.repeat(64),
