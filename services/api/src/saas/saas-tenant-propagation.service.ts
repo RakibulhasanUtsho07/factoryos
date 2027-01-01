@@ -1110,11 +1110,10 @@ export class SaasTenantPropagationService {
     }
 
     return this.database.transaction(async (client) => {
-    const scope = { tenantId, userId: actorUserId };
     const runResult = await client.query<PropagationRunRow>(
       `SELECT * FROM saas_tenant_external_propagation_runs
        WHERE tenant_id=$1 AND request_id=$2 AND run_id=$3`,
-      [tenantId, requestId, runId], scope,
+      [tenantId, requestId, runId],
     );
     const run = runResult.rows[0];
     if (!run) throw new NotFoundException('External propagation run not found');
@@ -1124,7 +1123,7 @@ export class SaasTenantPropagationService {
         `SELECT status,propagation_run_id::text AS propagation_run_id,propagation_manifest_digest,propagation_verified_at
          FROM saas_tenant_data_erasure_requests
          WHERE tenant_id=$1 AND request_id=$2`,
-        [tenantId, requestId], scope,
+        [tenantId, requestId],
       ),
       client.query<QueryResultRow & {
         target_id: string; store_kind: string; attempt_no: number; status: string; outcome_code: string;
@@ -1143,7 +1142,7 @@ export class SaasTenantPropagationService {
          FROM saas_tenant_external_propagation_receipts
          WHERE tenant_id=$1 AND request_id=$2 AND run_id=$3
          ORDER BY target_id,attempt_no`,
-        [tenantId, requestId, runId], scope,
+        [tenantId, requestId, runId],
       ),
       client.query<QueryResultRow & {
         manifest_id: string; target_id: string; store_kind: string; adapter_key: string; adapter_version: string;
@@ -1177,7 +1176,7 @@ export class SaasTenantPropagationService {
          WHERE m.tenant_id=$1 AND m.request_id=$2 AND m.run_id=$3
          GROUP BY m.id
          ORDER BY m.target_id,m.created_at,m.id`,
-        [tenantId, requestId, runId], scope,
+        [tenantId, requestId, runId],
       ),
       client.query<QueryResultRow & {
         manifest_id: string; target_id: string; resource_id: string; resource_ordinal: number;
@@ -1201,7 +1200,7 @@ export class SaasTenantPropagationService {
          WHERE m.tenant_id=$1 AND m.request_id=$2 AND m.run_id=$3
          ORDER BY m.target_id,m.created_at,m.id,i.resource_ordinal
          LIMIT $4 OFFSET $5`,
-        [tenantId, requestId, runId, limit, offset], scope,
+        [tenantId, requestId, runId, limit, offset],
       ),
     ]);
 
@@ -1287,7 +1286,7 @@ export class SaasTenantPropagationService {
         verifiedManifestDigest: row.verified_manifest_digest, verificationReference: row.verification_reference,
         providerReceiptReference: row.provider_receipt_reference,
         residualReferenceCount: this.jsonArray(row.residual_manifest).length,
-        failureCode: row.failure_code, residualReason: row.residual_reason,
+        failureCode: row.failure_code,
         policyVersions: this.jsonObject(row.policy_versions),
         maxPageSize: row.max_page_size, maxBatchSize: row.max_batch_size,
         createdAt: row.created_at, completedAt: row.completed_at,
