@@ -244,6 +244,9 @@ describe('SaasTenantPropagationService', () => {
       tenant, propagationExecutor, requestId, run.run_id, '1', '0',
     );
     expect(result.run.status).toBe('PARTIAL');
+    expect(database.transaction).toHaveBeenCalledWith(expect.any(Function), {
+      tenantId, userId: propagationExecutor, isolationLevel: 'REPEATABLE READ', readOnly: true,
+    });
     expect(result.verificationSummary).toMatchObject({
       requestStatus: 'PROPAGATION_PENDING', requestBoundToThisRun: false,
       targetReceiptCoverageComplete: true, perResourceEventCoverageComplete: true,
@@ -259,7 +262,7 @@ describe('SaasTenantPropagationService', () => {
   });
 
   it('returns a resource event timeline only when the resource belongs to the requested tenant, request and run', async () => {
-    database.query.mockImplementation(async (...args: unknown[]) => {
+    clientQuery.mockImplementation(async (...args: unknown[]) => {
       const sql = String(args[0]);
       if (sql.includes('JOIN saas_tenant_external_propagation_runs')) return { rows: [{
         manifest_id: '16070000-0000-4000-8000-000000000003', target_id: 'target-main',
@@ -296,7 +299,7 @@ describe('SaasTenantPropagationService', () => {
     const runId = '16060000-0000-4000-8000-000000000005';
     const runDigest = 'a'.repeat(64);
     const targetDigest = 'd'.repeat(64);
-    database.query.mockImplementation(async (...args: unknown[]) => {
+    clientQuery.mockImplementation(async (...args: unknown[]) => {
       const sql = String(args[0]);
       if (sql.includes('FROM saas_tenant_external_propagation_runs') && sql.includes('SELECT *')) return { rows: [{
         run_id: runId, status: 'VERIFIED', manifest_digest: runDigest,
