@@ -116,6 +116,7 @@ function providerGateway(options: {
             value: options.sensitiveValue ? { secret_access_key: 'must-not-escape' } : { enabled: true, scope: 'account-b' } },
         ];
         if (options.itemOutsidePageCoverage) items = [items[1]!];
+        if (options.missingScopeCoverage) items = [items[0]!];
       }
       if (options.outsideScope) scopesCovered = [{ ...scopeA, account_reference: 'account.unexpected' }];
       if (options.oversizedPage) {
