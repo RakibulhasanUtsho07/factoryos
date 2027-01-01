@@ -16,7 +16,7 @@ const inventorySourceKinds = [
 
 function sourceReceiptClaims(receipt, context) {
   return JSON.stringify({
-    schema: 'factoryos.external-store-inventory-source-receipt/v2',
+    schema: 'factoryos.external-store-inventory-source-receipt/v3',
     attestationKeyId: receipt.attestation_key_id,
     attestationOwnerReference: receipt.attestation_owner_reference,
     tenantId: context.tenantId.toLowerCase(),
@@ -32,6 +32,10 @@ function sourceReceiptClaims(receipt, context) {
     resultSha256: receipt.result_sha256,
     resultArtifactReference: receipt.result_artifact_reference,
     resultArtifactSizeBytes: receipt.result_artifact_size_bytes,
+    querySha256: receipt.query_sha256,
+    paginationProofReference: receipt.pagination_proof_reference,
+    paginationProofSha256: receipt.pagination_proof_sha256,
+    paginationProofSizeBytes: receipt.pagination_proof_size_bytes,
     scopeSha256: receipt.scope_sha256,
     startedAt: receipt.started_at,
     completedAt: receipt.completed_at,
@@ -70,6 +74,10 @@ function completeInventoryEvidence(categoryCode = 'BUSINESS_DATA') {
       result_sha256: createHash('sha256').update(sourceKind).digest('hex'),
       result_artifact_reference: 'artifact.' + sourceKind.toLowerCase(),
       result_artifact_size_bytes: sourceKind.length,
+      query_sha256: createHash('sha256').update('query:' + sourceKind).digest('hex'),
+      pagination_proof_reference: 'artifact.pagination.' + sourceKind.toLowerCase(),
+      pagination_proof_sha256: createHash('sha256').update('proof:' + sourceKind).digest('hex'),
+      pagination_proof_size_bytes: Buffer.byteLength('proof:' + sourceKind, 'utf8'),
       scope_sha256: scopeSha256,
       started_at: now,
       completed_at: now,
@@ -85,7 +93,7 @@ function completeInventoryEvidence(categoryCode = 'BUSINESS_DATA') {
   });
   return {
     bytes: Buffer.from(JSON.stringify({
-      schema: 'factoryos.external-store-inventory/v3',
+      schema: 'factoryos.external-store-inventory/v4',
       manifest_id: manifestId,
       tenant_id: tenantId,
       category_code: categoryCode,
