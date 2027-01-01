@@ -64,6 +64,8 @@ function invoke(directory, receipt, privateKeyPem, artifactBytes = RESULT_ARTIFA
   const receiptPath = join(directory, 'receipt.json');
   const keyPath = join(directory, 'collector-private.pem');
   const resultPath = join(directory, 'provider-result.json');
+  // Each invocation gets a fresh artifact inode: prior tests deliberately seal files read-only.
+  rmSync(resultPath, { force: true });
   writeFileSync(receiptPath, JSON.stringify(receipt), { mode: 0o600 });
   writeFileSync(keyPath, privateKeyPem, { mode: options.privateKeyMode ?? 0o600 });
   writeFileSync(resultPath, artifactBytes, { mode: options.resultArtifactMode ?? 0o400 });
