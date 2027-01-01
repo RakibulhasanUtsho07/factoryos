@@ -69,6 +69,7 @@ function providerGateway(options: {
   repeatToken?: boolean;
   duplicateItem?: boolean;
   nonReadOnlyPage?: boolean;
+  writePermissionsPresentPage?: boolean;
   queryMismatch?: boolean;
   wrongScopeDigest?: boolean;
   outsideScope?: boolean;
@@ -131,6 +132,7 @@ function providerGateway(options: {
         provider_scope_sha256: options.wrongScopeDigest ? 'f'.repeat(64) : provider_scope_sha256,
         principal_reference: options.principal ?? collectorPrincipal,
         read_only_access_verified: !options.nonReadOnlyPage,
+        write_permissions_absent: !options.writePermissionsPresentPage,
         query_sha256: options.queryMismatch ? 'e'.repeat(64) : query_sha256,
         audit_reference: 'audit.provider.' + source_kind.toLowerCase() + '.' + count,
         scopes_covered: scopesCovered,
@@ -305,6 +307,12 @@ describe('external-store provider-native inventory capture contract', () => {
     )).rejects.toThrow(/unexpected principal, non-read-only identity or different query digest/);
     await expect(captureExternalStoreInventoryProvider(
       providerGateway({ queryMismatch: true }), captureInput(),
+    )).rejects.toThrow(/unexpected principal, non-read-only identity or different query digest/);
+  });
+
+  it('rejects provider pages whose effective permissions include write actions', async () => {
+    await expect(captureExternalStoreInventoryProvider(
+      providerGateway({ writePermissionsPresentPage: true }), captureInput(),
     )).rejects.toThrow(/unexpected principal, non-read-only identity or different query digest/);
   });
 
