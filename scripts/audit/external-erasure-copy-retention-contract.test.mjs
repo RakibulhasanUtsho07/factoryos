@@ -670,6 +670,10 @@ test('external store provider-native capture and independent residual scan remai
   assert.match(providerEvidence, /every authoritative account\/project\/region scope/);
   assert.match(providerEvidence, /externalInventoryInitialCursorDigest/);
   assert.match(providerEvidence, /pagination_proof_bytes/);
+  assert.match(providerEvidence, /unsigned_source_receipt/);
+  assert.match(providerEvidence, /attestation_key_id/);
+  assert.match(providerEvidence, /attestation_owner_reference/);
+  assert.match(providerEvidence, /captured\\.unsigned_source_receipt\\.pagination_proof_sha256 = captured\\.pagination_proof_sha256/);
   assert.match(providerEvidence, /source_receipts_signable: false/);
   assert.match(providerEvidence, /manifest_eligible: false/);
   assert.match(providerEvidence, /destructive_action_permitted: false/);
@@ -687,6 +691,8 @@ test('external store provider-native capture and independent residual scan remai
   assert.match(manifest, /factoryos.external-store-inventory\/v4/);
   assert.match(paginationProof, /factoryos\.external-store-inventory-pagination-proof\/v1/);
   assert.match(evidenceDoc, /ENUMERATION_COMPLETE_UNATTESTED/);
+  assert.match(evidenceDoc, /unsigned_source_receipt/);
+  assert.match(evidenceDoc, /has no `attestation_signature`/);
   assert.match(evidenceDoc, /No real provider credentials, provider SDK integration or production gateway is supplied/);
   assert.match(evidenceDoc, /independent residual gateway/);
   assert.match(runbook, /concrete provider gateway must prove effective read-only permissions/);
