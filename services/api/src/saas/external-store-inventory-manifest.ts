@@ -340,8 +340,8 @@ export function validateExternalStoreInventoryManifest(
       throw new Error('every external-store discovery source must be COMPLETE with pagination exhausted');
     }
     if (!Number.isSafeInteger(source.pages_fetched) || (source.pages_fetched as number) < 1
-      || (source.pages_fetched as number) > 100000) {
-      throw new Error('each discovery source must report a positive bounded pages_fetched count');
+      || (source.pages_fetched as number) > 10000) {
+      throw new Error('each discovery source must report a positive pages_fetched count within the 10,000-page proof limit');
     }
     if (!Number.isSafeInteger(source.item_count) || (source.item_count as number) < 0) {
       throw new Error('each discovery source must report a non-negative item_count');
