@@ -1118,7 +1118,13 @@ export class SaasTenantPropagationService {
     const run = runResult.rows[0];
     if (!run) throw new NotFoundException('External propagation run not found');
 
-    const [receiptResult, manifestResult, resourceResult] = await Promise.all([
+    const [requestResult, receiptResult, manifestResult, resourceResult] = await Promise.all([
+      this.database.query<QueryResultRow & { status: string; propagation_run_id: string | null; propagation_manifest_digest: string | null; propagation_verified_at: string | null }>(
+        `SELECT status,propagation_run_id::text AS propagation_run_id,propagation_manifest_digest,propagation_verified_at
+         FROM saas_tenant_data_erasure_requests
+         WHERE tenant_id=$1 AND request_id=$2 AND version=1`,
+        [tenantId, requestId], scope,
+      ),
       this.database.query<QueryResultRow & {
         target_id: string; store_kind: string; attempt_no: number; status: string; outcome_code: string;
         manifest_kind: string; resource_class: string; adapter_version: string | null;
@@ -1210,8 +1216,64 @@ export class SaasTenantPropagationService {
       },
     }));
     const totalResources = manifests.reduce((sum, row) => sum + row.resourceCount, 0);
+    const erasureRequest = requestResult.rows[0];
+    if (!erasureRequest) throw new NotFoundException('Tenant erasure request not found');
+    const persistedRunManifest = this.jsonObject(run.external_manifest);
+    const expectedTargetIds = Array.isArray(persistedRunManifest.targetIds)
+      ? persistedRunManifest.targetIds.map(String).sort() : [];
+    const latestReceiptByTarget = new Map<string, (typeof receiptResult.rows)[number]>();
+    for (const receipt of receiptResult.rows) latestReceiptByTarget.set(receipt.target_id, receipt);
+    const latestReceipts = [...latestReceiptByTarget.values()];
+    const receiptByTarget = latestReceiptByTarget;
+    const manifestByTarget = new Map(manifests.map((manifest) => [manifest.targetId, manifest]));
+    const targetReceiptCoverageComplete = expectedTargetIds.length === Number(run.target_count)
+      && latestReceipts.length === expectedTargetIds.length
+      && expectedTargetIds.every((targetId) => {
+        const receipt = receiptByTarget.get(targetId);
+        return !!receipt && receipt.status === 'VERIFIED' && receipt.outcome_code === 'COMPLETED'
+          && receipt.manifest_kind === 'RESOURCE_IDENTITIES'
+          && receipt.verified_manifest_digest === receipt.manifest_digest
+          && String(receipt.residual_copies) === '0'
+          && String(receipt.deleted_copies) === String(receipt.planned_copies);
+      });
+    const perResourceEventCoverageComplete = expectedTargetIds.length === manifests.length
+      && expectedTargetIds.every((targetId) => {
+        const manifest = manifestByTarget.get(targetId);
+        const receipt = receiptByTarget.get(targetId);
+        if (!manifest || !receipt || manifest.state !== 'SEALED'
+          || manifest.manifestDigest !== receipt.manifest_digest
+          || manifest.resourceCount !== Number(receipt.planned_copies)) return false;
+        const outcomes = manifest.latestResourceOutcomes;
+        return outcomes.verified === manifest.resourceCount && outcomes.missing === 0
+          && outcomes.prepared === 0 && outcomes.deleteRequested === 0 && outcomes.deleted === 0
+          && outcomes.blocked === 0 && outcomes.retained === 0 && outcomes.failedRetryable === 0;
+      });
+    const latestPlanned = latestReceipts.reduce((sum, receipt) => sum + BigInt(String(receipt.planned_copies)), 0n);
+    const latestDeleted = latestReceipts.reduce((sum, receipt) => sum + BigInt(String(receipt.deleted_copies)), 0n);
+    const latestResidual = latestReceipts.reduce((sum, receipt) => sum + BigInt(String(receipt.residual_copies)), 0n);
+    const runTotalsMatchLatestReceipts = latestPlanned === BigInt(String(run.planned_copies))
+      && latestDeleted === BigInt(String(run.deleted_copies))
+      && latestResidual === BigInt(String(run.residual_copies));
+    const requestBoundToThisRun = erasureRequest.status === 'VERIFIED'
+      && erasureRequest.propagation_run_id === runId
+      && erasureRequest.propagation_manifest_digest === run.manifest_digest
+      && run.status === 'VERIFIED' && !!run.manifest_digest;
+    const wholeTenantErasureVerified = requestBoundToThisRun && targetReceiptCoverageComplete
+      && perResourceEventCoverageComplete && runTotalsMatchLatestReceipts && latestResidual === 0n
+      && latestDeleted === latestPlanned;
     return {
       run: this.mapRun(run),
+      verificationSummary: {
+        requestStatus: erasureRequest.status,
+        requestBoundToThisRun,
+        targetReceiptCoverageComplete,
+        perResourceEventCoverageComplete,
+        runTotalsMatchLatestReceipts,
+        aggregatePlannedCopies: latestPlanned.toString(),
+        aggregateDeletedCopies: latestDeleted.toString(),
+        aggregateResidualCopies: latestResidual.toString(),
+        wholeTenantErasureVerified,
+      },
       receiptAttempts: receiptResult.rows.map((row) => ({
         targetId: row.target_id, storeKind: row.store_kind, attemptNo: Number(row.attempt_no),
         status: row.status, outcomeCode: row.outcome_code, manifestKind: row.manifest_kind,
@@ -1309,6 +1371,7 @@ export class SaasTenantPropagationService {
           residualCount: String(row.residual_count), failureCode: row.failure_code,
           residualReason: row.residual_reason, createdAt: row.created_at,
         })),
+        hasMore: eventResult.rows.length === limit,
       },
       privacy: { rawResourceReferenceIncluded: false, resourceContentIncluded: false },
     };
