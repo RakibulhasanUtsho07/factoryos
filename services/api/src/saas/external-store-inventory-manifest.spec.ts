@@ -9,10 +9,31 @@ import {
   validateExternalStoreInventoryManifest,
   verifyExternalStoreInventorySourceArtifacts,
 } from './external-store-inventory-manifest';
+import {
+  canonicalizeExternalInventoryProviderScopeAttestation,
+  digestExternalInventoryProviderScope,
+  verifyExternalInventoryProviderScopeArtifacts,
+  EXTERNAL_INVENTORY_PROVIDER_AUDIT_SCHEMA,
+  EXTERNAL_INVENTORY_PROVIDER_IDENTITY_SCHEMA,
+  EXTERNAL_INVENTORY_PROVIDER_SCOPE_ATTESTATION_SCHEMA,
+  EXTERNAL_INVENTORY_READ_ONLY_PERMISSION_SCHEMA,
+  EXTERNAL_INVENTORY_SCOPE_ENUMERATION_SCHEMA,
+} from './external-store-inventory-provider-scope-attestation';
 
 const tenant = '16000000-0000-4000-8000-000000000001';
 const manifestId = '17000000-0000-4000-8000-000000000001';
+const scope = {
+  provider_references: ['provider.aws-account-001'],
+  account_references: ['account.001'],
+  project_references: ['project.factoryos'],
+  region_references: ['region.ap-southeast-1'],
+};
 const priorSourceTrust = process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON;
+const priorScopeTrust = process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
+const scopeKeyPair = generateKeyPairSync('ed25519');
+const scopeKeyId = 'scope-attester.aws-test';
+const scopeOwner = 'owner.scope-attester.aws-test';
+const scopeArtifactBytes = new Map<string, Buffer>();
 const collectorKeys = new Map(REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.map((sourceKind) => {
   const pair = generateKeyPairSync('ed25519');
   return [sourceKind, {
@@ -28,17 +49,20 @@ const trustedSourceKeys = JSON.stringify([...collectorKeys.entries()].map(([sour
   sourceKinds: [sourceKind],
   publicKeyPem: key.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
 })));
+const scopeTrustJson = JSON.stringify([{
+  keyId: scopeKeyId,
+  ownerReference: scopeOwner,
+  providerReferences: [...scope.provider_references],
+  publicKeyPem: scopeKeyPair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+}]);
 process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON = trustedSourceKeys;
+process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = scopeTrustJson;
 afterAll(() => {
   if (priorSourceTrust === undefined) delete process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON;
   else process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON = priorSourceTrust;
+  if (priorScopeTrust === undefined) delete process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
+  else process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = priorScopeTrust;
 });
-const scope = {
-  provider_references: ['provider.aws-account-001'],
-  account_references: ['account.001'],
-  project_references: ['project.factoryos'],
-  region_references: ['region.ap-southeast-1'],
-};
 
 interface InventoryManifestFixture {
   schema: string;
@@ -51,6 +75,7 @@ interface InventoryManifestFixture {
   unclassified_store_count: number;
   discovered_store_kinds: string[];
   manifest_id: string;
+  provider_scope_attestations: Array<Record<string, unknown>>;
   sources: Array<{
     source_kind: string;
     source_reference: string;
@@ -75,10 +100,123 @@ interface InventoryManifestFixture {
   }>;
 }
 
+function providerScopeAttestationFixture(base: InventoryManifestFixture) {
+  const now = base.generated_at;
+  const providerReference = base.scope.provider_references[0]!;
+  const principalReference = 'principal.aws.inventory-reader';
+  const principalType = 'IAM_ROLE';
+  const sessionReference = 'session.inventory-ci-run';
+  const accounts = [...base.scope.account_references].sort();
+  const projects = [...base.scope.project_references].sort();
+  const regions = [...base.scope.region_references].sort();
+  const providerScopeSha = digestExternalInventoryProviderScope({
+    provider_reference: providerReference,
+    account_references: accounts,
+    project_references: projects,
+    region_references: regions,
+  });
+  const sourceRuns = base.sources.map((source) => source.collection_run_reference).sort();
+  const identity = Buffer.from(JSON.stringify({
+    schema: EXTERNAL_INVENTORY_PROVIDER_IDENTITY_SCHEMA,
+    provider_reference: providerReference,
+    principal_reference: principalReference,
+    principal_type: principalType,
+    session_reference: sessionReference,
+    identity_verified: true,
+    provider_request_reference: 'provider.request.identity-check',
+    observed_at: now,
+  }), 'utf8');
+  const permissions = Buffer.from(JSON.stringify({
+    schema: EXTERNAL_INVENTORY_READ_ONLY_PERMISSION_SCHEMA,
+    provider_reference: providerReference,
+    principal_reference: principalReference,
+    evaluator_reference: scopeOwner,
+    evaluated_scope_sha256: providerScopeSha,
+    evaluation_complete: true,
+    decision: 'READ_ONLY',
+    effective_read_action_count: 8,
+    effective_write_actions: [],
+    wildcard_write_grants: [],
+    unresolved_permission_edges: [],
+    policy_snapshot_sha256: createHash('sha256').update('synthetic-policy-snapshot').digest('hex'),
+    evaluated_at: now,
+  }), 'utf8');
+  const enumeration = Buffer.from(JSON.stringify({
+    schema: EXTERNAL_INVENTORY_SCOPE_ENUMERATION_SCHEMA,
+    provider_reference: providerReference,
+    enumeration_complete: true,
+    pagination_exhausted: true,
+    pages_fetched: 1,
+    account_references: accounts,
+    project_references: projects,
+    region_references: regions,
+    resource_count: accounts.length + projects.length + regions.length,
+    enumerator_reference: 'provider.enumerator.aws-test',
+    observed_at: now,
+  }), 'utf8');
+  const audit = Buffer.from(JSON.stringify({
+    schema: EXTERNAL_INVENTORY_PROVIDER_AUDIT_SCHEMA,
+    provider_reference: providerReference,
+    principal_reference: principalReference,
+    audit_coverage_complete: true,
+    audit_source_reference: 'provider.audit-stream.aws-test',
+    coverage_start_utc: new Date(Date.parse(now) - 60_000).toISOString(),
+    coverage_end_utc: now,
+    events: base.sources.map((source) => ({
+      collection_run_reference: source.collection_run_reference,
+      request_reference: 'provider.request.' + source.source_kind.toLowerCase(),
+      operation: 'LIST',
+    })),
+    event_count: base.sources.length,
+    write_event_count: 0,
+  }), 'utf8');
+  const artifacts = [
+    ['identity', 'artifact.provider-identity.aws-test', identity],
+    ['permission', 'artifact.provider-permissions.aws-test', permissions],
+    ['enumeration', 'artifact.provider-enumeration.aws-test', enumeration],
+    ['audit', 'artifact.provider-audit.aws-test', audit],
+  ] as const;
+  for (const [, reference, bytes] of artifacts) scopeArtifactBytes.set(reference, bytes);
+  const attestation = {
+    schema: EXTERNAL_INVENTORY_PROVIDER_SCOPE_ATTESTATION_SCHEMA,
+    provider_reference: providerReference,
+    principal_reference: principalReference,
+    principal_type: principalType,
+    session_reference: sessionReference,
+    account_references: accounts,
+    project_references: projects,
+    region_references: regions,
+    provider_scope_sha256: providerScopeSha,
+    identity_artifact_reference: artifacts[0][1],
+    identity_artifact_sha256: createHash('sha256').update(identity).digest('hex'),
+    identity_artifact_size_bytes: identity.length,
+    permission_artifact_reference: artifacts[1][1],
+    permission_artifact_sha256: createHash('sha256').update(permissions).digest('hex'),
+    permission_artifact_size_bytes: permissions.length,
+    enumeration_artifact_reference: artifacts[2][1],
+    enumeration_artifact_sha256: createHash('sha256').update(enumeration).digest('hex'),
+    enumeration_artifact_size_bytes: enumeration.length,
+    audit_artifact_reference: artifacts[3][1],
+    audit_artifact_sha256: createHash('sha256').update(audit).digest('hex'),
+    audit_artifact_size_bytes: audit.length,
+    source_collection_run_references: sourceRuns,
+    attested_at: now,
+    attestation_key_id: scopeKeyId,
+    attestation_owner_reference: scopeOwner,
+    attestation_signature: '',
+  };
+  const claims = Buffer.from(canonicalizeExternalInventoryProviderScopeAttestation(attestation, {
+    tenantId: base.tenant_id, categoryCode: base.category_code, manifestId: base.manifest_id,
+    scopeSha256: base.scope_sha256,
+  }), 'utf8');
+  attestation.attestation_signature = sign(null, claims, scopeKeyPair.privateKey).toString('base64url');
+  return attestation;
+}
+
 function manifest(overrides: Partial<InventoryManifestFixture> = {}): InventoryManifestFixture {
   const now = new Date().toISOString();
   const scopeSha256 = digestExternalStoreInventoryScope(scope);
-  return {
+  const base: InventoryManifestFixture = {
     schema: EXTERNAL_STORE_INVENTORY_MANIFEST_SCHEMA,
     manifest_id: manifestId,
     tenant_id: tenant,
@@ -89,6 +227,7 @@ function manifest(overrides: Partial<InventoryManifestFixture> = {}): InventoryM
     inventory_complete: true,
     unclassified_store_count: 0,
     discovered_store_kinds: ['OBJECT_STORAGE', 'CACHE', 'BACKUP'],
+    provider_scope_attestations: [],
     sources: REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.map((sourceKind) => ({
       source_kind: sourceKind,
       source_reference: 'discovery.' + sourceKind.toLowerCase(),
@@ -148,8 +287,10 @@ function manifest(overrides: Partial<InventoryManifestFixture> = {}): InventoryM
       source.attestation_signature = sign(null, message, key.privateKey).toString('base64url');
       return source;
     }),
-    ...overrides,
   };
+  const final: InventoryManifestFixture = { ...base, ...overrides };
+  final.provider_scope_attestations = [providerScopeAttestationFixture(final)];
+  return final;
 }
 
 describe('external-store inventory manifest', () => {
@@ -317,6 +458,103 @@ describe('external-store inventory manifest', () => {
     )).toThrow(/10,000-page proof limit/);
   });
 
+  it('requires one separately trusted provider-scope attestation per provider', () => {
+    const base = manifest();
+    const missing = { ...base, provider_scope_attestations: [] };
+    expect(() => validateExternalStoreInventoryManifest(
+      Buffer.from(JSON.stringify(missing)), tenant, 'BUSINESS_DATA',
+    )).toThrow(/exactly one independent provider-scope attestation/);
+
+    const prior = process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
+    try {
+      process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = '[]';
+      expect(() => validateExternalStoreInventoryManifest(
+        Buffer.from(JSON.stringify(base)), tenant, 'BUSINESS_DATA',
+      )).toThrow(ServiceUnavailableException);
+    } finally {
+      if (prior === undefined) delete process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
+      else process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = prior;
+    }
+  });
+
+  it('rejects provider-scope attesters that reuse a collector key or are trusted for another provider', () => {
+    const base = manifest();
+    const prior = process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
+    try {
+      process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = JSON.stringify([{
+        keyId: 'scope.alias.collector',
+        ownerReference: 'owner.scope.alias',
+        providerReferences: ['provider.aws-account-001'],
+        publicKeyPem: collectorKeys.get(REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS[0])!.publicKey
+          .export({ type: 'spki', format: 'pem' }).toString(),
+      }]);
+      expect(() => validateExternalStoreInventoryManifest(
+        Buffer.from(JSON.stringify(base)), tenant, 'BUSINESS_DATA',
+      )).toThrow(/keys distinct from source collectors/);
+
+      process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = JSON.stringify([{
+        keyId: 'scope.wrong-provider',
+        ownerReference: scopeOwner,
+        providerReferences: ['provider.other'],
+        publicKeyPem: scopeKeyPair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+      }]);
+      expect(() => validateExternalStoreInventoryManifest(
+        Buffer.from(JSON.stringify(base)), tenant, 'BUSINESS_DATA',
+      )).toThrow(/not independently trusted for/);
+    } finally {
+      if (prior === undefined) delete process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
+      else process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = prior;
+    }
+  });
+
+  it('rejects unknown provider-scope fields that could smuggle credentials or session tokens', () => {
+    const base = manifest();
+    const smuggled = {
+      ...base,
+      provider_scope_attestations: base.provider_scope_attestations.map((attestation) => ({
+        ...attestation,
+        raw_session_token: 'must-never-be-persisted',
+      })),
+    };
+    expect(() => validateExternalStoreInventoryManifest(
+      Buffer.from(JSON.stringify(smuggled)), tenant, 'BUSINESS_DATA',
+    )).toThrow(/provider credentials and opaque session tokens are not permitted/);
+  });
+
+  it('rejects provider-scope claim tampering and incomplete account/project/region coverage', () => {
+    const base = manifest();
+    const tampered = {
+      ...base,
+      provider_scope_attestations: base.provider_scope_attestations.map((attestation) => ({
+        ...attestation,
+        principal_reference: 'principal.changed.after-signing',
+      })),
+    };
+    expect(() => validateExternalStoreInventoryManifest(
+      Buffer.from(JSON.stringify(tampered)), tenant, 'BUSINESS_DATA',
+    )).toThrow(/signature does not match its claims/);
+
+    const incompleteAttestation = {
+      ...base.provider_scope_attestations![0]!,
+      region_references: [],
+      provider_scope_sha256: digestExternalInventoryProviderScope({
+        provider_reference: scope.provider_references[0]!,
+        account_references: scope.account_references,
+        project_references: scope.project_references,
+        region_references: [],
+      }),
+      attestation_signature: '',
+    };
+    incompleteAttestation.attestation_signature = sign(null, Buffer.from(canonicalizeExternalInventoryProviderScopeAttestation(
+      incompleteAttestation as never,
+      { tenantId: tenant, categoryCode: 'BUSINESS_DATA', manifestId, scopeSha256: base.scope_sha256 },
+    ), 'utf8'), scopeKeyPair.privateKey).toString('base64url');
+    const incomplete = { ...base, provider_scope_attestations: [incompleteAttestation] };
+    expect(() => validateExternalStoreInventoryManifest(
+      Buffer.from(JSON.stringify(incomplete)), tenant, 'BUSINESS_DATA',
+    )).toThrow(/do not cover the complete declared account\/project\/region scope/);
+  });
+
   it('independently reads every source result artifact and matches digest and byte count', async () => {
     const validated = validateExternalStoreInventoryManifest(
       Buffer.from(JSON.stringify(manifest())), tenant, 'BUSINESS_DATA',
@@ -326,36 +564,42 @@ describe('external-store inventory manifest', () => {
       readVerifiedArtifact: jest.fn(async (reference: string) => {
         seen.push(reference);
         const source = validated.sources.find((item) => item.result_artifact_reference === reference
-          || item.pagination_proof_reference === reference)!;
-        const resultBytes = Buffer.from(source.source_kind, 'utf8');
-        const proofBytes = Buffer.from(JSON.stringify({
-          schema: 'factoryos.external-store-inventory-pagination-proof/v1',
-          tenant_id: tenant,
-          category_code: 'BUSINESS_DATA',
-          manifest_id: manifestId,
-          source_kind: source.source_kind,
-          source_reference: source.source_reference,
-          collection_run_reference: source.collection_run_reference,
-          scope_sha256: source.scope_sha256,
-          query_sha256: source.query_sha256,
-          result_artifact_reference: source.result_artifact_reference,
-          result_sha256: source.result_sha256,
-          result_size_bytes: source.result_artifact_size_bytes,
-          pagination_exhausted: true,
-          total_pages: source.pages_fetched,
-          total_items: source.item_count,
-          pages: [{
-            page_number: 1,
-            request_cursor_sha256: createHash('sha256')
-              .update('factoryos.external-store-inventory.pagination.initial-cursor.v1').digest('hex'),
-            next_cursor_sha256: null,
-            response_offset_bytes: 0,
-            response_size_bytes: resultBytes.length,
-            response_sha256: createHash('sha256').update(resultBytes).digest('hex'),
-            item_count: source.item_count,
-          }],
-        }), 'utf8');
-        const bytes = reference === source.result_artifact_reference ? resultBytes : proofBytes;
+          || item.pagination_proof_reference === reference);
+        let bytes: Buffer | undefined;
+        if (source) {
+          const resultBytes = Buffer.from(source.source_kind, 'utf8');
+          const proofBytes = Buffer.from(JSON.stringify({
+            schema: 'factoryos.external-store-inventory-pagination-proof/v1',
+            tenant_id: tenant,
+            category_code: 'BUSINESS_DATA',
+            manifest_id: manifestId,
+            source_kind: source.source_kind,
+            source_reference: source.source_reference,
+            collection_run_reference: source.collection_run_reference,
+            scope_sha256: source.scope_sha256,
+            query_sha256: source.query_sha256,
+            result_artifact_reference: source.result_artifact_reference,
+            result_sha256: source.result_sha256,
+            result_size_bytes: source.result_artifact_size_bytes,
+            pagination_exhausted: true,
+            total_pages: source.pages_fetched,
+            total_items: source.item_count,
+            pages: [{
+              page_number: 1,
+              request_cursor_sha256: createHash('sha256')
+                .update('factoryos.external-store-inventory.pagination.initial-cursor.v1').digest('hex'),
+              next_cursor_sha256: null,
+              response_offset_bytes: 0,
+              response_size_bytes: resultBytes.length,
+              response_sha256: createHash('sha256').update(resultBytes).digest('hex'),
+              item_count: source.item_count,
+            }],
+          }), 'utf8');
+          bytes = reference === source.result_artifact_reference ? resultBytes : proofBytes;
+        } else {
+          bytes = scopeArtifactBytes.get(reference);
+        }
+        if (!bytes) throw new Error('Unexpected artifact reference: ' + reference);
         return {
           reference,
           sha256: createHash('sha256').update(bytes).digest('hex'),
@@ -366,8 +610,45 @@ describe('external-store inventory manifest', () => {
     };
     await expect(verifyExternalStoreInventorySourceArtifacts(validated, reader, 'outer-inventory-manifest'))
       .resolves.toBeUndefined();
-    expect(reader.readVerifiedArtifact).toHaveBeenCalledTimes(REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.length * 2);
-    expect(new Set(seen).size).toBe(REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.length * 2);
+    expect(reader.readVerifiedArtifact).toHaveBeenCalledTimes(REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.length * 2 + 4);
+    expect(new Set(seen).size).toBe(REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.length * 2 + 4);
+  });
+
+  it('rejects provider permission artifact byte changes during independent read-back', async () => {
+    const validated = validateExternalStoreInventoryManifest(
+      Buffer.from(JSON.stringify(manifest())), tenant, 'BUSINESS_DATA',
+    );
+    const attestation = validated.provider_scope_attestations[0]!;
+    const reference = attestation.permission_artifact_reference;
+    const original = scopeArtifactBytes.get(reference)!;
+    try {
+      const tampered = Buffer.from(JSON.stringify({
+        ...JSON.parse(original.toString('utf8')),
+        effective_write_actions: ['s3:PutObject'],
+      }), 'utf8');
+      scopeArtifactBytes.set(reference, tampered);
+      const sourceReferences = new Set(validated.sources.flatMap((source) => [
+        source.result_artifact_reference, source.pagination_proof_reference,
+      ]));
+      const reader = {
+        readVerifiedArtifact: jest.fn(async (artifactReference: string) => {
+          const bytes = scopeArtifactBytes.get(artifactReference);
+          if (!bytes) throw new Error('Unexpected provider evidence artifact: ' + artifactReference);
+          return {
+            reference: artifactReference,
+            sha256: createHash('sha256').update(bytes).digest('hex'),
+            sizeBytes: bytes.length,
+            bytes,
+          };
+        }),
+      };
+      await expect(verifyExternalInventoryProviderScopeArtifacts(
+        validated.provider_scope_attestations, validated, reader, sourceReferences, 'outer-inventory-manifest',
+      )).rejects.toThrow(/provider identity artifact read-back does not match|read-only permissions artifact read-back does not match/);
+      expect(reader.readVerifiedArtifact).toHaveBeenCalledTimes(2);
+    } finally {
+      scopeArtifactBytes.set(reference, original);
+    }
   });
 
   it('rejects changed source bytes, wrong byte counts and manifest self-reference during read-back', async () => {

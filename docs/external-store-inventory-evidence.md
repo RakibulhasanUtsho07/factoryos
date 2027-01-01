@@ -2,23 +2,25 @@
 
 ## Purpose
 
-The `UNCLASSIFIED_EXTERNAL_STORE` coverage sentinel can be marked `NOT_APPLICABLE` only when the evidence artifact is a validated `factoryos.external-store-inventory/v4` JSON manifest. A generic binary evidence pack, a signer statement alone, or a list of discovered resources is insufficient.
+The `UNCLASSIFIED_EXTERNAL_STORE` coverage sentinel can be marked `NOT_APPLICABLE` only when the evidence artifact is a validated `factoryos.external-store-inventory/v5` JSON manifest. A generic binary evidence pack, a signer statement alone, or a list of discovered resources is insufficient.
 
-The API validates the exact read-only manifest bytes at submission and independent ACCEPT review, then re-reads all seven source result artifacts and all seven pagination-proof artifacts from the same deployment-owned read-only evidence root at submission, review, propagation preflight, recovery and every provider checkpoint. It checks every artifact's reference, stable-file policy, exact byte count and computed SHA-256 against the collector-signed source receipt, then validates each proof against the exact result bytes. Artifact IDs share one uniqueness namespace and cannot alias the outer manifest or one another. The outer digest and Ed25519 owner attestation bind the manifest bytes to the tenant/category/store-kind/disposition claim; each collector signature binds the query digest, page-chain proof, raw source-result identity and digest.
+The API validates the exact read-only manifest bytes at submission and independent ACCEPT review, then re-reads all seven source result artifacts, all seven pagination-proof artifacts, and four provider-scope evidence artifacts for each provider from the same deployment-owned read-only evidence root at submission, review, propagation preflight, recovery and every provider checkpoint. It checks every artifact's reference, stable-file policy, exact byte count and computed SHA-256 against the relevant independent signature, then validates each proof and provider evidence document against the exact bytes. Artifact IDs share one uniqueness namespace and cannot alias the outer manifest or one another. The outer digest and Ed25519 owner attestation bind the manifest bytes to the tenant/category/store-kind/disposition claim; source-collector signatures bind the query/page-chain evidence, while a different provider-scope attester key binds provider identity, effective permissions, scope enumeration and audit evidence.
 
-`result_artifact_reference` and `pagination_proof_reference` are separate opaque filename components, not paths or URLs. The API resolves both only inside `FACTORYOS_BACKUP_COPY_EVIDENCE_ROOT_DIR`. Each raw result, page-chain proof and outer signed inventory manifest uses a distinct ID in one deployment-owned read-only root. Stage the exact raw provider responses and the proof artifact, set both read-only, then invoke the collector signer with `--result-artifact-file` and `--pagination-proof-file`; embed its signed receipt unchanged in the outer manifest. Any byte change or replacement makes subsequent API checks fail closed.
+`result_artifact_reference` and `pagination_proof_reference` are separate opaque filename components, not paths or URLs. The API resolves both only inside `FACTORYOS_BACKUP_COPY_EVIDENCE_ROOT_DIR`. Each raw result, page-chain proof, provider identity observation, effective-permission evaluation, scope-enumeration document, provider-audit export and outer signed inventory manifest uses a distinct ID in one deployment-owned read-only root. Stage the exact raw provider responses and the proof artifact, set both read-only, then invoke the collector signer with `--result-artifact-file` and `--pagination-proof-file`; embed its signed receipt unchanged in the outer manifest. Any byte change or replacement makes subsequent API checks fail closed.
 
 ## Required manifest fields
 
 The manifest must include:
 
-- `schema`: `factoryos.external-store-inventory/v4`.
+- `schema`: `factoryos.external-store-inventory/v5`.
 - `tenant_id` and `category_code`: exact values from the signed API claim.
 - `generated_at`: a current timestamp no more than 30 days old and no more than five minutes in the future. Every source query's `started_at` must be within the 24 hours preceding manifest generation; `completed_at` must not be later than manifest generation plus five minutes.
 - `scope`: four arrays of opaque, non-secret references: `provider_references`, `account_references`, `project_references`, and `region_references`. At least one provider, account or project reference is required.
 - `scope_sha256`: SHA-256 of the canonical scope object. Each discovery-source result must carry this same digest.
 - `inventory_complete: true`, `unclassified_store_count: 0`, and `discovered_store_kinds` containing only unique entries from the eight known store kinds.
 - `manifest_id`: a UUID unique to this inventory run. Every signed source receipt binds to this ID to prevent replay into another manifest.
+- `provider_scope_attestations`: exactly one independently signed attestation for every `scope.provider_references` entry. Each attestation binds the provider reference, caller principal/type/session, the exact account/project/region subset assigned to that provider, its canonical `provider_scope_sha256`, all seven `source_collection_run_references`, four unique provider evidence artifact references with exact SHA-256/byte lengths, timestamp and separate Ed25519 attester identity/signature.
+- Each provider-scope attestation must be issued by a key independently allowlisted for that provider, and the key fingerprint must differ from all seven source collector keys. The union of provider attestations must cover every declared provider, account, project and region exactly once; no provider or scope element may be omitted or duplicated.
 - `sources`: exactly one COMPLETE row for every required source kind below. Every row must say `pagination_exhausted: true`, report `pages_fetched` (1–10,000) and `item_count`, an opaque source reference, a unique `collection_run_reference`, a canonical query `query_sha256`, a SHA-256 `result_sha256`, unique opaque `result_artifact_reference` and `pagination_proof_reference` IDs, exact result/proof byte lengths and digests, the same `scope_sha256`, start/completion timestamps, `attestation_key_id`, `attestation_owner_reference`, and a canonical base64url Ed25519 `attestation_signature`.
 
 Required source kinds:
@@ -71,8 +73,44 @@ Continuation tokens themselves must never be persisted in the proof or source-re
 The page proof is still a signed collector assertion, not a provider-issued cryptographic receipt. It proves the declared response bytes, cursor-chain continuity, terminal-page representation and count reconciliation have not drifted since signing. It does not independently prove the provider returned every resource, the collector identity was enforced read-only, or the provider's account/region catalog was authoritative. Provider-native audit logs, externally enforced read-only IAM, independent scope discovery and reviewer acceptance remain mandatory.
 The trusted key registry authenticates the configured collector identity and its signed claims. It does **not** independently authenticate a provider API response, prove the collector had read-only provider permissions, or prove that the collector queried every authoritative account/control plane. Those requirements still need provider-native audit/query receipts, externally enforced read-only identities and independent infrastructure review.
 
+## Independent provider identity, permission and scope evidence
+
+Manifest v5 requires four separately persisted evidence files for each provider-scope attestation. The provider-scope attester signs their exact bytes and metadata; the API later reads all four files back and validates their content.
+
+1. **Provider identity observation** — `factoryos.external-inventory-provider-identity-observation/v1`. It must bind the same provider, principal, principal type and session reference as the attestation, and assert `identity_verified: true`.
+2. **Effective permission evaluation** — `factoryos.external-inventory-read-only-permission-evaluation/v1`. The independent evaluator must identify the same provider/principal and exact provider scope digest, assert `evaluation_complete: true` and `decision: "READ_ONLY"`, contain at least one effective read action, and report empty `effective_write_actions`, `wildcard_write_grants` and `unresolved_permission_edges`. Its policy snapshot digest and evaluation timestamp are mandatory.
+3. **Provider scope enumeration** — `factoryos.external-inventory-provider-scope-enumeration/v1`. It must state `enumeration_complete: true`, `pagination_exhausted: true`, and provide the exact account/project/region arrays attributed to that provider. Its item count must reconcile to those references.
+4. **Provider-native audit evidence** — `factoryos.external-inventory-provider-audit-evidence/v1`. It must identify the same provider and principal, cover the full time interval of all seven source collection runs, contain at least one read-only event for every `collection_run_reference`, have an exact `event_count`, and state `write_event_count: 0`. Write, unknown and unaccounted events fail closed.
+
+All four documents have strict field allowlists. Unknown properties—including credentials, access tokens, raw session tokens and provider secret material—are rejected. Every artifact is one opaque filename component, no larger than 16 MiB, read from the deployment-owned read-only evidence root and hash/size checked against the signed attestation. The provider scope attester uses a distinct Ed25519 key from the source collectors and is allowlisted only for specific provider references.
+
+Configure `FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON` in the API runtime as a JSON array of public-key records:
+
+```json
+[
+  {
+    "keyId": "scope-attester.aws-account-001.v1",
+    "ownerReference": "owner.infrastructure.scope-attester.aws-account-001",
+    "providerReferences": ["provider.aws-account-001"],
+    "publicKeyPem": "-----BEGIN PUBLIC KEY-----\\nREPLACE_WITH_APPROVED_DISTINCT_ED25519_PUBLIC_KEY\\n-----END PUBLIC KEY-----"
+  }
+]
+```
+
+The scope-attester public key must be separately provisioned and fingerprint-distinct from every source collector key. Keep the private key outside FactoryOS and the API runtime. The environment example deliberately leaves this trust store empty so the `UNCLASSIFIED_EXTERNAL_STORE` `NOT_APPLICABLE` decision fails closed until the independent review and key provisioning are complete.
+
+After a trusted independent reviewer has collected the four provider evidence documents and reconciled them with the unsigned v5 manifest, run the scope-attester signer in that controlled environment:
+
+```powershell
+node scripts/security/sign-external-inventory-provider-scope-attestation.mjs --attestation .\\unsigned-provider-scope-attestation.json --manifest-file .\\unsigned-inventory-manifest.json --identity-artifact-file .\\provider-identity.json --permission-artifact-file .\\effective-permissions.json --enumeration-artifact-file .\\scope-enumeration.json --audit-artifact-file .\\provider-audit-evidence.json --private-key-file C:\\secure\\keys\\independent-provider-scope-attester-ed25519.pem > .\\signed-provider-scope-attestation.json
+```
+
+The signer calculates each artifact's digest and exact byte length itself, requires read-only single-link files with no symlinks or replacement during read, validates permission/scope/audit semantics, and refuses a non-Ed25519 or group/world-readable private key. The signed attestation is then embedded into the v5 manifest before the outer evidence owner signs the exact manifest bytes.
+
+**Trust boundary:** these checks authenticate the configured independent attester's signature and prove that the reviewed evidence bytes have not changed. They do not make a cloud API call from the FactoryOS API, independently prove that the evidence issuer is truthful, or establish that every provider account/resource exists outside the scope of the reviewed provider-native audit export. Provider-side account discovery, evidence provenance, read-only IAM enforcement, audit export authenticity and independent infrastructure review remain production acceptance requirements. A provider scope that cannot be independently enumerated or permission-evaluated must remain `UNRESOLVED`, never `NOT_APPLICABLE`.
+
 ## Operational boundary
 
-This manifest is a structured completeness contract for an owner-attested evidence artifact. The API verifies the manifest's exact bytes, digest, tenant/category binding, required source set, scope binding, collector receipt signatures, exact source-result and pagination-proof artifact read-back, page-chain cursor continuity, terminal page, complete response-byte ranges, reconciled page/item counts, freshness and known store-kind catalog. It does **not** independently call cloud provider APIs, prove that an authenticated collector queried every authoritative account/region, or defeat a privileged cloud/storage administrator. Provider-native audit receipts, read-only cross-account discovery, source API identities, and independent infrastructure review remain separate production acceptance requirements.
+This manifest is a structured completeness contract for an owner-attested evidence artifact. The API verifies the manifest's exact bytes, digest, tenant/category binding, required source set, global and per-provider scope binding, independent collector and provider-scope attester signatures, exact source-result/pagination-proof/provider-evidence artifact read-back, page-chain continuity, complete provider enumeration, effective read-only permissions, provider audit coverage, terminal pages, byte-range coverage, reconciled counts, freshness and known store-kind catalog. It does **not** independently call cloud provider APIs, prove that an authenticated collector queried every authoritative account/region, or defeat a privileged cloud/storage administrator. Provider-native audit receipts, read-only cross-account discovery, source API identities, and independent infrastructure review remain separate production acceptance requirements.
 
 Do not put customer payloads, access tokens, secrets, credentials, connection strings, or raw cloud URLs in the manifest. Use opaque stable references and store the original provider query/response material in the separately controlled evidence system. Sign the exact manifest bytes with the existing external-copy coverage signer and publish the same bytes under the opaque evidence reference in the deployment-owned read-only artifact root.

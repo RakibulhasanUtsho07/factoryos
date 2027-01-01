@@ -33,7 +33,7 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
   let manifest;
   try { manifest = JSON.parse(bytes.toString('utf8')); } catch { fail('evidence is not valid JSON'); }
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)
-    || manifest.schema !== 'factoryos.external-store-inventory/v4'
+    || manifest.schema !== 'factoryos.external-store-inventory/v5'
     || typeof manifest.tenant_id !== 'string' || manifest.tenant_id.toLowerCase() !== tenantId.toLowerCase()
     || manifest.category_code !== body.category_code
     || typeof manifest.manifest_id !== 'string' || !UUID.test(manifest.manifest_id)) {
@@ -136,6 +136,8 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
       || source.pagination_proof_reference === source.result_artifact_reference
       || source.result_artifact_reference === body.evidence_reference
       || source.pagination_proof_reference === body.evidence_reference
+      || /(secret|password|credential|access[-_]?key|token)/i.test(source.result_artifact_reference)
+      || /(secret|password|credential|access[-_]?key|token)/i.test(source.pagination_proof_reference)
       || resultArtifactReferences.has(source.pagination_proof_reference)
       || typeof source.pagination_proof_sha256 !== 'string' || !SHA256.test(source.pagination_proof_sha256)
       || !Number.isSafeInteger(source.pagination_proof_size_bytes) || source.pagination_proof_size_bytes < 1
@@ -198,6 +200,189 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
     }
   }
   if (INVENTORY_SOURCE_KINDS.some((kind) => !seen.has(kind))) fail('required discovery source is missing');
+
+  const scopeAttestations = manifest.provider_scope_attestations;
+  if (!Array.isArray(scopeAttestations) || scopeAttestations.length !== normalizedScope.provider_references.length) {
+    fail('every provider reference requires an independent provider-scope attestation');
+  }
+  const rawScopeTrust = process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
+  if (!rawScopeTrust?.trim() || rawScopeTrust.length > 128 * 1024) {
+    fail('independent provider-scope attester trust is not configured or exceeds the size limit');
+  }
+  let parsedScopeTrust;
+  try { parsedScopeTrust = JSON.parse(rawScopeTrust); } catch { fail('provider-scope trusted-key configuration is invalid'); }
+  if (!Array.isArray(parsedScopeTrust) || parsedScopeTrust.length < 1 || parsedScopeTrust.length > 100) {
+    fail('provider-scope trusted-key configuration is invalid');
+  }
+  const scopeTrustedKeys = new Map();
+  const scopeFingerprints = new Set();
+  for (const entry of parsedScopeTrust) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)
+      || typeof entry.keyId !== 'string' || !KEY_ID.test(entry.keyId)
+      || typeof entry.ownerReference !== 'string' || !SAFE_INVENTORY_REFERENCE.test(entry.ownerReference)
+      || entry.ownerReference.includes('://') || /(secret|password|credential|access[-_]?key|token)/i.test(entry.ownerReference)
+      || !Array.isArray(entry.providerReferences) || entry.providerReferences.length < 1
+      || entry.providerReferences.some((provider) => typeof provider !== 'string' || !SAFE_INVENTORY_REFERENCE.test(provider)
+        || provider.includes('://') || /(secret|password|credential|access[-_]?key|token)/i.test(provider))
+      || new Set(entry.providerReferences).size !== entry.providerReferences.length
+      || typeof entry.publicKeyPem !== 'string' || entry.publicKeyPem.length > 4096
+      || !entry.publicKeyPem.includes('-----BEGIN PUBLIC KEY-----')
+      || entry.publicKeyPem.includes('PRIVATE KEY') || scopeTrustedKeys.has(entry.keyId)) {
+      fail('provider-scope trusted-key configuration is invalid');
+    }
+    let publicKey;
+    try {
+      publicKey = createPublicKey(entry.publicKeyPem);
+      if (publicKey.asymmetricKeyType !== 'ed25519') throw new Error('Ed25519 is required');
+    } catch { fail('provider-scope trusted-key configuration is invalid'); }
+    const fingerprint = createHash('sha256')
+      .update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex');
+    if (scopeFingerprints.has(fingerprint) || publicKeyFingerprints.has(fingerprint)) {
+      fail('provider-scope attesters must use keys distinct from source collectors');
+    }
+    scopeFingerprints.add(fingerprint);
+    scopeTrustedKeys.set(entry.keyId, entry);
+  }
+
+  const coveredProviders = new Set();
+  const coveredAccounts = new Set();
+  const coveredProjects = new Set();
+  const coveredRegions = new Set();
+  const providerArtifacts = new Set(resultArtifactReferences);
+  const sourceRuns = [...collectionRuns].sort();
+  for (const attestation of scopeAttestations) {
+    const allowedAttestationFields = new Set([
+      'schema', 'provider_reference', 'principal_reference', 'principal_type', 'session_reference',
+      'account_references', 'project_references', 'region_references', 'provider_scope_sha256',
+      'identity_artifact_reference', 'identity_artifact_sha256', 'identity_artifact_size_bytes',
+      'permission_artifact_reference', 'permission_artifact_sha256', 'permission_artifact_size_bytes',
+      'enumeration_artifact_reference', 'enumeration_artifact_sha256', 'enumeration_artifact_size_bytes',
+      'audit_artifact_reference', 'audit_artifact_sha256', 'audit_artifact_size_bytes',
+      'source_collection_run_references', 'attested_at', 'attestation_key_id',
+      'attestation_owner_reference', 'attestation_signature',
+    ]);
+    if (!attestation || typeof attestation !== 'object' || Array.isArray(attestation)
+      || Object.keys(attestation).some((field) => !allowedAttestationFields.has(field))
+      || attestation.schema !== 'factoryos.external-store-inventory-provider-scope-attestation/v1'
+      || typeof attestation.provider_reference !== 'string'
+      || !normalizedScope.provider_references.includes(attestation.provider_reference)
+      || coveredProviders.has(attestation.provider_reference)
+      || typeof attestation.principal_reference !== 'string' || !SAFE_INVENTORY_REFERENCE.test(attestation.principal_reference)
+      || /(secret|password|credential|access[-_]?key|token)/i.test(attestation.principal_reference)
+      || typeof attestation.principal_type !== 'string'
+      || !['FEDERATED_ROLE','IAM_ROLE','SERVICE_PRINCIPAL','WORKLOAD_IDENTITY','MANAGED_IDENTITY'].includes(attestation.principal_type)
+      || typeof attestation.session_reference !== 'string' || !SAFE_INVENTORY_REFERENCE.test(attestation.session_reference)
+      || /(secret|password|credential|access[-_]?key|token)/i.test(attestation.session_reference)) {
+      fail('provider-scope attestation identity or provider binding is invalid');
+    }
+    coveredProviders.add(attestation.provider_reference);
+    const normalizeRefs = (values, field) => {
+      if (!Array.isArray(values) || values.some((value) => typeof value !== 'string'
+        || !SAFE_INVENTORY_REFERENCE.test(value) || value.includes('://')
+        || /(secret|password|credential|access[-_]?key|token)/i.test(value))
+        || new Set(values).size !== values.length) fail(field + ' contains invalid or duplicate references');
+      return [...values].sort();
+    };
+    const accounts = normalizeRefs(attestation.account_references, 'provider-scope account_references');
+    const projects = normalizeRefs(attestation.project_references, 'provider-scope project_references');
+    const regions = normalizeRefs(attestation.region_references, 'provider-scope region_references');
+    for (const [values, global, covered, name] of [
+      [accounts, normalizedScope.account_references, coveredAccounts, 'account'],
+      [projects, normalizedScope.project_references, coveredProjects, 'project'],
+      [regions, normalizedScope.region_references, coveredRegions, 'region'],
+    ]) {
+      for (const value of values) {
+        if (!global.includes(value) || covered.has(value)) fail('provider-scope ' + name + ' coverage is outside or duplicates the declared scope');
+        covered.add(value);
+      }
+    }
+    const providerScopeSha = createHash('sha256').update(JSON.stringify({
+      provider_reference: attestation.provider_reference,
+      account_references: accounts, project_references: projects, region_references: regions,
+    }), 'utf8').digest('hex');
+    if (attestation.provider_scope_sha256 !== providerScopeSha) fail('provider-scope digest does not match its canonical scope');
+    const runs = normalizeRefs(attestation.source_collection_run_references, 'source_collection_run_references');
+    if (JSON.stringify(runs) !== JSON.stringify(sourceRuns)) fail('provider audit attestation must bind all seven source collection runs');
+
+    const artifacts = [
+      ['identity', attestation.identity_artifact_reference, attestation.identity_artifact_sha256, attestation.identity_artifact_size_bytes],
+      ['permission', attestation.permission_artifact_reference, attestation.permission_artifact_sha256, attestation.permission_artifact_size_bytes],
+      ['enumeration', attestation.enumeration_artifact_reference, attestation.enumeration_artifact_sha256, attestation.enumeration_artifact_size_bytes],
+      ['audit', attestation.audit_artifact_reference, attestation.audit_artifact_sha256, attestation.audit_artifact_size_bytes],
+    ];
+    for (const [kind, reference, sha, size] of artifacts) {
+      if (typeof reference !== 'string' || !SAFE_ARTIFACT_REFERENCE.test(reference)
+        || /(secret|password|credential|access[-_]?key|token)/i.test(reference)
+        || reference === body.evidence_reference || providerArtifacts.has(reference)
+        || typeof sha !== 'string' || !SHA256.test(sha)
+        || !Number.isSafeInteger(size) || size < 1 || size > MAX_PAGINATION_PROOF_ARTIFACT_BYTES) {
+        fail('provider-scope ' + kind + ' artifact identity, digest or size is invalid');
+      }
+      providerArtifacts.add(reference);
+    }
+    const attestedAt = validTime(attestation.attested_at);
+    if (attestedAt === null || attestedAt < generatedAt - MAX_SOURCE_COMPLETION_AGE_MS
+      || attestedAt > generatedAt + 5 * 60 * 1000) {
+      fail('provider-scope attestation timestamp is stale or outside manifest generation window');
+    }
+    if (typeof attestation.attestation_key_id !== 'string' || !KEY_ID.test(attestation.attestation_key_id)
+      || typeof attestation.attestation_owner_reference !== 'string'
+      || !SAFE_INVENTORY_REFERENCE.test(attestation.attestation_owner_reference)
+      || attestation.attestation_owner_reference.includes('://')
+      || /(secret|password|credential|access[-_]?key|token)/i.test(attestation.attestation_owner_reference)
+      || typeof attestation.attestation_signature !== 'string' || !SIGNATURE.test(attestation.attestation_signature)) {
+      fail('provider-scope attestation signing metadata is invalid');
+    }
+    const trustedScopeKey = scopeTrustedKeys.get(attestation.attestation_key_id);
+    if (!trustedScopeKey || trustedScopeKey.ownerReference !== attestation.attestation_owner_reference
+      || !trustedScopeKey.providerReferences.includes(attestation.provider_reference)) {
+      fail('provider-scope signer is not independently trusted for ' + attestation.provider_reference);
+    }
+    const scopeSignature = Buffer.from(attestation.attestation_signature, 'base64url');
+    if (scopeSignature.length !== 64 || scopeSignature.toString('base64url') !== attestation.attestation_signature) {
+      fail('provider-scope attestation signature is not canonical');
+    }
+    const claims = JSON.stringify({
+      schema: 'factoryos.external-store-inventory-provider-scope-attestation/v1',
+      attestationKeyId: attestation.attestation_key_id,
+      attestationOwnerReference: attestation.attestation_owner_reference,
+      tenantId: tenantId.toLowerCase(),
+      categoryCode: body.category_code,
+      manifestId: manifest.manifest_id.toLowerCase(),
+      scopeSha256: scopeDigest,
+      providerReference: attestation.provider_reference,
+      principalReference: attestation.principal_reference,
+      principalType: attestation.principal_type,
+      sessionReference: attestation.session_reference,
+      accountReferences: accounts,
+      projectReferences: projects,
+      regionReferences: regions,
+      providerScopeSha256: attestation.provider_scope_sha256,
+      identityArtifactReference: attestation.identity_artifact_reference,
+      identityArtifactSha256: attestation.identity_artifact_sha256,
+      identityArtifactSizeBytes: attestation.identity_artifact_size_bytes,
+      permissionArtifactReference: attestation.permission_artifact_reference,
+      permissionArtifactSha256: attestation.permission_artifact_sha256,
+      permissionArtifactSizeBytes: attestation.permission_artifact_size_bytes,
+      enumerationArtifactReference: attestation.enumeration_artifact_reference,
+      enumerationArtifactSha256: attestation.enumeration_artifact_sha256,
+      enumerationArtifactSizeBytes: attestation.enumeration_artifact_size_bytes,
+      auditArtifactReference: attestation.audit_artifact_reference,
+      auditArtifactSha256: attestation.audit_artifact_sha256,
+      auditArtifactSizeBytes: attestation.audit_artifact_size_bytes,
+      sourceCollectionRunReferences: runs,
+      attestedAt: attestation.attested_at,
+    });
+    if (!verify(null, Buffer.from(claims, 'utf8'), createPublicKey(trustedScopeKey.publicKeyPem), scopeSignature)) {
+      fail('provider-scope attestation signature does not match its claims');
+    }
+  }
+  if (JSON.stringify([...coveredProviders].sort()) !== JSON.stringify(normalizedScope.provider_references)
+    || JSON.stringify([...coveredAccounts].sort()) !== JSON.stringify(normalizedScope.account_references)
+    || JSON.stringify([...coveredProjects].sort()) !== JSON.stringify(normalizedScope.project_references)
+    || JSON.stringify([...coveredRegions].sort()) !== JSON.stringify(normalizedScope.region_references)) {
+    fail('independent provider-scope attestations do not cover the complete declared provider/account/project/region scope');
+  }
 }
 
 function usage() {

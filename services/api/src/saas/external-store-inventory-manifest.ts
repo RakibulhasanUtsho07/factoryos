@@ -1,8 +1,13 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { ServiceUnavailableException } from '@nestjs/common';
 import { validateExternalStoreInventoryPaginationProof } from './external-store-inventory-pagination-proof';
+import {
+  validateExternalInventoryProviderScopeAttestations,
+  verifyExternalInventoryProviderScopeArtifacts,
+  type ExternalInventoryProviderScopeAttestation,
+} from './external-store-inventory-provider-scope-attestation';
 
-export const EXTERNAL_STORE_INVENTORY_MANIFEST_SCHEMA = 'factoryos.external-store-inventory/v4';
+export const EXTERNAL_STORE_INVENTORY_MANIFEST_SCHEMA = 'factoryos.external-store-inventory/v5';
 export const EXTERNAL_STORE_INVENTORY_SOURCE_RECEIPT_SCHEMA = 'factoryos.external-store-inventory-source-receipt/v3';
 
 export const REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS = [
@@ -66,7 +71,11 @@ export interface ExternalStoreInventoryManifest {
   manifest_id: string;
   tenant_id: string;
   category_code: string;
+  generated_at: string;
+  scope: ExternalStoreInventoryScope;
+  scope_sha256: string;
   sources: ExternalStoreInventorySourceReceipt[];
+  provider_scope_attestations: ExternalInventoryProviderScopeAttestation[];
 }
 
 export interface ExternalStoreInventorySourceArtifactReader {
@@ -396,6 +405,7 @@ export function validateExternalStoreInventoryManifest(
     if (!sources.has(sourceKind)) throw new Error('required external-store discovery source is missing: ' + sourceKind);
   }
 
+  validateExternalInventoryProviderScopeAttestations(manifest, now);
   return manifest as unknown as ExternalStoreInventoryManifest;
 }
 
@@ -442,4 +452,11 @@ export async function verifyExternalStoreInventorySourceArtifacts(
     if (!resultBytes || !proofBytes) throw new Error('source pagination proof read-back is incomplete');
     validateExternalStoreInventoryPaginationProof(proofBytes, resultBytes, source, context);
   }
+  await verifyExternalInventoryProviderScopeArtifacts(
+    manifest.provider_scope_attestations,
+    manifest,
+    reader,
+    seen,
+    manifestArtifactReference,
+  );
 }

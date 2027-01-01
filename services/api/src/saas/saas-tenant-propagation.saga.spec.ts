@@ -16,6 +16,16 @@ import {
 import {
   EXTERNAL_STORE_INVENTORY_PAGINATION_PROOF_SCHEMA, externalInventoryInitialCursorDigest,
 } from './external-store-inventory-pagination-proof';
+import {
+  canonicalizeExternalInventoryProviderScopeAttestation,
+  digestExternalInventoryProviderScope,
+  EXTERNAL_INVENTORY_PROVIDER_AUDIT_SCHEMA,
+  EXTERNAL_INVENTORY_PROVIDER_IDENTITY_SCHEMA,
+  EXTERNAL_INVENTORY_PROVIDER_SCOPE_ATTESTATION_SCHEMA,
+  EXTERNAL_INVENTORY_READ_ONLY_PERMISSION_SCHEMA,
+  EXTERNAL_INVENTORY_SCOPE_ENUMERATION_SCHEMA,
+  type ExternalInventoryProviderScopeAttestation,
+} from './external-store-inventory-provider-scope-attestation';
 import { canonicalizeBackupCopyClassEvidenceAttestation, type BackupCopyClassEvidenceAttestationPayload,
   canonicalizeExternalCopyCoverageEvidenceAttestation, type ExternalCopyCoverageEvidenceAttestationPayload } from './backup-copy-class-evidence-attestation';
 import { canonicalizePostgresqlWalPitrSourceReceipt, POSTGRESQL_WAL_PITR_INVENTORY_SCHEMA,
@@ -29,6 +39,15 @@ const postgresExecutor = '16010000-0000-4000-8000-000000000003';
 const propagationExecutor = '16010000-0000-4000-8000-000000000004';
 let independentAttestor = '16010000-0000-4000-8000-000000000005';
 const priorInventorySourceTrust = process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON;
+const priorProviderScopeTrust = process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
+const providerScopeKeyPair = generateKeyPairSync('ed25519');
+const providerScopeKeyId = 'scope-attester.aws.ci';
+const providerScopeOwner = 'owner.scope-attester.aws.ci';
+const providerScopeTrust = JSON.stringify([{
+  keyId: providerScopeKeyId, ownerReference: providerScopeOwner,
+  providerReferences: ['provider.ci.account'],
+  publicKeyPem: providerScopeKeyPair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+}]);
 const priorPostgresqlWalPitrSourceTrust = process.env.FACTORYOS_POSTGRESQL_WAL_PITR_SOURCE_TRUSTED_KEYS_JSON;
 const postgresqlWalPitrCollectorKeys = new Map(REQUIRED_POSTGRESQL_WAL_PITR_SOURCES.map((sourceKind) => {
   const pair = generateKeyPairSync('ed25519');
@@ -56,6 +75,7 @@ const inventorySourceTrust = JSON.stringify([...inventoryCollectorKeys.entries()
   publicKeyPem: key.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
 })));
 process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON = inventorySourceTrust;
+process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = providerScopeTrust;
 
 function createExternalInventoryManifest(tenantId: string, categoryCode: string) {
   const now = new Date().toISOString();
@@ -134,6 +154,120 @@ function createExternalInventoryManifest(tenantId: string, categoryCode: string)
     chmodSync(paginationProofPath, 0o444);
     return receipt;
   });
+
+  const providerReference = scope.provider_references[0]!;
+  const accountReferences = [...scope.account_references];
+  const projectReferences = [...scope.project_references];
+  const regionReferences = [...scope.region_references];
+  const providerScopeSha256 = digestExternalInventoryProviderScope({
+    provider_reference: providerReference, account_references: accountReferences,
+    project_references: projectReferences, region_references: regionReferences,
+  });
+  const scopeSuffix = manifestId.replaceAll('-', '');
+  const identityBytes = Buffer.from(JSON.stringify({
+    schema: EXTERNAL_INVENTORY_PROVIDER_IDENTITY_SCHEMA,
+    provider_reference: providerReference,
+    principal_reference: 'principal.ci.readonly',
+    principal_type: 'WORKLOAD_IDENTITY',
+    session_reference: 'session.ci.external-inventory',
+    identity_verified: true,
+    provider_request_reference: 'provider-request.identity.' + scopeSuffix,
+    observed_at: now,
+  }), 'utf8');
+  const permissionBytes = Buffer.from(JSON.stringify({
+    schema: EXTERNAL_INVENTORY_READ_ONLY_PERMISSION_SCHEMA,
+    provider_reference: providerReference,
+    principal_reference: 'principal.ci.readonly',
+    evaluator_reference: providerScopeOwner,
+    evaluated_scope_sha256: providerScopeSha256,
+    evaluation_complete: true,
+    decision: 'READ_ONLY',
+    effective_read_action_count: 7,
+    effective_write_actions: [],
+    wildcard_write_grants: [],
+    unresolved_permission_edges: [],
+    policy_snapshot_sha256: createHash('sha256').update('provider-scope-ci-policy-snapshot').digest('hex'),
+    evaluated_at: now,
+  }), 'utf8');
+  const enumerationBytes = Buffer.from(JSON.stringify({
+    schema: EXTERNAL_INVENTORY_SCOPE_ENUMERATION_SCHEMA,
+    provider_reference: providerReference,
+    enumeration_complete: true,
+    pagination_exhausted: true,
+    pages_fetched: 1,
+    account_references: accountReferences,
+    project_references: projectReferences,
+    region_references: regionReferences,
+    resource_count: accountReferences.length + projectReferences.length + regionReferences.length,
+    enumerator_reference: 'enumerator.provider.ci',
+    observed_at: now,
+  }), 'utf8');
+  const auditEvents = sources.map((source) => ({
+    collection_run_reference: source.collection_run_reference,
+    request_reference: 'provider-request.' + source.source_kind.toLowerCase() + '.' + scopeSuffix,
+    operation: 'LIST',
+  }));
+  const auditBytes = Buffer.from(JSON.stringify({
+    schema: EXTERNAL_INVENTORY_PROVIDER_AUDIT_SCHEMA,
+    provider_reference: providerReference,
+    principal_reference: 'principal.ci.readonly',
+    audit_coverage_complete: true,
+    audit_source_reference: 'provider-audit.ci.native-export',
+    coverage_start_utc: new Date(Date.parse(now) - 60_000).toISOString(),
+    coverage_end_utc: new Date(Date.parse(now) + 60_000).toISOString(),
+    events: auditEvents,
+    event_count: auditEvents.length,
+    write_event_count: 0,
+  }), 'utf8');
+  chmodSync(backupEvidenceRoot, 0o755);
+  const providerArtifactRefs = {
+    identity_artifact_reference: 'evidence.provider.identity.' + scopeSuffix,
+    permission_artifact_reference: 'evidence.provider.permissions.' + scopeSuffix,
+    enumeration_artifact_reference: 'evidence.provider.enumeration.' + scopeSuffix,
+    audit_artifact_reference: 'evidence.provider.audit.' + scopeSuffix,
+  };
+  const providerArtifactBytes = {
+    identity_artifact_reference: identityBytes,
+    permission_artifact_reference: permissionBytes,
+    enumeration_artifact_reference: enumerationBytes,
+    audit_artifact_reference: auditBytes,
+  };
+  for (const [field, bytes] of Object.entries(providerArtifactBytes)) {
+    const path = join(backupEvidenceRoot, providerArtifactRefs[field as keyof typeof providerArtifactRefs]);
+    writeFileSync(path, bytes, { mode: 0o444 });
+    chmodSync(path, 0o444);
+  }
+  const providerScopeAttestation: ExternalInventoryProviderScopeAttestation = {
+    schema: EXTERNAL_INVENTORY_PROVIDER_SCOPE_ATTESTATION_SCHEMA,
+    provider_reference: providerReference,
+    principal_reference: 'principal.ci.readonly',
+    principal_type: 'WORKLOAD_IDENTITY',
+    session_reference: 'session.ci.external-inventory',
+    account_references: accountReferences,
+    project_references: projectReferences,
+    region_references: regionReferences,
+    provider_scope_sha256: providerScopeSha256,
+    ...providerArtifactRefs,
+    identity_artifact_sha256: createHash('sha256').update(identityBytes).digest('hex'),
+    identity_artifact_size_bytes: identityBytes.length,
+    permission_artifact_sha256: createHash('sha256').update(permissionBytes).digest('hex'),
+    permission_artifact_size_bytes: permissionBytes.length,
+    enumeration_artifact_sha256: createHash('sha256').update(enumerationBytes).digest('hex'),
+    enumeration_artifact_size_bytes: enumerationBytes.length,
+    audit_artifact_sha256: createHash('sha256').update(auditBytes).digest('hex'),
+    audit_artifact_size_bytes: auditBytes.length,
+    source_collection_run_references: sources.map((source) => source.collection_run_reference).sort(),
+    attested_at: now,
+    attestation_key_id: providerScopeKeyId,
+    attestation_owner_reference: providerScopeOwner,
+    attestation_signature: '',
+  };
+  providerScopeAttestation.attestation_signature = sign(null, Buffer.from(
+    canonicalizeExternalInventoryProviderScopeAttestation(providerScopeAttestation, {
+      tenantId, categoryCode, manifestId, scopeSha256,
+    }), 'utf8',
+  ), providerScopeKeyPair.privateKey).toString('base64url');
+
   return {
     schema: EXTERNAL_STORE_INVENTORY_MANIFEST_SCHEMA,
     manifest_id: manifestId,
@@ -146,6 +280,7 @@ function createExternalInventoryManifest(tenantId: string, categoryCode: string)
     unclassified_store_count: 0,
     discovered_store_kinds: ['OBJECT_STORAGE', 'CACHE', 'SEARCH_INDEX', 'VECTOR_STORE', 'LEARNING_ARTIFACT', 'EXTERNAL_PROVIDER', 'REPLICA', 'BACKUP'],
     sources,
+    provider_scope_attestations: [providerScopeAttestation],
   };
 }
 const { publicKey: backupEvidencePublicKey, privateKey: backupEvidencePrivateKey } = generateKeyPairSync('ed25519');
@@ -166,6 +301,8 @@ process.on('exit', () => {
   else process.env.FACTORYOS_BACKUP_COPY_EVIDENCE_ROOT_DIR = priorBackupEvidenceRoot;
   if (priorInventorySourceTrust === undefined) delete process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON;
   else process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON = priorInventorySourceTrust;
+  if (priorProviderScopeTrust === undefined) delete process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
+  else process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = priorProviderScopeTrust;
   if (priorPostgresqlWalPitrSourceTrust === undefined) delete process.env.FACTORYOS_POSTGRESQL_WAL_PITR_SOURCE_TRUSTED_KEYS_JSON;
   else process.env.FACTORYOS_POSTGRESQL_WAL_PITR_SOURCE_TRUSTED_KEYS_JSON = priorPostgresqlWalPitrSourceTrust;
   rmSync(backupEvidenceRoot, { recursive: true, force: true });
@@ -714,6 +851,48 @@ describe('SaasTenantPropagationService external saga', () => {
     await expect(service.propagateErasure(tenant, propagationExecutor, requestId, {
       expected_version: 4, reason: 'Raw collector result artifacts must remain byte-identical to their signed digest',
       idempotency_key: 'external-propagation-source-result-artifact-tamper',
+    })).rejects.toThrow('UNCLASSIFIED_EXTERNAL_STORE coverage lacks a complete, current, scope-bound external inventory manifest');
+    expect(adapterMocks.every((adapter) => adapter.prepare.mock.calls.length === 0)).toBe(true);
+    expect(adapterMocks.every((adapter) => adapter.erase.mock.calls.length === 0)).toBe(true);
+  });
+
+  it('blocks propagation when independently attested provider read-only permission evidence changes after signing', async () => {
+    const sentinel = externalCopyCoverageRows.find((row) => row.store_kind === UNCLASSIFIED_EXTERNAL_STORE_KIND);
+    if (!sentinel) throw new Error('Unclassified external-store coverage fixture is missing');
+    const manifestPath = join(backupEvidenceRoot, String(sentinel.evidence_reference));
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+      provider_scope_attestations: Array<{ permission_artifact_reference: string }>;
+    };
+    const permissionPath = join(backupEvidenceRoot, manifest.provider_scope_attestations[0]!.permission_artifact_reference);
+    const altered = Buffer.from(JSON.stringify({
+      schema: EXTERNAL_INVENTORY_READ_ONLY_PERMISSION_SCHEMA,
+      provider_reference: 'provider.ci.account',
+      principal_reference: 'principal.ci.readonly',
+      evaluator_reference: providerScopeOwner,
+      evaluated_scope_sha256: digestExternalInventoryProviderScope({
+        provider_reference: 'provider.ci.account',
+        account_references: ['account.ci.tenant'],
+        project_references: ['project.ci.factoryos'],
+        region_references: ['region.ci.primary'],
+      }),
+      evaluation_complete: true,
+      decision: 'READ_ONLY',
+      effective_read_action_count: 7,
+      effective_write_actions: ['s3:PutObject'],
+      wildcard_write_grants: [],
+      unresolved_permission_edges: [],
+      policy_snapshot_sha256: createHash('sha256').update('tampered-policy-snapshot').digest('hex'),
+      evaluated_at: new Date().toISOString(),
+    }), 'utf8');
+    chmodSync(backupEvidenceRoot, 0o755);
+    chmodSync(permissionPath, 0o644);
+    writeFileSync(permissionPath, altered, { mode: 0o644 });
+    chmodSync(permissionPath, 0o444);
+    chmodSync(backupEvidenceRoot, 0o555);
+
+    await expect(service.propagateErasure(tenant, propagationExecutor, requestId, {
+      expected_version: 4, reason: 'Provider permission evidence must remain identical to its independent signed attestation',
+      idempotency_key: 'external-propagation-provider-permission-evidence-tamper',
     })).rejects.toThrow('UNCLASSIFIED_EXTERNAL_STORE coverage lacks a complete, current, scope-bound external inventory manifest');
     expect(adapterMocks.every((adapter) => adapter.prepare.mock.calls.length === 0)).toBe(true);
     expect(adapterMocks.every((adapter) => adapter.erase.mock.calls.length === 0)).toBe(true);

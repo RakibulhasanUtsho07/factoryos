@@ -92,21 +92,169 @@ function completeInventoryEvidence(categoryCode = 'BUSINESS_DATA') {
     ).toString('base64url');
     return receipt;
   });
+
+  const providerReference = scope.provider_references[0];
+  const accountReferences = [...scope.account_references].sort();
+  const projectReferences = [...scope.project_references].sort();
+  const regionReferences = [...scope.region_references].sort();
+  const providerScopeSha256 = createHash('sha256').update(JSON.stringify({
+    provider_reference: providerReference,
+    account_references: accountReferences,
+    project_references: projectReferences,
+    region_references: regionReferences,
+  }), 'utf8').digest('hex');
+  const { publicKey: scopePublicKey, privateKey: scopePrivateKey } = generateKeyPairSync('ed25519');
+  const scopeKeyId = 'scope-attester.aws.v1';
+  const scopeOwnerReference = 'owner.scope-attester.aws';
+  const sourceRuns = sources.map((source) => source.collection_run_reference).sort();
+  const identityBytes = Buffer.from(JSON.stringify({
+    schema: 'factoryos.external-inventory-provider-identity-observation/v1',
+    provider_reference: providerReference,
+    principal_reference: 'principal.aws.inventory-reader',
+    principal_type: 'FEDERATED_ROLE',
+    session_reference: 'session.inventory.reader.v1',
+    identity_verified: true,
+    provider_request_reference: 'provider-request.identity.v1',
+    observed_at: now,
+  }), 'utf8');
+  const permissionBytes = Buffer.from(JSON.stringify({
+    schema: 'factoryos.external-inventory-read-only-permission-evaluation/v1',
+    provider_reference: providerReference,
+    principal_reference: 'principal.aws.inventory-reader',
+    evaluator_reference: scopeOwnerReference,
+    evaluated_scope_sha256: providerScopeSha256,
+    evaluation_complete: true,
+    decision: 'READ_ONLY',
+    effective_read_action_count: 7,
+    effective_write_actions: [],
+    wildcard_write_grants: [],
+    unresolved_permission_edges: [],
+    policy_snapshot_sha256: createHash('sha256').update('synthetic-effective-policy-snapshot').digest('hex'),
+    evaluated_at: now,
+  }), 'utf8');
+  const enumerationBytes = Buffer.from(JSON.stringify({
+    schema: 'factoryos.external-inventory-provider-scope-enumeration/v1',
+    provider_reference: providerReference,
+    enumeration_complete: true,
+    pagination_exhausted: true,
+    pages_fetched: 1,
+    account_references: accountReferences,
+    project_references: projectReferences,
+    region_references: regionReferences,
+    resource_count: accountReferences.length + projectReferences.length + regionReferences.length,
+    enumerator_reference: 'enumerator.aws.control-plane',
+    observed_at: now,
+  }), 'utf8');
+  const auditEvents = sources.map((source) => ({
+    collection_run_reference: source.collection_run_reference,
+    request_reference: 'cloudtrail.request.' + source.source_kind.toLowerCase(),
+    operation: 'LIST',
+  }));
+  const auditBytes = Buffer.from(JSON.stringify({
+    schema: 'factoryos.external-inventory-provider-audit-evidence/v1',
+    provider_reference: providerReference,
+    principal_reference: 'principal.aws.inventory-reader',
+    audit_coverage_complete: true,
+    audit_source_reference: 'cloudtrail.export.aws-account-001',
+    coverage_start_utc: new Date(Date.parse(now) - 60_000).toISOString(),
+    coverage_end_utc: new Date(Date.parse(now) + 60_000).toISOString(),
+    events: auditEvents,
+    event_count: auditEvents.length,
+    write_event_count: 0,
+  }), 'utf8');
+  const scopeArtifacts = {
+    identity_artifact_reference: 'artifact.scope.identity.v1',
+    permission_artifact_reference: 'artifact.scope.permissions.v1',
+    enumeration_artifact_reference: 'artifact.scope.enumeration.v1',
+    audit_artifact_reference: 'artifact.scope.audit.v1',
+  };
+  const artifactBytes = {
+    identity: identityBytes,
+    permission: permissionBytes,
+    enumeration: enumerationBytes,
+    audit: auditBytes,
+  };
+  const scopeAttestation = {
+    schema: 'factoryos.external-store-inventory-provider-scope-attestation/v1',
+    provider_reference: providerReference,
+    principal_reference: 'principal.aws.inventory-reader',
+    principal_type: 'FEDERATED_ROLE',
+    session_reference: 'session.inventory.reader.v1',
+    account_references: accountReferences,
+    project_references: projectReferences,
+    region_references: regionReferences,
+    provider_scope_sha256: providerScopeSha256,
+    ...scopeArtifacts,
+    identity_artifact_sha256: createHash('sha256').update(identityBytes).digest('hex'),
+    identity_artifact_size_bytes: identityBytes.length,
+    permission_artifact_sha256: createHash('sha256').update(permissionBytes).digest('hex'),
+    permission_artifact_size_bytes: permissionBytes.length,
+    enumeration_artifact_sha256: createHash('sha256').update(enumerationBytes).digest('hex'),
+    enumeration_artifact_size_bytes: enumerationBytes.length,
+    audit_artifact_sha256: createHash('sha256').update(auditBytes).digest('hex'),
+    audit_artifact_size_bytes: auditBytes.length,
+    source_collection_run_references: sourceRuns,
+    attested_at: now,
+    attestation_key_id: scopeKeyId,
+    attestation_owner_reference: scopeOwnerReference,
+  };
+  const scopeClaims = JSON.stringify({
+    schema: 'factoryos.external-store-inventory-provider-scope-attestation/v1',
+    attestationKeyId: scopeKeyId,
+    attestationOwnerReference: scopeOwnerReference,
+    tenantId: tenantId.toLowerCase(),
+    categoryCode,
+    manifestId: manifestId.toLowerCase(),
+    scopeSha256,
+    providerReference,
+    principalReference: scopeAttestation.principal_reference,
+    principalType: scopeAttestation.principal_type,
+    sessionReference: scopeAttestation.session_reference,
+    accountReferences,
+    projectReferences,
+    regionReferences,
+    providerScopeSha256,
+    identityArtifactReference: scopeArtifacts.identity_artifact_reference,
+    identityArtifactSha256: scopeAttestation.identity_artifact_sha256,
+    identityArtifactSizeBytes: scopeAttestation.identity_artifact_size_bytes,
+    permissionArtifactReference: scopeArtifacts.permission_artifact_reference,
+    permissionArtifactSha256: scopeAttestation.permission_artifact_sha256,
+    permissionArtifactSizeBytes: scopeAttestation.permission_artifact_size_bytes,
+    enumerationArtifactReference: scopeArtifacts.enumeration_artifact_reference,
+    enumerationArtifactSha256: scopeAttestation.enumeration_artifact_sha256,
+    enumerationArtifactSizeBytes: scopeAttestation.enumeration_artifact_size_bytes,
+    auditArtifactReference: scopeArtifacts.audit_artifact_reference,
+    auditArtifactSha256: scopeAttestation.audit_artifact_sha256,
+    auditArtifactSizeBytes: scopeAttestation.audit_artifact_size_bytes,
+    sourceCollectionRunReferences: sourceRuns,
+    attestedAt: now,
+  });
+  scopeAttestation.attestation_signature = sign(null, Buffer.from(scopeClaims, 'utf8'), scopePrivateKey).toString('base64url');
+
+  const manifest = {
+    schema: 'factoryos.external-store-inventory/v5',
+    manifest_id: manifestId,
+    tenant_id: tenantId,
+    category_code: categoryCode,
+    generated_at: now,
+    scope,
+    scope_sha256: scopeSha256,
+    inventory_complete: true,
+    unclassified_store_count: 0,
+    discovered_store_kinds: ['OBJECT_STORAGE', 'CACHE', 'BACKUP'],
+    sources,
+    provider_scope_attestations: [scopeAttestation],
+  };
   return {
-    bytes: Buffer.from(JSON.stringify({
-      schema: 'factoryos.external-store-inventory/v4',
-      manifest_id: manifestId,
-      tenant_id: tenantId,
-      category_code: categoryCode,
-      generated_at: now,
-      scope,
-      scope_sha256: scopeSha256,
-      inventory_complete: true,
-      unclassified_store_count: 0,
-      discovered_store_kinds: ['OBJECT_STORAGE', 'CACHE', 'BACKUP'],
-      sources,
-    }), 'utf8'),
+    bytes: Buffer.from(JSON.stringify(manifest), 'utf8'),
     trustJson: JSON.stringify(trustedKeys),
+    scopeTrustJson: JSON.stringify([{
+      keyId: scopeKeyId,
+      ownerReference: scopeOwnerReference,
+      providerReferences: [providerReference],
+      publicKeyPem: scopePublicKey.export({ type: 'spki', format: 'pem' }).toString(),
+    }]),
+    scopeArtifactBytes: artifactBytes,
   };
 }
 
@@ -214,6 +362,7 @@ test('external coverage signer rejects unknown store kinds and path-like evidenc
 test('external coverage signer allows only fail-closed dispositions for an unclassified external store', () => {
   const directory = mkdtempSync(join(tmpdir(), 'factoryos-external-copy-attestation-unclassified-'));
   const priorSourceTrust = process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON;
+  const priorScopeTrust = process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
   try {
     const { privateKey } = generateKeyPairSync('ed25519');
     const keyPath = join(directory, 'owner-private.pem');
@@ -255,6 +404,7 @@ test('external coverage signer allows only fail-closed dispositions for an uncla
 
     const completeEvidence = completeInventoryEvidence();
     process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON = completeEvidence.trustJson;
+    process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = completeEvidence.scopeTrustJson;
     const staleSourceManifest = JSON.parse(completeEvidence.bytes.toString('utf8'));
     staleSourceManifest.sources[0].started_at = new Date(Date.now() - 26 * 60 * 60 * 1000).toISOString();
     staleSourceManifest.sources[0].completed_at = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
@@ -298,6 +448,15 @@ test('external coverage signer allows only fail-closed dispositions for an uncla
     assert.match(result.stderr, /independent source receipt trust is not configured/);
 
     process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON = completeEvidence.trustJson;
+    delete process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
+    result = spawnSync(process.execPath, [
+      script, '--payload', payloadPath, '--evidence-file', evidencePath,
+      '--private-key-file', keyPath, '--tenant-id', tenantId,
+    ], { encoding: 'utf8' });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /independent provider-scope attester trust is not configured/);
+
+    process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = completeEvidence.scopeTrustJson;
     result = spawnSync(process.execPath, [
       script, '--payload', payloadPath, '--evidence-file', evidencePath,
       '--private-key-file', keyPath, '--tenant-id', tenantId,
@@ -307,6 +466,8 @@ test('external coverage signer allows only fail-closed dispositions for an uncla
   } finally {
     if (priorSourceTrust === undefined) delete process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON;
     else process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON = priorSourceTrust;
+    if (priorScopeTrust === undefined) delete process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
+    else process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = priorScopeTrust;
     rmSync(directory, { recursive: true, force: true });
   }
 });
