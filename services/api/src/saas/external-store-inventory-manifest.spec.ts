@@ -474,36 +474,42 @@ describe('external-store inventory manifest', () => {
       readVerifiedArtifact: jest.fn(async (reference: string) => {
         seen.push(reference);
         const source = validated.sources.find((item) => item.result_artifact_reference === reference
-          || item.pagination_proof_reference === reference)!;
-        const resultBytes = Buffer.from(source.source_kind, 'utf8');
-        const proofBytes = Buffer.from(JSON.stringify({
-          schema: 'factoryos.external-store-inventory-pagination-proof/v1',
-          tenant_id: tenant,
-          category_code: 'BUSINESS_DATA',
-          manifest_id: manifestId,
-          source_kind: source.source_kind,
-          source_reference: source.source_reference,
-          collection_run_reference: source.collection_run_reference,
-          scope_sha256: source.scope_sha256,
-          query_sha256: source.query_sha256,
-          result_artifact_reference: source.result_artifact_reference,
-          result_sha256: source.result_sha256,
-          result_size_bytes: source.result_artifact_size_bytes,
-          pagination_exhausted: true,
-          total_pages: source.pages_fetched,
-          total_items: source.item_count,
-          pages: [{
-            page_number: 1,
-            request_cursor_sha256: createHash('sha256')
-              .update('factoryos.external-store-inventory.pagination.initial-cursor.v1').digest('hex'),
-            next_cursor_sha256: null,
-            response_offset_bytes: 0,
-            response_size_bytes: resultBytes.length,
-            response_sha256: createHash('sha256').update(resultBytes).digest('hex'),
-            item_count: source.item_count,
-          }],
-        }), 'utf8');
-        const bytes = reference === source.result_artifact_reference ? resultBytes : proofBytes;
+          || item.pagination_proof_reference === reference);
+        let bytes: Buffer | undefined;
+        if (source) {
+          const resultBytes = Buffer.from(source.source_kind, 'utf8');
+          const proofBytes = Buffer.from(JSON.stringify({
+            schema: 'factoryos.external-store-inventory-pagination-proof/v1',
+            tenant_id: tenant,
+            category_code: 'BUSINESS_DATA',
+            manifest_id: manifestId,
+            source_kind: source.source_kind,
+            source_reference: source.source_reference,
+            collection_run_reference: source.collection_run_reference,
+            scope_sha256: source.scope_sha256,
+            query_sha256: source.query_sha256,
+            result_artifact_reference: source.result_artifact_reference,
+            result_sha256: source.result_sha256,
+            result_size_bytes: source.result_artifact_size_bytes,
+            pagination_exhausted: true,
+            total_pages: source.pages_fetched,
+            total_items: source.item_count,
+            pages: [{
+              page_number: 1,
+              request_cursor_sha256: createHash('sha256')
+                .update('factoryos.external-store-inventory.pagination.initial-cursor.v1').digest('hex'),
+              next_cursor_sha256: null,
+              response_offset_bytes: 0,
+              response_size_bytes: resultBytes.length,
+              response_sha256: createHash('sha256').update(resultBytes).digest('hex'),
+              item_count: source.item_count,
+            }],
+          }), 'utf8');
+          bytes = reference === source.result_artifact_reference ? resultBytes : proofBytes;
+        } else {
+          bytes = providerScopeArtifacts.get(reference);
+        }
+        if (!bytes) throw new Error('Unexpected artifact reference: ' + reference);
         return {
           reference,
           sha256: createHash('sha256').update(bytes).digest('hex'),
@@ -514,8 +520,8 @@ describe('external-store inventory manifest', () => {
     };
     await expect(verifyExternalStoreInventorySourceArtifacts(validated, reader, 'outer-inventory-manifest'))
       .resolves.toBeUndefined();
-    expect(reader.readVerifiedArtifact).toHaveBeenCalledTimes(REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.length * 2);
-    expect(new Set(seen).size).toBe(REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.length * 2);
+    expect(reader.readVerifiedArtifact).toHaveBeenCalledTimes(REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.length * 2 + 4);
+    expect(new Set(seen).size).toBe(REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.length * 2 + 4);
   });
 
   it('rejects changed source bytes, wrong byte counts and manifest self-reference during read-back', async () => {
