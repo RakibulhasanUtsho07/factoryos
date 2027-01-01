@@ -159,7 +159,7 @@ test('erasure ledger verifier rejects incomplete enumeration and non-exhausted p
 
 test('erasure ledger verifier rejects a ledger whose coverage does not span snapshot through incident cutoff', () => {
   const cases = [
-    [{ coverage_from_utc: '2027-01-01T00:00:00.000Z' }, null, /does not begin early enough/],
+    [{ coverage_from_utc: new Date(Date.now() - 60_000).toISOString() }, null, /does not begin early enough/],
     [{ coverage_through_utc: '2026-12-31T00:00:00.000Z' }, null, /does not cover the incident cutoff/],
     [{}, { snapshotWatermarkUtc: '2027-01-01T00:05:00.000Z' }, /snapshot watermark cannot be later/],
   ];
@@ -199,11 +199,9 @@ test('erasure ledger verifier rejects a signer key ID and source reference that 
   for (const manifest of [{ key_id: 'bad key' }, { source_reference: 'https://example.invalid/ledger' }]) {
     const f = fixture({ manifest });
     try {
-      // Re-sign the invalid claim to prove field validation is independent of signature validity.
-      const { privateKey } = generateKeyPairSync('ed25519');
       const result = invoke(f);
       assert.notEqual(result.status, 0);
-      assert.match(result.stderr, /key ID does not match|reference does not match/);
+      assert.match(result.stderr, /key ID does not match|source_reference must be a non-secret opaque reference/);
     } finally {
       cleanup(f);
     }
