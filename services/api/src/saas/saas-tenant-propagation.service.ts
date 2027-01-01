@@ -1131,13 +1131,13 @@ export class SaasTenantPropagationService {
         planned_copies: string | number; deleted_copies: string | number; residual_copies: string | number;
         manifest_digest: string; verified_manifest_digest: string | null; verification_reference: string | null;
         provider_receipt_reference: string | null; residual_manifest: unknown[] | string;
-        failure_code: string | null; residual_reason: string | null; policy_versions: Record<string, unknown> | string;
+        failure_code: string | null; policy_versions: Record<string, unknown> | string;
         max_page_size: number | null; max_batch_size: number | null; created_at: string; completed_at: string;
       }>(
         `SELECT target_id,store_kind,attempt_no,status,outcome_code,manifest_kind,resource_class,
                 adapter_version,planned_copies,deleted_copies,residual_copies,manifest_digest,
                 verified_manifest_digest,verification_reference,provider_receipt_reference,
-                residual_manifest,failure_code,residual_reason,policy_versions,max_page_size,max_batch_size,
+                residual_manifest,failure_code,policy_versions,max_page_size,max_batch_size,
                 created_at,completed_at
          FROM saas_tenant_external_propagation_receipts
          WHERE tenant_id=$1 AND request_id=$2 AND run_id=$3
@@ -1228,7 +1228,8 @@ export class SaasTenantPropagationService {
     const latestReceipts = [...latestReceiptByTarget.values()];
     const receiptByTarget = latestReceiptByTarget;
     const manifestByTarget = new Map(manifests.map((manifest) => [manifest.targetId, manifest]));
-    const targetReceiptCoverageComplete = expectedTargetIds.length === Number(run.target_count)
+    const targetReceiptCoverageComplete = new Set(expectedTargetIds).size === expectedTargetIds.length
+      && expectedTargetIds.length === Number(run.target_count)
       && latestReceipts.length === expectedTargetIds.length
       && expectedTargetIds.every((targetId) => {
         const receipt = receiptByTarget.get(targetId);
@@ -1350,10 +1351,10 @@ export class SaasTenantPropagationService {
       attempt_no: number; event_no: number; outcome_code: string;
       provider_receipt_reference: string | null; verification_reference: string | null;
       verified_manifest_digest: string | null; residual_count: string | number;
-      failure_code: string | null; residual_reason: string | null; created_at: string;
+      failure_code: string | null; created_at: string;
     }>(
       `SELECT attempt_no,event_no,outcome_code,provider_receipt_reference,verification_reference,
-              verified_manifest_digest,residual_count,failure_code,residual_reason,created_at
+              verified_manifest_digest,residual_count,failure_code,created_at
        FROM saas_tenant_external_propagation_resource_events
        WHERE tenant_id=$1 AND manifest_id=$2::uuid AND resource_id=$3::uuid
        ORDER BY attempt_no,event_no
