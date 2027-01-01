@@ -229,6 +229,7 @@ test('source receipt signer rejects writable or symlinked result artifacts and e
     writeFileSync(receiptPath, JSON.stringify(fixture()), { mode: 0o600 });
     writeFileSync(keyPath, key, { mode: 0o600 });
     const symlinkProof = paginationProof(fixture());
+    rmSync(join(directory, 'pagination-proof.json'), { force: true });
     writeFileSync(join(directory, 'pagination-proof.json'), symlinkProof, { mode: 0o400 });
     const symlinkResult = spawnSync(process.execPath, [
       script, '--receipt', receiptPath, '--result-artifact-file', linkedResultPath,
