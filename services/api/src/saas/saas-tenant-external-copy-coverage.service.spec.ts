@@ -11,11 +11,15 @@ describe('SaasTenantExternalCopyCoverageService',()=>{
  const database={query:jest.fn<(...args:unknown[])=>Promise<{rows:unknown[]}>>(),transaction:jest.fn<(...args:unknown[])=>Promise<unknown>>()};
  const iam={authorize:jest.fn<(...args:unknown[])=>Promise<void>>()};
  const audit={recordWithClient:jest.fn<(...args:unknown[])=>Promise<string>>()};
- const evidenceReader={verifyArtifact:jest.fn<(...args:unknown[])=>Promise<{reference:string;sha256:string;sizeBytes:number}>>()};
+ const evidenceReader={
+  verifyArtifact:jest.fn<(...args:unknown[])=>Promise<{reference:string;sha256:string;sizeBytes:number}>>(),
+  readVerifiedArtifact:jest.fn<(...args:unknown[])=>Promise<{reference:string;sha256:string;sizeBytes:number;bytes:Buffer}>>(),
+ };
  let service:SaasTenantExternalCopyCoverageService;
  beforeEach(()=>{
   jest.resetAllMocks();iam.authorize.mockResolvedValue(undefined);audit.recordWithClient.mockResolvedValue('audit-event');
   evidenceReader.verifyArtifact.mockImplementation(async(reference,sha256)=>({reference:String(reference),sha256:String(sha256),sizeBytes:42}));
+  evidenceReader.readVerifiedArtifact.mockImplementation(async(reference,sha256)=>({reference:String(reference),sha256:String(sha256),sizeBytes:2,bytes:Buffer.from('[]')}));
   database.transaction.mockImplementation(async(...args:unknown[])=>{
    const callback=args[0] as ((client:unknown)=>Promise<unknown>)|undefined;
    if(!callback)throw new Error('transaction callback is required');
