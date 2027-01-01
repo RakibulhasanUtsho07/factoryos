@@ -294,7 +294,7 @@ describe('external-store inventory manifest', () => {
     const base = manifest();
     const crossKindAlias = manifest({
       sources: base.sources.map((source, index) => index === 0
-        ? { ...source, pagination_proof_reference: base.sources[1]!.result_artifact_reference } : source),
+        ? { ...source, pagination_proof_reference: source.result_artifact_reference } : source),
     });
     expect(() => validateExternalStoreInventoryManifest(
       Buffer.from(JSON.stringify(crossKindAlias)), tenant, 'BUSINESS_DATA',
