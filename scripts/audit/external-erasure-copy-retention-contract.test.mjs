@@ -698,7 +698,7 @@ test('external inventory source results and pagination page chains are signed an
   assert.ok(ownerTests.includes('factoryos.external-store-inventory/v4'));
   assert.match(evidenceDoc, /re-reads all seven source result artifacts and all seven pagination-proof artifacts/);
   assert.ok(evidenceDoc.includes('factoryos.external-store-inventory-pagination-proof/v1'));
-  assert.match(evidenceDoc, /Continuation tokens themselves are never stored/);
+  assert.match(evidenceDoc, /Continuation tokens themselves must never be persisted/);
   assert.match(runbook, /revalidates the page chains/);
   assert.match(runbook, /page-chain cursor continuity/);
   assert.ok(postgresWorkflow.includes('factoryos.dr-erasure-ledger-attestation/v1'));
