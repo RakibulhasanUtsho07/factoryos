@@ -644,3 +644,42 @@ test('finance retention is backed by a registered, bounded, read-only ledger inv
   assert.match(contract, /p\.prosrc ILIKE '%RAISE EXCEPTION%'/);
   assert.match(env, /FACTORYOS_FINANCE_RETENTION_MODE=INVENTORY_ONLY/);
 });
+
+
+test('external inventory source result artifacts are independently signed and read back before erasure acceptance', async () => {
+  const manifest = await readRepoFile('services/api/src/saas/external-store-inventory-manifest.ts');
+  const manifestTests = await readRepoFile('services/api/src/saas/external-store-inventory-manifest.spec.ts');
+  const coverage = await readRepoFile('services/api/src/saas/saas-tenant-external-copy-coverage.service.ts');
+  const propagation = await readRepoFile('services/api/src/saas/saas-tenant-propagation.service.ts');
+  const collectorSigner = await readRepoFile('scripts/security/sign-external-store-inventory-source-receipt.mjs');
+  const collectorTests = await readRepoFile('scripts/security/sign-external-store-inventory-source-receipt.test.mjs');
+  const ownerSigner = await readRepoFile('scripts/security/sign-external-copy-coverage-evidence.mjs');
+  const ownerTests = await readRepoFile('scripts/security/sign-external-copy-coverage-evidence.test.mjs');
+  const evidenceDoc = await readRepoFile('docs/external-store-inventory-evidence.md');
+  const runbook = await readRepoFile(RUNBOOK);
+
+  assert.match(manifest, /factoryos\\.external-store-inventory\\/v3/);
+  assert.match(manifest, /factoryos\\.external-store-inventory-source-receipt\\/v2/);
+  assert.match(manifest, /result_artifact_reference/);
+  assert.match(manifest, /result_artifact_size_bytes/);
+  assert.match(manifest, /MAX_SOURCE_RESULT_ARTIFACT_BYTES = 16 \\* 1024 \\* 1024/);
+  assert.match(manifest, /verifyExternalStoreInventorySourceArtifacts/);
+  assert.match(manifest, /reader\\.verifyArtifact\\(reference, source\\.result_sha256\\)/);
+  assert.match(manifestTests, /independently reads every source result artifact/);
+  assert.match(manifestTests, /rejects changed source bytes, wrong byte counts and manifest self-reference/);
+  assert.match(coverage, /await verifyExternalStoreInventorySourceArtifacts/);
+  assert.match(propagation, /await verifyExternalStoreInventorySourceArtifacts/);
+  assert.match(collectorSigner, /--result-artifact-file/);
+  assert.match(collectorSigner, /result_sha256 does not match the exact persisted query-result artifact bytes/);
+  assert.match(collectorSigner, /O_NOFOLLOW/);
+  assert.match(collectorSigner, /modePolicy === 'read-only'/);
+  assert.match(collectorTests, /digest or byte count that does not match/);
+  assert.match(collectorTests, /rejects writable or symlinked result artifacts and exposed private keys/);
+  assert.match(ownerSigner, /factoryos\\.external-store-inventory\\/v3/);
+  assert.match(ownerSigner, /factoryos\\.external-store-inventory-source-receipt\\/v2/);
+  assert.match(ownerSigner, /resultArtifactSizeBytes/);
+  assert.match(ownerTests, /factoryos\\.external-store-inventory\\/v3/);
+  assert.match(evidenceDoc, /re-reads all seven source result artifacts/);
+  assert.match(evidenceDoc, /result_artifact_size_bytes/);
+  assert.match(runbook, /API re-reads all seven raw result artifacts/);
+});
