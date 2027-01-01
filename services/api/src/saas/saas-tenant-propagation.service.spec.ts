@@ -166,7 +166,7 @@ describe('SaasTenantPropagationService', () => {
   it('redacts raw source manifests and provider configuration references from propagation history', async () => {
     database.query.mockResolvedValue({ rows: [{
       run_id: '16060000-0000-4000-8000-000000000001', status: 'PARTIAL',
-      manifest_digest: null, target_count: 1, verified_targets: 0,
+      manifest_digest: null, target_count: 1, verified_targets: 1,
       planned_copies: '2', deleted_copies: '1', residual_copies: '1',
       failure_code: 'EXTERNAL_RESIDUALS_REMAIN',
       external_manifest: {
@@ -204,13 +204,13 @@ describe('SaasTenantPropagationService', () => {
   it('returns tenant/request/run-scoped target receipts and a paginated resource digest inventory', async () => {
     const run = {
       run_id: '16060000-0000-4000-8000-000000000002', request_version: 1, status: 'PARTIAL',
-      manifest_digest: null, target_count: 1, verified_targets: 0,
+      manifest_digest: null, target_count: 1, verified_targets: 1,
       planned_copies: '1', deleted_copies: '1', residual_copies: '0', failure_code: null,
-      external_manifest: { version: 2, targetIds: ['target-main'], sourceManifest: { secret: 'not-for-readback' } },
+      external_manifest: { version: 2, targetIds: ['target-main'], sourceExportDigest: sourceDigest, sourceManifest: { secret: 'not-for-readback' } },
     };
     clientQuery.mockImplementation(async (...args: unknown[]) => {
       const sql = String(args[0]);
-      if (sql.includes('FROM saas_tenant_data_erasure_requests')) return { rows: [{ status: 'PROPAGATION_PENDING', propagation_run_id: null, propagation_manifest_digest: null, propagation_verified_at: null }] };
+      if (sql.includes('FROM saas_tenant_data_erasure_requests')) return { rows: [{ status: 'PROPAGATION_PENDING', export_bundle_digest: sourceDigest, propagation_run_id: null, propagation_manifest_digest: null, propagation_verified_at: null }] };
       if (sql.includes('FROM saas_tenant_external_propagation_runs') && sql.includes('SELECT *')) return { rows: [run] };
       if (sql.includes('FROM saas_tenant_external_propagation_receipts')) return { rows: [{
         target_id: 'target-main', store_kind: 'OBJECT_STORAGE', attempt_no: 1, status: 'VERIFIED',
@@ -310,10 +310,10 @@ describe('SaasTenantPropagationService', () => {
         run_id: runId, request_version: 1, status: 'VERIFIED', manifest_digest: runDigest,
         target_count: 1, verified_targets: 1, planned_copies: '1', deleted_copies: '1',
         residual_copies: '0', failure_code: null,
-        external_manifest: { targetIds: ['target-main'] },
+        external_manifest: { targetIds: ['target-main'], sourceExportDigest: sourceDigest },
       }] };
       if (sql.includes('FROM saas_tenant_data_erasure_requests')) return { rows: [{
-        status: 'VERIFIED', propagation_run_id: runId, propagation_manifest_digest: runDigest,
+        status: 'VERIFIED', export_bundle_digest: sourceDigest, propagation_run_id: runId, propagation_manifest_digest: runDigest,
         propagation_verified_at: '2027-01-01T00:03:00Z',
       }] };
       if (sql.includes('FROM saas_tenant_external_propagation_receipts')) return { rows: [{
@@ -363,10 +363,10 @@ describe('SaasTenantPropagationService', () => {
       if (sql.includes('FROM saas_tenant_external_propagation_runs') && sql.includes('SELECT *')) return { rows: [{
         run_id: runId, request_version: 1, status: 'VERIFIED', manifest_digest: runDigest,
         target_count: 1, verified_targets: 1, planned_copies: '1', deleted_copies: '1',
-        residual_copies: '0', failure_code: null, external_manifest: { targetIds: ['target-main'] },
+        residual_copies: '0', failure_code: null, external_manifest: { targetIds: ['target-main'], sourceExportDigest: sourceDigest },
       }] };
       if (sql.includes('FROM saas_tenant_data_erasure_requests')) return { rows: [{
-        status: 'VERIFIED', propagation_run_id: runId, propagation_manifest_digest: runDigest,
+        status: 'VERIFIED', export_bundle_digest: sourceDigest, propagation_run_id: runId, propagation_manifest_digest: runDigest,
         propagation_verified_at: '2027-01-01T00:03:00Z',
       }] };
       if (sql.includes('FROM saas_tenant_external_propagation_receipts')) return { rows: [{
@@ -400,7 +400,8 @@ describe('SaasTenantPropagationService', () => {
 
     const result = await service.getPropagationRunEvidence(tenant, propagationExecutor, requestId, runId);
     expect(result.verificationSummary).toMatchObject({
-      requestStatus: 'VERIFIED', requestBoundToThisRun: true,
+      requestStatus: 'VERIFIED', sourceExportBoundToRequest: true, requestBoundToThisRun: true,
+      runVerifiedTargetCountMatches: true,
       targetReceiptCoverageComplete: true, perResourceEventCoverageComplete: true,
       runTotalsMatchLatestReceipts: true, aggregatePlannedCopies: '1',
       aggregateDeletedCopies: '1', aggregateResidualCopies: '0', wholeTenantErasureVerified: true,
