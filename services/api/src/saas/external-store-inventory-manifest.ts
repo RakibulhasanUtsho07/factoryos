@@ -19,6 +19,7 @@ const KNOWN_STORE_KINDS = new Set([
   'LEARNING_ARTIFACT', 'EXTERNAL_PROVIDER', 'REPLICA', 'BACKUP',
 ]);
 const SAFE_REFERENCE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/;
+const SAFE_ARTIFACT_REFERENCE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
 const KEY_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
 const SIGNATURE = /^[A-Za-z0-9_-]{86}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -338,7 +339,10 @@ export function validateExternalStoreInventoryManifest(
     if (typeof source.result_sha256 !== 'string' || !SHA256.test(source.result_sha256)) {
       throw new Error('each discovery source must include a SHA-256 result digest');
     }
-    const resultArtifactReference = safeReference(source.result_artifact_reference, 'result_artifact_reference');
+    if (typeof source.result_artifact_reference !== 'string' || !SAFE_ARTIFACT_REFERENCE.test(source.result_artifact_reference)) {
+      throw new Error('result_artifact_reference must be an opaque single-component artifact ID');
+    }
+    const resultArtifactReference = source.result_artifact_reference;
     if (resultArtifactReferences.has(resultArtifactReference)) {
       throw new Error('each external inventory source must use a unique result artifact reference');
     }
@@ -382,7 +386,10 @@ export async function verifyExternalStoreInventorySourceArtifacts(
 ): Promise<void> {
   const seen = new Set<string>();
   for (const source of manifest.sources) {
-    const reference = safeReference(source.result_artifact_reference, 'result_artifact_reference');
+    if (typeof source.result_artifact_reference !== 'string' || !SAFE_ARTIFACT_REFERENCE.test(source.result_artifact_reference)) {
+      throw new Error('result_artifact_reference must be an opaque single-component artifact ID');
+    }
+    const reference = source.result_artifact_reference;
     if (reference === manifestArtifactReference || seen.has(reference)) {
       throw new Error('source result artifacts must be distinct from the inventory manifest and each other');
     }
