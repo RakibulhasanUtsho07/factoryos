@@ -1,6 +1,7 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { lstat, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 export const ERASURE_LEDGER_ATTESTATION_SCHEMA = 'factoryos.dr-erasure-ledger-attestation/v1';
 export const ERASURE_LEDGER_SCOPE = 'GLOBAL_TENANT_ERASURE_TOMBSTONES';
@@ -243,7 +244,7 @@ async function main(argv) {
   console.log('erasure_ledger_signer_fingerprint=' + receipt.signerFingerprint);
 }
 
-if (import.meta.url === new URL(process.argv[1], 'file:').href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   main(process.argv.slice(2)).catch((error) => {
     console.error('Erasure tombstone ledger rejected: ' + (error instanceof Error ? error.message : 'verification failed'));
     process.exitCode = 2;
