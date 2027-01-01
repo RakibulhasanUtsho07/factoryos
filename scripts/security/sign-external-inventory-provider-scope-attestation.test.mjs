@@ -143,7 +143,7 @@ function createFixture(options = {}) {
   const permissionPath = join(directory, 'permissions.json');
   const enumerationPath = join(directory, 'enumeration.json');
   const auditPath = join(directory, 'audit.json');
-  writeFileSync(manifestPath, JSON.stringify(manifest));
+  stableJson(manifestPath, manifest);
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   writeFileSync(privateKeyPath, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: options.privateKeyMode ?? 0o400 });
   chmodSync(privateKeyPath, options.privateKeyMode ?? 0o400);
@@ -175,7 +175,7 @@ function createFixture(options = {}) {
     attestation_key_id: 'scope-attester.aws.v1',
     attestation_owner_reference: 'owner.scope-attester.aws',
   };
-  writeFileSync(attestationPath, JSON.stringify(unsigned));
+  stableJson(attestationPath, unsigned);
   return {
     directory, now, manifest, manifestPath, attestationPath, privateKeyPath, publicKey,
     identityPath, permissionPath, enumerationPath, auditPath,
@@ -254,6 +254,21 @@ test('provider scope signer hashes exact evidence bytes and emits a verifiable i
   }
 });
 
+test('provider scope signer rejects raw session-token fields in provider identity evidence', () => {
+  const fixture = createFixture();
+  try {
+    const identity = JSON.parse(fixture.identityBytes.toString('utf8'));
+    identity.raw_session_token = 'must-never-be-persisted';
+    stableJson(fixture.identityPath, identity);
+    const result = invoke(fixture);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /credentials or raw session tokens are not permitted/);
+    assert.doesNotMatch(result.stdout, /attestation_signature/);
+  } finally {
+    rmSync(fixture.directory, { recursive: true, force: true });
+  }
+});
+
 test('provider scope signer refuses effective permission sets that contain write actions or unresolved edges', () => {
   const fixture = createFixture({ permissionOverrides: { effective_write_actions: ['s3:PutObject'] } });
   try {
@@ -325,7 +340,7 @@ test('provider scope signer rejects a manifest whose scope digest or collection 
   try {
     const badManifest = { ...fixture.manifest, scope_sha256: 'f'.repeat(64) };
     const badPath = join(fixture.directory, 'bad-manifest.json');
-    writeFileSync(badPath, JSON.stringify(badManifest));
+    stableJson(badPath, badManifest);
     const badDigest = invoke(fixture, { manifestPath: badPath });
     assert.notEqual(badDigest.status, 0);
     assert.match(badDigest.stderr, /manifest.scope_sha256 does not match its canonical scope/);
@@ -333,7 +348,7 @@ test('provider scope signer rejects a manifest whose scope digest or collection 
     const badRuns = JSON.parse(JSON.stringify(fixture.manifest));
     badRuns.sources.pop();
     const badRunsPath = join(fixture.directory, 'bad-source-runs.json');
-    writeFileSync(badRunsPath, JSON.stringify(badRuns));
+    stableJson(badRunsPath, badRuns);
     const runMismatch = invoke(fixture, { manifestPath: badRunsPath });
     assert.notEqual(runMismatch.status, 0);
     assert.match(runMismatch.stderr, /all seven source receipts/);
