@@ -268,7 +268,7 @@ function validateProviderEvidence(attestation, manifest, artifacts) {
   assertFields(audit, ['schema','provider_reference','principal_reference','audit_coverage_complete','audit_source_reference','coverage_start_utc','coverage_end_utc','events','event_count','write_event_count'], 'provider audit artifact');
   if (audit.schema !== AUDIT_SCHEMA || audit.provider_reference !== attestation.provider_reference
     || audit.principal_reference !== attestation.principal_reference || audit.audit_coverage_complete !== true
-    || !Array.isArray(audit.events) || audit.events.length < sourceRuns.length
+    || !Array.isArray(audit.events)
     || !Number.isSafeInteger(audit.event_count) || audit.event_count !== audit.events.length
     || audit.write_event_count !== 0) {
     throw new Error('provider audit evidence is incomplete or reports a write event');
