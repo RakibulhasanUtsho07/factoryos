@@ -124,7 +124,7 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
       || typeof source.collection_run_reference !== 'string' || !SAFE_INVENTORY_REFERENCE.test(source.collection_run_reference)
       || collectionRuns.has(source.collection_run_reference)
       || source.status !== 'COMPLETE' || source.pagination_exhausted !== true
-      || !Number.isSafeInteger(source.pages_fetched) || source.pages_fetched < 1 || source.pages_fetched > 100000
+      || !Number.isSafeInteger(source.pages_fetched) || source.pages_fetched < 1 || source.pages_fetched > 10000
       || !Number.isSafeInteger(source.item_count) || source.item_count < 0
       || typeof source.result_sha256 !== 'string' || !SHA256.test(source.result_sha256)
       || typeof source.result_artifact_reference !== 'string' || !SAFE_ARTIFACT_REFERENCE.test(source.result_artifact_reference)
