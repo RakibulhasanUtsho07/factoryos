@@ -46,7 +46,7 @@ function fixture(overrides = {}) {
   const now = new Date().toISOString();
   const tenantId = '28000000-0000-4000-8000-000000000001';
   const manifestId = '28000000-0000-4000-8000-000000000002';
-  return {
+  const receipt = {
     tenant_id: tenantId,
     category_code: 'BUSINESS_DATA',
     manifest_id: manifestId,
@@ -55,7 +55,7 @@ function fixture(overrides = {}) {
     collection_run_reference: 'collector-run.iam.2026-10-31.001',
     status: 'COMPLETE',
     pagination_exhausted: true,
-    pages_fetched: 4,
+    pages_fetched: 1,
     item_count: 23,
     result_sha256: createHash('sha256').update(RESULT_ARTIFACT_BYTES).digest('hex'),
     result_artifact_reference: 'artifact.inventory.iam-writer-result-v1',
