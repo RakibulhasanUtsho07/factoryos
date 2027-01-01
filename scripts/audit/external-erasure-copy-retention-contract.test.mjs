@@ -728,7 +728,7 @@ test('external inventory source results and pagination page chains are signed an
   assert.match(evidenceDoc, /Continuation tokens themselves must never be persisted/);
   assert.match(evidenceDoc, /provider-scope attester uses a distinct Ed25519 key/);
   assert.match(evidenceDoc, /FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON/);
-  assert.match(evidenceDoc, /effective-write-permission evaluation/);
+  assert.match(evidenceDoc, /effective permission evaluation/);
   assert.match(runbook, /revalidates the page chains/);
   assert.ok(runbook.includes('one-way request/next-cursor digest'));
   assert.ok(runbook.includes('final null continuation cursor'));
