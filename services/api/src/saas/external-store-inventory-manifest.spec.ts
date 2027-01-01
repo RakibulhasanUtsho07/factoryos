@@ -18,10 +18,28 @@ import {
   EXTERNAL_INVENTORY_READ_ONLY_PERMISSION_SCHEMA,
   EXTERNAL_INVENTORY_SCOPE_ENUMERATION_SCHEMA,
 } from './external-store-inventory-provider-scope-attestation';
+import {
+  canonicalizeExternalInventoryProviderScopeAttestation,
+  digestExternalInventoryProviderScope,
+  EXTERNAL_INVENTORY_PROVIDER_AUDIT_SCHEMA,
+  EXTERNAL_INVENTORY_PROVIDER_IDENTITY_SCHEMA,
+  EXTERNAL_INVENTORY_PROVIDER_SCOPE_ATTESTATION_SCHEMA,
+  EXTERNAL_INVENTORY_READ_ONLY_PERMISSION_SCHEMA,
+  EXTERNAL_INVENTORY_SCOPE_ENUMERATION_SCHEMA,
+} from './external-store-inventory-provider-scope-attestation';
 
 const tenant = '16000000-0000-4000-8000-000000000001';
 const manifestId = '17000000-0000-4000-8000-000000000001';
 const priorSourceTrust = process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON;
+const priorScopeTrust = process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
+const scopeKeyPair = generateKeyPairSync('ed25519');
+const scopeKeyId = 'scope-attester.aws-test';
+const scopeOwner = 'owner.scope-attester.aws-test';
+const scopeArtifactBytes = new Map<string, Buffer>();
+process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = JSON.stringify([{
+  keyId: scopeKeyId, ownerReference: scopeOwner, providerReferences: scope.provider_references,
+  publicKeyPem: scopeKeyPair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+}]);
 const priorScopeTrust = process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
 const providerScopeKeyPair = generateKeyPairSync('ed25519');
 const providerScopeKeyId = 'scope-attester.aws.v1';
@@ -99,10 +117,123 @@ interface InventoryManifestFixture {
   }>;
 }
 
+function providerScopeAttestationFixture(base: InventoryManifestFixture) {
+  const now = base.generated_at;
+  const providerReference = base.scope.provider_references[0]!;
+  const principalReference = 'principal.aws.inventory-reader';
+  const principalType = 'IAM_ROLE';
+  const sessionReference = 'session.inventory-ci-run';
+  const accounts = [...base.scope.account_references].sort();
+  const projects = [...base.scope.project_references].sort();
+  const regions = [...base.scope.region_references].sort();
+  const providerScopeSha = digestExternalInventoryProviderScope({
+    provider_reference: providerReference,
+    account_references: accounts,
+    project_references: projects,
+    region_references: regions,
+  });
+  const sourceRuns = base.sources.map((source) => source.collection_run_reference).sort();
+  const identity = Buffer.from(JSON.stringify({
+    schema: EXTERNAL_INVENTORY_PROVIDER_IDENTITY_SCHEMA,
+    provider_reference: providerReference,
+    principal_reference: principalReference,
+    principal_type: principalType,
+    session_reference: sessionReference,
+    identity_verified: true,
+    provider_request_reference: 'provider.request.identity-check',
+    observed_at: now,
+  }), 'utf8');
+  const permissions = Buffer.from(JSON.stringify({
+    schema: EXTERNAL_INVENTORY_READ_ONLY_PERMISSION_SCHEMA,
+    provider_reference: providerReference,
+    principal_reference: principalReference,
+    evaluator_reference: scopeOwner,
+    evaluated_scope_sha256: providerScopeSha,
+    evaluation_complete: true,
+    decision: 'READ_ONLY',
+    effective_read_action_count: 8,
+    effective_write_actions: [],
+    wildcard_write_grants: [],
+    unresolved_permission_edges: [],
+    policy_snapshot_sha256: createHash('sha256').update('synthetic-policy-snapshot').digest('hex'),
+    evaluated_at: now,
+  }), 'utf8');
+  const enumeration = Buffer.from(JSON.stringify({
+    schema: EXTERNAL_INVENTORY_SCOPE_ENUMERATION_SCHEMA,
+    provider_reference: providerReference,
+    enumeration_complete: true,
+    pagination_exhausted: true,
+    pages_fetched: 1,
+    account_references: accounts,
+    project_references: projects,
+    region_references: regions,
+    resource_count: accounts.length + projects.length + regions.length,
+    enumerator_reference: 'provider.enumerator.aws-test',
+    observed_at: now,
+  }), 'utf8');
+  const audit = Buffer.from(JSON.stringify({
+    schema: EXTERNAL_INVENTORY_PROVIDER_AUDIT_SCHEMA,
+    provider_reference: providerReference,
+    principal_reference: principalReference,
+    audit_coverage_complete: true,
+    audit_source_reference: 'provider.audit-stream.aws-test',
+    coverage_start_utc: new Date(Date.parse(now) - 60_000).toISOString(),
+    coverage_end_utc: now,
+    events: base.sources.map((source) => ({
+      collection_run_reference: source.collection_run_reference,
+      request_reference: 'provider.request.' + source.source_kind.toLowerCase(),
+      operation: 'LIST',
+    })),
+    event_count: base.sources.length,
+    write_event_count: 0,
+  }), 'utf8');
+  const artifacts = [
+    ['identity', 'artifact.provider-identity.aws-test', identity],
+    ['permission', 'artifact.provider-permissions.aws-test', permissions],
+    ['enumeration', 'artifact.provider-enumeration.aws-test', enumeration],
+    ['audit', 'artifact.provider-audit.aws-test', audit],
+  ] as const;
+  for (const [, reference, bytes] of artifacts) scopeArtifactBytes.set(reference, bytes);
+  const attestation = {
+    schema: EXTERNAL_INVENTORY_PROVIDER_SCOPE_ATTESTATION_SCHEMA,
+    provider_reference: providerReference,
+    principal_reference: principalReference,
+    principal_type: principalType,
+    session_reference: sessionReference,
+    account_references: accounts,
+    project_references: projects,
+    region_references: regions,
+    provider_scope_sha256: providerScopeSha,
+    identity_artifact_reference: artifacts[0][1],
+    identity_artifact_sha256: createHash('sha256').update(identity).digest('hex'),
+    identity_artifact_size_bytes: identity.length,
+    permission_artifact_reference: artifacts[1][1],
+    permission_artifact_sha256: createHash('sha256').update(permissions).digest('hex'),
+    permission_artifact_size_bytes: permissions.length,
+    enumeration_artifact_reference: artifacts[2][1],
+    enumeration_artifact_sha256: createHash('sha256').update(enumeration).digest('hex'),
+    enumeration_artifact_size_bytes: enumeration.length,
+    audit_artifact_reference: artifacts[3][1],
+    audit_artifact_sha256: createHash('sha256').update(audit).digest('hex'),
+    audit_artifact_size_bytes: audit.length,
+    source_collection_run_references: sourceRuns,
+    attested_at: now,
+    attestation_key_id: scopeKeyId,
+    attestation_owner_reference: scopeOwner,
+    attestation_signature: '',
+  };
+  const claims = Buffer.from(canonicalizeExternalInventoryProviderScopeAttestation(attestation, {
+    tenantId: base.tenant_id, categoryCode: base.category_code, manifestId: base.manifest_id,
+    scopeSha256: base.scope_sha256,
+  }), 'utf8');
+  attestation.attestation_signature = sign(null, claims, scopeKeyPair.privateKey).toString('base64url');
+  return attestation;
+}
+
 function manifest(overrides: Partial<InventoryManifestFixture> = {}): InventoryManifestFixture {
   const now = new Date().toISOString();
   const scopeSha256 = digestExternalStoreInventoryScope(scope);
-  const value: InventoryManifestFixture = {
+  const base: InventoryManifestFixture = {
     schema: EXTERNAL_STORE_INVENTORY_MANIFEST_SCHEMA,
     manifest_id: manifestId,
     tenant_id: tenant,
@@ -113,7 +244,6 @@ function manifest(overrides: Partial<InventoryManifestFixture> = {}): InventoryM
     inventory_complete: true,
     unclassified_store_count: 0,
     discovered_store_kinds: ['OBJECT_STORAGE', 'CACHE', 'BACKUP'],
-    provider_scope_attestations: [],
     sources: REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.map((sourceKind) => ({
       source_kind: sourceKind,
       source_reference: 'discovery.' + sourceKind.toLowerCase(),
@@ -173,131 +303,12 @@ function manifest(overrides: Partial<InventoryManifestFixture> = {}): InventoryM
       source.attestation_signature = sign(null, message, key.privateKey).toString('base64url');
       return source;
     }),
-    ...overrides,
   };
-  if (overrides.provider_scope_attestations) {
-    value.provider_scope_attestations = overrides.provider_scope_attestations;
-  } else {
-    value.provider_scope_attestations = createProviderScopeAttestations(value.sources, value.generated_at, value.scope_sha256);
-  }
-  return value;
-}
-
-function createProviderScopeAttestations(
-  sources: InventoryManifestFixture['sources'],
-  generatedAt: string,
-  scopeSha256: string,
-): Array<Record<string, unknown>> {
-  const providerReference = scope.provider_references[0]!;
-  const accountReferences = [...scope.account_references];
-  const projectReferences = [...scope.project_references];
-  const regionReferences = [...scope.region_references];
-  const providerScopeSha256 = digestExternalInventoryProviderScope({
-    provider_reference: providerReference,
-    account_references: accountReferences,
-    project_references: projectReferences,
-    region_references: regionReferences,
-  });
-  const now = generatedAt;
-  const scopeId = manifestId.replaceAll('-', '');
-  const identityBytes = Buffer.from(JSON.stringify({
-    schema: EXTERNAL_INVENTORY_PROVIDER_IDENTITY_SCHEMA,
-    provider_reference: providerReference,
-    principal_reference: 'principal.inventory.readonly',
-    principal_type: 'FEDERATED_ROLE',
-    session_reference: 'session.inventory.ci',
-    identity_verified: true,
-    provider_request_reference: 'request.identity.ci',
-    observed_at: now,
-  }), 'utf8');
-  const permissionBytes = Buffer.from(JSON.stringify({
-    schema: EXTERNAL_INVENTORY_READ_ONLY_PERMISSION_SCHEMA,
-    provider_reference: providerReference,
-    principal_reference: 'principal.inventory.readonly',
-    evaluator_reference: providerScopeOwner,
-    evaluated_scope_sha256: providerScopeSha256,
-    evaluation_complete: true,
-    decision: 'READ_ONLY',
-    effective_read_action_count: 7,
-    effective_write_actions: [],
-    wildcard_write_grants: [],
-    unresolved_permission_edges: [],
-    policy_snapshot_sha256: createHash('sha256').update('synthetic-effective-policy-snapshot').digest('hex'),
-    evaluated_at: now,
-  }), 'utf8');
-  const enumerationBytes = Buffer.from(JSON.stringify({
-    schema: EXTERNAL_INVENTORY_SCOPE_ENUMERATION_SCHEMA,
-    provider_reference: providerReference,
-    enumeration_complete: true,
-    pagination_exhausted: true,
-    pages_fetched: 1,
-    account_references: accountReferences,
-    project_references: projectReferences,
-    region_references: regionReferences,
-    resource_count: accountReferences.length + projectReferences.length + regionReferences.length,
-    enumerator_reference: 'enumerator.aws.ci',
-    observed_at: now,
-  }), 'utf8');
-  const auditEvents = sources.map((source) => ({
-    collection_run_reference: source.collection_run_reference,
-    request_reference: 'provider-request.' + source.source_kind.toLowerCase(),
-    operation: 'LIST',
-  }));
-  const auditBytes = Buffer.from(JSON.stringify({
-    schema: EXTERNAL_INVENTORY_PROVIDER_AUDIT_SCHEMA,
-    provider_reference: providerReference,
-    principal_reference: 'principal.inventory.readonly',
-    audit_coverage_complete: true,
-    audit_source_reference: 'audit.cloudtrail.synthetic.ci',
-    coverage_start_utc: new Date(Date.parse(now) - 60_000).toISOString(),
-    coverage_end_utc: new Date(Date.parse(now) + 60_000).toISOString(),
-    events: auditEvents,
-    event_count: auditEvents.length,
-    write_event_count: 0,
-  }), 'utf8');
-  const refs = {
-    identity_artifact_reference: 'artifact.provider.identity.' + scopeId,
-    permission_artifact_reference: 'artifact.provider.permissions.' + scopeId,
-    enumeration_artifact_reference: 'artifact.provider.enumeration.' + scopeId,
-    audit_artifact_reference: 'artifact.provider.audit.' + scopeId,
-  };
-  const artifactBytes = {
-    identity: identityBytes, permission: permissionBytes, enumeration: enumerationBytes, audit: auditBytes,
-  };
-  for (const name of Object.keys(artifactBytes) as Array<keyof typeof artifactBytes>) {
-    providerScopeArtifacts.set(refs[name + '_artifact_reference' as keyof typeof refs], artifactBytes[name]);
-  }
-  const attestation: Record<string, unknown> = {
-    schema: EXTERNAL_INVENTORY_PROVIDER_SCOPE_ATTESTATION_SCHEMA,
-    provider_reference: providerReference,
-    principal_reference: 'principal.inventory.readonly',
-    principal_type: 'FEDERATED_ROLE',
-    session_reference: 'session.inventory.ci',
-    account_references: accountReferences,
-    project_references: projectReferences,
-    region_references: regionReferences,
-    provider_scope_sha256: providerScopeSha256,
-    ...refs,
-    identity_artifact_sha256: createHash('sha256').update(identityBytes).digest('hex'),
-    identity_artifact_size_bytes: identityBytes.length,
-    permission_artifact_sha256: createHash('sha256').update(permissionBytes).digest('hex'),
-    permission_artifact_size_bytes: permissionBytes.length,
-    enumeration_artifact_sha256: createHash('sha256').update(enumerationBytes).digest('hex'),
-    enumeration_artifact_size_bytes: enumerationBytes.length,
-    audit_artifact_sha256: createHash('sha256').update(auditBytes).digest('hex'),
-    audit_artifact_size_bytes: auditBytes.length,
-    source_collection_run_references: sources.map((source) => source.collection_run_reference).sort(),
-    attested_at: now,
-    attestation_key_id: providerScopeKeyId,
-    attestation_owner_reference: providerScopeOwner,
-    attestation_signature: '',
-  };
-  const claims = Buffer.from(canonicalizeExternalInventoryProviderScopeAttestation(
-    attestation as never,
-    { tenantId: tenant, categoryCode: 'BUSINESS_DATA', manifestId, scopeSha256 },
-  ), 'utf8');
-  attestation.attestation_signature = sign(null, claims, providerScopeKeyPair.privateKey).toString('base64url');
-  return [attestation];
+  const final = { ...base, ...overrides } as InventoryManifestFixture;
+  (final as InventoryManifestFixture & { provider_scope_attestations?: unknown[] }).provider_scope_attestations = [
+    providerScopeAttestationFixture(final),
+  ];
+  return final;
 }
 
 describe('external-store inventory manifest', () => {
