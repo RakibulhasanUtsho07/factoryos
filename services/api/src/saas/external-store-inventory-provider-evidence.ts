@@ -42,6 +42,9 @@ const MAX_ITEM_BYTES = 64 * 1024;
 const MAX_SCOPES = 1000;
 const MAX_CURSOR_BYTES = 2048;
 const MAX_REFERENCE_SET = 10000;
+const MAX_RESULT_ARTIFACT_BYTES = 16 * 1024 * 1024;
+const MAX_PAGINATION_PROOF_PAGES = 10000;
+const MAX_PAGINATION_PROOF_BYTES = 16 * 1024 * 1024;
 const SENSITIVE_KEY = /(secret|password|credential|access.?key|session.?token|private.?key|connection.?string|authorization|bearer|raw.?payload|signed.?url|^url$|_url$|^uri$|_uri$|endpoint)/i;
 const URL_WITH_CREDENTIALS = /^[a-z][a-z0-9+.-]*:\/\/[^/@\s]+:[^/@\s]+@/i;
 const ABSOLUTE_URL = /^[a-z][a-z0-9+.-]*:\/\//i;
@@ -584,6 +587,12 @@ async function captureSource(
     }
     const endOffset = byteOffset + dataBytes.length;
     if (!Number.isSafeInteger(endOffset)) return fail(kind + ' result artifact byte offset overflowed');
+    if (endOffset > MAX_RESULT_ARTIFACT_BYTES) {
+      return fail(kind + ' result artifact exceeded its 16 MiB limit before buffering another page');
+    }
+    if (pagesFetched + 1 > MAX_PAGINATION_PROOF_PAGES) {
+      return fail(kind + ' exceeded the 10,000-page pagination proof limit');
+    }
     pageBytes.push(dataBytes);
     const next = page.next_page_token;
     if (next !== null && (typeof next !== 'string' || Buffer.byteLength(next, 'utf8') < 1
@@ -646,7 +655,7 @@ async function captureSource(
     pages: pageProofs,
   };
   const proofBytes = Buffer.from(JSON.stringify(proof), 'utf8');
-  if (resultBytes.length > 16 * 1024 * 1024 || proofBytes.length > 16 * 1024 * 1024) {
+  if (resultBytes.length > MAX_RESULT_ARTIFACT_BYTES || proofBytes.length > MAX_PAGINATION_PROOF_BYTES) {
     return fail(kind + ' result or pagination proof artifact exceeds 16 MiB');
   }
   const resultArtifactReference = proof.result_artifact_reference;
@@ -735,7 +744,7 @@ export async function captureExternalStoreInventoryProvider(
     proofObject.tenant_id = input.tenant_id.toLowerCase();
     proofObject.category_code = input.category_code;
     const proofBytes = Buffer.from(JSON.stringify(proofObject), 'utf8');
-    if (proofBytes.length > 16 * 1024 * 1024) return fail(kind + ' pagination proof exceeds 16 MiB after tenant/category binding');
+    if (proofBytes.length > MAX_PAGINATION_PROOF_BYTES) return fail(kind + ' pagination proof exceeds 16 MiB after tenant/category binding');
     captured.pagination_proof_bytes = proofBytes;
     captured.pagination_proof_sha256 = sha256(proofBytes);
     captured.pagination_proof_size_bytes = proofBytes.length;
