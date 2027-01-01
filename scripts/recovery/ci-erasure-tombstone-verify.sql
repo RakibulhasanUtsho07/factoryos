@@ -25,6 +25,7 @@ WHERE tombstone_id = 'ci-tombstone-after-snapshot-001';
 -- Synthetic CI fixture only: production SQL must independently recompute these values from the authoritative ledger.
 \echo FACTORYOS_ERASURE_VERIFY_LEDGER_CONTENT_SHA256=:ledger_sha256
 \echo FACTORYOS_ERASURE_VERIFY_LEDGER_ENTRY_COUNT=:ledger_entry_count
+\echo FACTORYOS_ERASURE_VERIFY_LEDGER_TENANT_COUNT=:ledger_tenant_count
 \echo FACTORYOS_ERASURE_VERIFY_LEDGER_SCOPE=:ledger_scope
 \echo FACTORYOS_ERASURE_VERIFY_LEDGER_REFERENCE=:ledger_reference
 \echo FACTORYOS_ERASURE_VERIFY_CANDIDATE_SHA=:candidate_sha
