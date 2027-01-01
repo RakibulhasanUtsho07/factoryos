@@ -71,6 +71,7 @@ export interface ExternalStoreInventoryManifest {
   manifest_id: string;
   tenant_id: string;
   category_code: string;
+  generated_at: string;
   scope: ExternalStoreInventoryScope;
   scope_sha256: string;
   sources: ExternalStoreInventorySourceReceipt[];
