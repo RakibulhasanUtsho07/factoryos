@@ -259,6 +259,7 @@ test('provider scope signer rejects raw session-token fields in provider identit
   try {
     const identity = JSON.parse(fixture.identityBytes.toString('utf8'));
     identity.raw_session_token = 'must-never-be-persisted';
+    rmSync(fixture.identityPath, { force: true });
     stableJson(fixture.identityPath, identity);
     const result = invoke(fixture);
     assert.notEqual(result.status, 0);
