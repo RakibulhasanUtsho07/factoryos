@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
+import { ConflictException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { SaasTenantPropagationService } from './saas-tenant-propagation.service';
 import { BackupCopyClassEvidenceArtifactReader } from './backup-copy-class-evidence-artifact-reader';
 import type { BackupCopyEvidenceMountVerifier } from './backup-copy-class-evidence-mount-verifier';
@@ -162,4 +162,120 @@ describe('SaasTenantPropagationService', () => {
     expect(adapter.prepare).not.toHaveBeenCalled();
     expect(adapter.erase).not.toHaveBeenCalled();
   });
+
+  it('redacts raw source manifests and provider configuration references from propagation history', async () => {
+    database.query.mockResolvedValue({ rows: [{
+      run_id: '16060000-0000-4000-8000-000000000001', status: 'PARTIAL',
+      manifest_digest: null, target_count: 1, verified_targets: 0,
+      planned_copies: '2', deleted_copies: '1', residual_copies: '1',
+      failure_code: 'EXTERNAL_RESIDUALS_REMAIN',
+      external_manifest: {
+        version: 2, requestId, requestVersion: 1, sourceExportDigest: sourceDigest,
+        sourceManifestDigest: 'c'.repeat(64), sourceManifest: { customerPayload: 'RAW_SOURCE_EXPORT_PAYLOAD' },
+        plans: { 'target-main': {
+          resourceManifestId: '16070000-0000-4000-8000-000000000001',
+          manifestDigest: 'd'.repeat(64), plannedCopies: '2', storeKind: 'OBJECT_STORAGE',
+          adapterKey: 'object-store.v1', adapterVersion: '1.0.0', resourceClass: 'OBJECT',
+          configReference: 'PRIVATE_VAULT_CONFIG_REFERENCE', planReference: 'PRIVATE_PROVIDER_SNAPSHOT_CURSOR',
+        } },
+      },
+    }] } as never);
+
+    const result = await service.listPropagationRuns(tenant, propagationExecutor, requestId);
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain('RAW_SOURCE_EXPORT_PAYLOAD');
+    expect(serialized).not.toContain('PRIVATE_VAULT_CONFIG_REFERENCE');
+    expect(serialized).not.toContain('PRIVATE_PROVIDER_SNAPSHOT_CURSOR');
+    expect(result.items[0]).toMatchObject({
+      runId: '16060000-0000-4000-8000-000000000001', status: 'PARTIAL',
+      externalManifest: { sourceManifestDigest: 'c'.repeat(64) },
+    });
+    expect((result.items[0] as { externalManifest: Record<string, unknown> }).externalManifest).not.toHaveProperty('sourceManifest');
+    expect(iam.authorize).toHaveBeenCalledWith(propagationExecutor, tenant, 'saas.data_retention.read');
+  });
+
+  it('returns tenant/request/run-scoped target receipts and a paginated resource digest inventory', async () => {
+    const run = {
+      run_id: '16060000-0000-4000-8000-000000000002', status: 'PARTIAL',
+      manifest_digest: null, target_count: 1, verified_targets: 0,
+      planned_copies: '1', deleted_copies: '1', residual_copies: '0', failure_code: null,
+      external_manifest: { version: 2, sourceManifest: { secret: 'not-for-readback' } },
+    };
+    database.query.mockImplementation(async (...args: unknown[]) => {
+      const sql = String(args[0]);
+      if (sql.includes('FROM saas_tenant_external_propagation_runs') && sql.includes('SELECT *')) return { rows: [run] };
+      if (sql.includes('FROM saas_tenant_external_propagation_receipts')) return { rows: [{
+        target_id: 'target-main', store_kind: 'OBJECT_STORAGE', attempt_no: 1, status: 'VERIFIED',
+        outcome_code: 'COMPLETED', manifest_kind: 'RESOURCE_IDENTITIES', resource_class: 'OBJECT',
+        adapter_version: '1.0.0', planned_copies: '1', deleted_copies: '1', residual_copies: '0',
+        manifest_digest: 'd'.repeat(64), verified_manifest_digest: 'd'.repeat(64),
+        verification_reference: 'verify.ref.1', provider_receipt_reference: 'provider.ref.1',
+        residual_manifest: [], failure_code: null, residual_reason: null, policy_versions: {},
+        max_page_size: 100, max_batch_size: 50, created_at: '2027-01-01T00:00:00Z',
+        completed_at: '2027-01-01T00:01:00Z',
+      }] };
+      if (sql.includes('FROM saas_tenant_external_propagation_manifests')) return { rows: [{
+        manifest_id: '16070000-0000-4000-8000-000000000002', target_id: 'target-main',
+        store_kind: 'OBJECT_STORAGE', adapter_key: 'object-store.v1', adapter_version: '1.0.0',
+        resource_class: 'OBJECT', manifest_digest: 'd'.repeat(64), resource_count: 1, state: 'SEALED',
+        sealed_at: '2027-01-01T00:00:00Z', policy_versions: {}, prepared_count: 0,
+        delete_requested_count: 0, deleted_count: 0, verified_count: 1, blocked_count: 0,
+        retained_count: 0, retryable_count: 0, missing_event_count: 0,
+      }] };
+      if (sql.includes('FROM saas_tenant_external_propagation_manifest_items')) return { rows: [{
+        manifest_id: '16070000-0000-4000-8000-000000000002', target_id: 'target-main',
+        resource_id: '16080000-0000-4000-8000-000000000002', resource_ordinal: 1,
+        resource_kind: 'OBJECT_VERSION', resource_identity_digest: 'e'.repeat(64),
+        latest_outcome: 'VERIFIED', latest_attempt_no: 1, latest_event_no: 4,
+        residual_count: '0', failure_code: null, last_event_at: '2027-01-01T00:01:00Z',
+      }] };
+      throw new Error('Unexpected evidence query: ' + sql);
+    });
+
+    const result = await service.getPropagationRunEvidence(
+      tenant, propagationExecutor, requestId, run.run_id, '1', '0',
+    );
+    expect(result.run.status).toBe('PARTIAL');
+    expect(result.receiptAttempts[0]).toMatchObject({ targetId: 'target-main', outcomeCode: 'COMPLETED', residualCopies: '0' });
+    expect(result.manifests[0].latestResourceOutcomes.verified).toBe(1);
+    expect(result.resources).toMatchObject({ limit: 1, offset: 0, totalCount: 1, hasMore: false });
+    expect(result.resources.items[0]).toMatchObject({ latestOutcome: 'VERIFIED', identityDigest: 'e'.repeat(64) });
+    expect(result.resources.items[0]).not.toHaveProperty('resourceReference');
+    expect(JSON.stringify(result)).not.toContain('not-for-readback');
+    expect(iam.authorize).toHaveBeenCalledWith(propagationExecutor, tenant, 'saas.data_retention.read');
+  });
+
+  it('returns a resource event timeline only when the resource belongs to the requested tenant, request and run', async () => {
+    database.query.mockImplementation(async (...args: unknown[]) => {
+      const sql = String(args[0]);
+      if (sql.includes('JOIN saas_tenant_external_propagation_runs')) return { rows: [{
+        manifest_id: '16070000-0000-4000-8000-000000000003', target_id: 'target-main',
+        resource_id: '16080000-0000-4000-8000-000000000003', resource_kind: 'OBJECT_VERSION',
+        resource_identity_digest: 'f'.repeat(64), manifest_digest: 'a'.repeat(64),
+      }] };
+      if (sql.includes('FROM saas_tenant_external_propagation_resource_events')) return { rows: [{
+        attempt_no: 1, event_no: 4, outcome_code: 'VERIFIED',
+        provider_receipt_reference: 'provider.receipt.2', verification_reference: 'verify.receipt.2',
+        verified_manifest_digest: 'a'.repeat(64), residual_count: '0', failure_code: null,
+        residual_reason: null, created_at: '2027-01-01T00:02:00Z',
+      }] };
+      throw new Error('Unexpected resource-event query: ' + sql);
+    });
+    const resourceId = '16080000-0000-4000-8000-000000000003';
+    const result = await service.listPropagationResourceEvents(
+      tenant, propagationExecutor, requestId, '16060000-0000-4000-8000-000000000003', resourceId,
+    );
+    expect(result.resource).toMatchObject({ resourceId, identityDigest: 'f'.repeat(64) });
+    expect(result.events.items[0]).toMatchObject({ outcomeCode: 'VERIFIED', residualCount: '0' });
+    expect(JSON.stringify(result)).not.toContain('resourceReference');
+  });
+
+  it('does not disclose an event timeline for a resource outside the requested run', async () => {
+    database.query.mockResolvedValue({ rows: [] } as never);
+    await expect(service.listPropagationResourceEvents(
+      tenant, propagationExecutor, requestId, '16060000-0000-4000-8000-000000000004',
+      '16080000-0000-4000-8000-000000000004',
+    )).rejects.toBeInstanceOf(NotFoundException);
+  });
+
 });
