@@ -30,6 +30,7 @@ type Row = Record<string, unknown>;
 type Tab = "OVERVIEW" | "RETENTION" | "ERASURE" | "TRANSFERS" | "TARGETS" | "BACKUP";
 type Notice = { tone: "success" | "error" | "warning"; message: string };
 type WorkspaceData = Record<string, unknown[]>;
+type ErasureHistoryState = { factoryId: string; kind: "EXECUTION" | "PROPAGATION" | "EVIDENCE" | "RESOURCE_EVENTS"; data: unknown; requestId?: string; runId?: string; resourceId?: string };
 
 const CATEGORIES = [
   "BUSINESS_DATA", "AUDIT_LOG", "EVIDENCE", "APPROVALS", "EFFECTIVE_DATED_MASTER_DATA",
@@ -163,7 +164,7 @@ export default function SaasDataProtectionWorkbenchPage() {
   const [erasureDecision, setErasureDecision] = useState("APPROVE");
   const [erasureActionReason, setErasureActionReason] = useState("");
   const [erasureActionConfirmed, setErasureActionConfirmed] = useState(false);
-  const [erasureRunRows, setErasureRunRows] = useState<{ factoryId: string; data: unknown } | null>(null);
+  const [erasureRunRows, setErasureRunRows] = useState<ErasureHistoryState | null>(null);
 
   const [exportSchema, setExportSchema] = useState("2.1.0");
   const [exportCategories, setExportCategories] = useState<string[]>(["BUSINESS_DATA", "AUDIT_LOG", "EVIDENCE", "APPROVALS", "EFFECTIVE_DATED_MASTER_DATA", "IAM_ACCESS"]);
@@ -220,7 +221,14 @@ export default function SaasDataProtectionWorkbenchPage() {
   const visibleData = loadedFactoryId === activeFactoryId ? data : {};
   const currentLatestResponse = latestResponse?.factoryId === activeFactoryId ? latestResponse.data : null;
   const currentTransferHistory = transferHistory?.factoryId === activeFactoryId ? transferHistory.data : null;
-  const currentErasureRunRows = erasureRunRows?.factoryId === activeFactoryId ? erasureRunRows.data : null;
+  const currentErasureRunState = erasureRunRows?.factoryId === activeFactoryId ? erasureRunRows : null;
+  const currentErasureRunRows = currentErasureRunState?.data ?? null;
+  const currentPropagationRuns = currentErasureRunState?.kind === "PROPAGATION" ? list(currentErasureRunRows, "items") : [];
+  const currentPropagationEvidence = currentErasureRunState?.kind === "EVIDENCE" ? row(currentErasureRunRows) : null;
+  const currentEvidenceRun = row(currentPropagationEvidence?.run);
+  const currentEvidenceResources = list(row(currentPropagationEvidence?.resources).items);
+  const currentResourceEventHistory = currentErasureRunState?.kind === "RESOURCE_EVENTS" ? row(currentErasureRunRows) : null;
+  const currentResourceEvents = list(row(currentResourceEventHistory?.events).items);
   const currentBackupEvidence = backupEvidence.__factoryId === activeFactoryId ? backupEvidence : {};
   const policies = canReadRetention ? list(visibleData.policies) : [];
   const holds = canReadRetention ? list(visibleData.holds) : [];
@@ -521,7 +529,7 @@ export default function SaasDataProtectionWorkbenchPage() {
                 <button type="button" className={DANGER} disabled={busy || !canExecuteRetention || !erasureActionConfirmed} onClick={() => void perform("Erasure execution", () => api().executeErasure(valueOf(selectedErasureInScope.requestId ?? selectedErasureInScope.id), buildErasureExecutionPayload({ expected_version: selectedErasureInScope.version, reason: erasureActionReason, idempotency_key: idempotencyKey("erasure-execute") })))}>Execute erasure</button>
                 <button type="button" className={DANGER} disabled={busy || !canPropagate || !erasureActionConfirmed} onClick={() => void perform("Erasure propagation", () => api().propagateErasure(valueOf(selectedErasureInScope.requestId ?? selectedErasureInScope.id), buildErasurePropagationPayload({ expected_version: selectedErasureInScope.version, reason: erasureActionReason, idempotency_key: idempotencyKey("erasure-propagate") })))}>Propagate externally</button>
               </div>
-              <div className="flex flex-wrap gap-2 pt-1"><button type="button" className={SECONDARY} disabled={busy || !canReadRetention} onClick={() => void perform("Erasure execution history", async () => { const value = await api().listErasureRuns(valueOf(selectedErasureInScope.requestId ?? selectedErasureInScope.id)); setErasureRunRows({ factoryId: activeFactoryId, data: value }); return value; }, false)}>Load execution history</button><button type="button" className={SECONDARY} disabled={busy || !canReadRetention} onClick={() => void perform("Erasure propagation history", async () => { const value = await api().listPropagationRuns(valueOf(selectedErasureInScope.requestId ?? selectedErasureInScope.id)); setErasureRunRows({ factoryId: activeFactoryId, data: value }); return value; }, false)}>Load propagation history</button></div>
+              <div className="flex flex-wrap gap-2 pt-1"><button type="button" className={SECONDARY} disabled={busy || !canReadRetention} onClick={() => void perform("Erasure execution history", async () => { const requestId = valueOf(selectedErasureInScope.requestId ?? selectedErasureInScope.id); const value = await api().listErasureRuns(requestId); setErasureRunRows({ factoryId: activeFactoryId, kind: "EXECUTION", data: value, requestId }); return value; }, false)}>Load execution history</button><button type="button" className={SECONDARY} disabled={busy || !canReadRetention} onClick={() => void perform("Erasure propagation history", async () => { const requestId = valueOf(selectedErasureInScope.requestId ?? selectedErasureInScope.id); const value = await api().listPropagationRuns(requestId); setErasureRunRows({ factoryId: activeFactoryId, kind: "PROPAGATION", data: value, requestId }); return value; }, false)}>Load propagation history</button></div>
               {!canApproveRetention ? <p className="text-[10px] text-slate-500">Review requires saas.data_retention.approve.</p> : null}
               {!canExecuteRetention ? <p className="text-[10px] text-slate-500">Execution requires saas.data_retention.execute.</p> : null}
               {!canPropagate ? <p className="text-[10px] text-slate-500">Propagation requires saas.data_retention.propagate.</p> : null}
