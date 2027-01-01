@@ -17,7 +17,7 @@ import {
   EXTERNAL_INVENTORY_PROVIDER_SCOPE_ATTESTATION_SCHEMA,
   EXTERNAL_INVENTORY_READ_ONLY_PERMISSION_SCHEMA,
   EXTERNAL_INVENTORY_SCOPE_ENUMERATION_SCHEMA,
-} from './external-inventory-provider-scope-attestation';
+} from './external-store-inventory-provider-scope-attestation';
 
 const tenant = '16000000-0000-4000-8000-000000000001';
 const manifestId = '17000000-0000-4000-8000-000000000001';
