@@ -22,6 +22,10 @@ FROM factoryos_ci.erasure_replay_ledger
 WHERE tombstone_id = 'ci-tombstone-after-snapshot-001';
 \echo FACTORYOS_ERASURE_VERIFY_STATUS=PASS
 \echo FACTORYOS_ERASURE_VERIFY_LEDGER_SHA256=:ledger_sha256
+-- Synthetic CI fixture only: production SQL must independently recompute these values from the authoritative ledger.
+\echo FACTORYOS_ERASURE_VERIFY_LEDGER_CONTENT_SHA256=:ledger_sha256
+\echo FACTORYOS_ERASURE_VERIFY_LEDGER_ENTRY_COUNT=:ledger_entry_count
+\echo FACTORYOS_ERASURE_VERIFY_LEDGER_SCOPE=:ledger_scope
 \echo FACTORYOS_ERASURE_VERIFY_LEDGER_REFERENCE=:ledger_reference
 \echo FACTORYOS_ERASURE_VERIFY_CANDIDATE_SHA=:candidate_sha
 \echo FACTORYOS_ERASURE_VERIFY_TARGET_IDENTITY=:target_database_identity
