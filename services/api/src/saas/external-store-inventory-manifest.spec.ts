@@ -290,6 +290,33 @@ describe('external-store inventory manifest', () => {
     )).toThrow(/positive size no greater than 16 MiB/);
   });
 
+  it('rejects cross-kind artifact aliases and source page counts beyond the proof limit', () => {
+    const base = manifest();
+    const crossKindAlias = manifest({
+      sources: base.sources.map((source, index) => index === 0
+        ? { ...source, pagination_proof_reference: base.sources[1]!.result_artifact_reference } : source),
+    });
+    expect(() => validateExternalStoreInventoryManifest(
+      Buffer.from(JSON.stringify(crossKindAlias)), tenant, 'BUSINESS_DATA',
+    )).toThrow(/unique opaque pagination proof artifact reference/);
+
+    const duplicateProof = manifest({
+      sources: base.sources.map((source, index) => index === 1
+        ? { ...source, pagination_proof_reference: base.sources[0]!.pagination_proof_reference } : source),
+    });
+    expect(() => validateExternalStoreInventoryManifest(
+      Buffer.from(JSON.stringify(duplicateProof)), tenant, 'BUSINESS_DATA',
+    )).toThrow(/unique opaque pagination proof artifact reference/);
+
+    const overBudget = manifest({
+      sources: base.sources.map((source, index) => index === 0
+        ? { ...source, pages_fetched: 10_001 } : source),
+    });
+    expect(() => validateExternalStoreInventoryManifest(
+      Buffer.from(JSON.stringify(overBudget)), tenant, 'BUSINESS_DATA',
+    )).toThrow(/10,000-page proof limit/);
+  });
+
   it('independently reads every source result artifact and matches digest and byte count', async () => {
     const validated = validateExternalStoreInventoryManifest(
       Buffer.from(JSON.stringify(manifest())), tenant, 'BUSINESS_DATA',
