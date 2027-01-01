@@ -710,7 +710,7 @@ test('external store provider-native capture and independent residual scan remai
   assert.match(bridge, /validateExternalStoreInventoryPaginationProof/);
   assert.match(bridge, /source collector receipt is not an exact unsigned reflection/);
   assert.match(bridge, /effective permission evidence is incomplete or includes write capability/);
-  assert.match(bridge, /provider audit evidence must span all seven source collection windows/);
+  assert.match(bridge, /provider audit coverage must span all seven source collection windows/);
   assert.match(bridge, /attestation_signatures_present: false/);
   assert.match(bridge, /deletion_authorized: false/);
   assert.ok(scopeAttestation.includes('FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON'));
