@@ -856,6 +856,48 @@ describe('SaasTenantPropagationService external saga', () => {
     expect(adapterMocks.every((adapter) => adapter.erase.mock.calls.length === 0)).toBe(true);
   });
 
+  it('blocks propagation when independently attested provider read-only permission evidence changes after signing', async () => {
+    const sentinel = externalCopyCoverageRows.find((row) => row.store_kind === UNCLASSIFIED_EXTERNAL_STORE_KIND);
+    if (!sentinel) throw new Error('Unclassified external-store coverage fixture is missing');
+    const manifestPath = join(backupEvidenceRoot, String(sentinel.evidence_reference));
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+      provider_scope_attestations: Array<{ permission_artifact_reference: string }>;
+    };
+    const permissionPath = join(backupEvidenceRoot, manifest.provider_scope_attestations[0]!.permission_artifact_reference);
+    const altered = Buffer.from(JSON.stringify({
+      schema: EXTERNAL_INVENTORY_READ_ONLY_PERMISSION_SCHEMA,
+      provider_reference: 'provider.ci.account',
+      principal_reference: 'principal.ci.readonly',
+      evaluator_reference: providerScopeOwner,
+      evaluated_scope_sha256: digestExternalInventoryProviderScope({
+        provider_reference: 'provider.ci.account',
+        account_references: ['account.ci.tenant'],
+        project_references: ['project.ci.factoryos'],
+        region_references: ['region.ci.primary'],
+      }),
+      evaluation_complete: true,
+      decision: 'READ_ONLY',
+      effective_read_action_count: 7,
+      effective_write_actions: ['s3:PutObject'],
+      wildcard_write_grants: [],
+      unresolved_permission_edges: [],
+      policy_snapshot_sha256: createHash('sha256').update('tampered-policy-snapshot').digest('hex'),
+      evaluated_at: new Date().toISOString(),
+    }), 'utf8');
+    chmodSync(backupEvidenceRoot, 0o755);
+    chmodSync(permissionPath, 0o644);
+    writeFileSync(permissionPath, altered, { mode: 0o644 });
+    chmodSync(permissionPath, 0o444);
+    chmodSync(backupEvidenceRoot, 0o555);
+
+    await expect(service.propagateErasure(tenant, propagationExecutor, requestId, {
+      expected_version: 4, reason: 'Provider permission evidence must remain identical to its independent signed attestation',
+      idempotency_key: 'external-propagation-provider-permission-evidence-tamper',
+    })).rejects.toThrow('UNCLASSIFIED_EXTERNAL_STORE coverage lacks a complete, current, scope-bound external inventory manifest');
+    expect(adapterMocks.every((adapter) => adapter.prepare.mock.calls.length === 0)).toBe(true);
+    expect(adapterMocks.every((adapter) => adapter.erase.mock.calls.length === 0)).toBe(true);
+  });
+
   it('fails closed when a backup copy class is unresolved', async () => {
     const wal = backupCopyClassRows.find((row) => row.copy_class_code === 'POSTGRESQL_WAL_PITR');
     if (!wal) throw new Error('WAL/PITR copy-class fixture is missing');
