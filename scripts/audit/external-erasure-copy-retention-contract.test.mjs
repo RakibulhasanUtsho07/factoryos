@@ -646,6 +646,79 @@ test('finance retention is backed by a registered, bounded, read-only ledger inv
 });
 
 
+test('external store provider-native capture and independent residual scan remain read-only and unattested', async () => {
+  const providerEvidence = await readRepoFile('services/api/src/saas/external-store-inventory-provider-evidence.ts');
+  const providerTests = await readRepoFile('services/api/src/saas/external-store-inventory-provider-evidence.spec.ts');
+  const manifest = await readRepoFile('services/api/src/saas/external-store-inventory-manifest.ts');
+  const paginationProof = await readRepoFile('services/api/src/saas/external-store-inventory-pagination-proof.ts');
+  const evidenceDoc = await readRepoFile('docs/external-store-inventory-evidence.md');
+  const runbook = await readRepoFile(RUNBOOK);
+
+  assert.ok(providerEvidence.includes('factoryos.external-store-inventory-provider-capture/v1'));
+  assert.ok(providerEvidence.includes('factoryos.external-store-inventory-independent-residual-scan/v1'));
+  for (const kind of [
+    'TENANT_SCOPE_CATALOG', 'RESOURCE_TYPE_CATALOG', 'IAM_WRITER_PRINCIPALS',
+    'REPLICATION_AND_DELIVERY', 'SCHEDULED_AND_DELAYED_WRITERS',
+    'RESTORE_AND_DR_PATHS', 'SECONDARY_EXTERNAL_STORES',
+  ]) assert.ok(providerEvidence.includes("'" + kind + "'"), 'provider capture is missing ' + kind);
+  assert.match(providerEvidence, /all_accounts_discovered !== true/);
+  assert.match(providerEvidence, /all_projects_discovered !== true/);
+  assert.match(providerEvidence, /all_regions_discovered !== true/);
+  assert.match(providerEvidence, /write_permissions_absent !== true/);
+  assert.match(providerEvidence, /read_only_policy_sha256/);
+  assert.match(providerEvidence, /scopes_covered/);
+  assert.match(providerEvidence, /every authoritative account\/project\/region scope/);
+  assert.match(providerEvidence, /externalInventoryInitialCursorDigest/);
+  assert.match(providerEvidence, /pagination_proof_bytes/);
+  assert.match(providerEvidence, /MAX_RESULT_ARTIFACT_BYTES/);
+  assert.match(providerEvidence, /MAX_PAGINATION_PROOF_PAGES/);
+  assert.match(providerEvidence, /before buffering another page/);
+  assert.match(providerEvidence, /unsigned_source_receipt/);
+  assert.match(providerEvidence, /attestation_key_id/);
+  assert.match(providerEvidence, /attestation_owner_reference/);
+  assert.match(providerEvidence, /unsignedSourceReceipt/);
+  assert.ok(providerEvidence.includes('captured.unsigned_source_receipt.pagination_proof_sha256 = captured.pagination_proof_sha256'));
+  assert.match(providerEvidence, /source_receipts_signable: false/);
+  assert.match(providerEvidence, /manifest_eligible: false/);
+  assert.match(providerEvidence, /destructive_action_permitted: false/);
+  assert.match(providerEvidence, /independent residual scanner reuses an inventory, deletion or archive-writer principal/);
+  assert.match(providerEvidence, /exact expected provider\/account\/project\/region scope/);
+  assert.match(providerEvidence, /requires_independent_review: true/);
+  assert.match(providerEvidence, /repeated provider continuation token/);
+  assert.match(providerEvidence, /sensitive field name/);
+  assert.match(providerEvidence, /exceeded its global item budget/);
+  assert.match(providerTests, /enumerates all seven catalogs over every discovered provider\/account\/project\/region scope/);
+  assert.match(providerTests, /accepted by the v1 API page-chain validator/);
+  assert.match(providerTests, /requires every page to cover declared scopes/);
+  assert.match(providerTests, /rejects an independent verifier that reuses inventory, deletion or archive writer identity/);
+  assert.match(providerTests, /ZERO_RESIDUALS_OBSERVED/);
+  assert.match(manifest, /factoryos.external-store-inventory\/v5/);
+  assert.match(paginationProof, /factoryos\.external-store-inventory-pagination-proof\/v1/);
+  assert.match(evidenceDoc, /ENUMERATION_COMPLETE_UNATTESTED/);
+  assert.match(evidenceDoc, /unsigned_source_receipt/);
+  assert.match(evidenceDoc, /has no `attestation_signature`/);
+  assert.match(evidenceDoc, /No real provider credentials, provider SDK integration or production gateway is supplied/);
+  assert.match(evidenceDoc, /independent residual gateway/);
+  assert.match(runbook, /concrete provider gateway must prove effective read-only permissions/);
+  assert.match(runbook, /separate identity that is not the inventory collector, deletion executor or archive writer/);
+  assert.match(runbook, /ZERO_RESIDUALS_OBSERVED/);
+
+  const bridge = await readRepoFile('services/api/src/saas/external-store-inventory-provider-attestation-bridge.ts');
+  const bridgeTests = await readRepoFile('services/api/src/saas/external-store-inventory-provider-attestation-bridge.spec.ts');
+  const scopeAttestation = await readRepoFile('services/api/src/saas/external-store-inventory-provider-scope-attestation.ts');
+  assert.ok(bridge.includes('factoryos.external-inventory-provider-attestation-package/v1'));
+  assert.match(bridge, /validateExternalStoreInventoryPaginationProof/);
+  assert.match(bridge, /source collector receipt is not an exact unsigned reflection/);
+  assert.match(bridge, /effective permission evidence is incomplete or includes write capability/);
+  assert.match(bridge, /provider audit coverage must span all seven source collection windows/);
+  assert.match(bridge, /attestation_signatures_present: false/);
+  assert.match(bridge, /deletion_authorized: false/);
+  assert.ok(scopeAttestation.includes('FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON'));
+  assert.match(bridgeTests, /prepares exact unsigned provider-scope claims and four content-addressed evidence artifacts/);
+  assert.match(bridgeTests, /rejects source collector identity reuse/);
+  assert.match(bridgeTests, /requires provider audit read events for all seven unique collection runs/);
+});
+
 test('external inventory source results and pagination page chains are signed and independently read back before erasure acceptance', async () => {
   const manifest = await readRepoFile('services/api/src/saas/external-store-inventory-manifest.ts');
   const manifestTests = await readRepoFile('services/api/src/saas/external-store-inventory-manifest.spec.ts');
