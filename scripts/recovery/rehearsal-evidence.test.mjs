@@ -386,6 +386,41 @@ test('PASS sign-off rejects an idempotent CI replay receipt as a production migr
 
 
 
+test('PASS sign-off rejects incomplete or inconsistent signed erasure ledger provenance', () => {
+  const mutations = [
+    [evidence => { evidence.verification.erasureLedgerScope = 'TENANT_ONLY'; }, /signed erasure ledger scope/],
+    [evidence => { evidence.verification.erasureLedgerSignerFingerprint = null; }, /pinned Ed25519 signer fingerprint/],
+    [evidence => { evidence.verification.erasureLedgerManifestSha256 = null; }, /signed erasure ledger manifest digest/],
+    [evidence => { evidence.verification.erasureLedgerSignatureStatus = 'UNVERIFIED'; }, /erasure ledger signature status/],
+    [evidence => { evidence.verification.erasureLedgerEnumerationStatus = 'PARTIAL'; }, /erasure ledger enumeration completeness/],
+    [evidence => { evidence.verification.erasureLedgerEntryCount = 2; }, /signed erasure ledger entry count/],
+    [evidence => { evidence.verification.erasureLedgerCoverageFromUtc = '2026-10-20T10:00:00Z'; }, /erasure ledger coverage includes restored snapshot/],
+    [evidence => { evidence.verification.erasureLedgerCoverageThroughUtc = '2026-10-20T10:00:00Z'; }, /erasure ledger coverage watermark matches replay watermark/],
+    [evidence => { evidence.verification.erasureLedgerGeneratedAtUtc = '2026-10-20T09:57:00Z'; }, /signed erasure ledger generated during rehearsal/],
+  ];
+  for (const [mutate, expected] of mutations) {
+    const directory = mkdtempSync(join(tmpdir(), 'factoryos-dr-signoff-ledger-provenance-'));
+    try {
+      const evidencePath = join(directory, 'receipt.json');
+      const evidence = sampleEvidence();
+      mutate(evidence);
+      writeFileSync(evidencePath, JSON.stringify(evidence, null, 2), { mode: 0o600 });
+      const result = run(process.execPath, [signoff,
+        '--evidence', evidencePath,
+        '--decision', 'PASS',
+        '--operator', 'DB Operator',
+        '--approver', 'Release Approver',
+        '--notes', 'Signed tombstone ledger provenance regression test.',
+        '--reference', 'CHG-DR-LEDGER-PROVENANCE-101',
+      ]);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, expected);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+});
+
 test('PASS sign-off rejects restore evidence with unresolved erasure replay residuals', () => {
   const directory = mkdtempSync(join(tmpdir(), 'factoryos-dr-signoff-erasure-residuals-'));
   try {
