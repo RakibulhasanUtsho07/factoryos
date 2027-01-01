@@ -7,7 +7,7 @@ import { DatabaseService } from '../database/database.service';
 import { IamService } from '../iam/iam.service';
 import { EXTERNAL_COPY_COVERAGE_STORE_KINDS, UNCLASSIFIED_EXTERNAL_STORE_KIND } from './saas-tenant-propagation.adapters';
 import { BackupCopyClassEvidenceArtifactReader } from './backup-copy-class-evidence-artifact-reader';
-import { validateExternalStoreInventoryManifest } from './external-store-inventory-manifest';
+import { validateExternalStoreInventoryManifest, verifyExternalStoreInventorySourceArtifacts } from './external-store-inventory-manifest';
 import { verifyExternalCopyCoverageEvidenceAttestation, type ExternalCopyCoverageEvidenceAttestationPayload } from './backup-copy-class-evidence-attestation';
 import { SaasTransferDatasetCategory } from './dto/create-saas-schema-compatibility-rule.dto';
 import { CreateSaasExternalCopyCoverageDto } from './dto/create-saas-external-copy-coverage.dto';
@@ -61,7 +61,8 @@ export class SaasTenantExternalCopyCoverageService {
   if (storeKind === UNCLASSIFIED_EXTERNAL_STORE_KIND && disposition === 'NOT_APPLICABLE') {
    const artifact = await this.evidenceArtifactReader.readVerifiedArtifact(evidenceReference,evidenceSha256);
    try {
-    validateExternalStoreInventoryManifest(artifact.bytes,tenantId,category);
+    const manifest = validateExternalStoreInventoryManifest(artifact.bytes,tenantId,category);
+    await verifyExternalStoreInventorySourceArtifacts(manifest,this.evidenceArtifactReader,evidenceReference);
    } catch (error) {
     if (error instanceof ServiceUnavailableException) throw error;
     throw new BadRequestException('UNCLASSIFIED_EXTERNAL_STORE NOT_APPLICABLE requires a complete, current, scope-bound external inventory manifest');
@@ -131,7 +132,8 @@ export class SaasTenantExternalCopyCoverageService {
     if (current.store_kind === UNCLASSIFIED_EXTERNAL_STORE_KIND && current.disposition === 'NOT_APPLICABLE') {
      const artifact = await this.evidenceArtifactReader.readVerifiedArtifact(current.evidence_reference,current.evidence_sha256);
      try {
-      validateExternalStoreInventoryManifest(artifact.bytes,current.tenant_id,current.category_code);
+      const manifest = validateExternalStoreInventoryManifest(artifact.bytes,current.tenant_id,current.category_code);
+      await verifyExternalStoreInventorySourceArtifacts(manifest,this.evidenceArtifactReader,current.evidence_reference);
      } catch (error) {
       if (error instanceof ServiceUnavailableException) throw error;
       throw new ConflictException('UNCLASSIFIED_EXTERNAL_STORE cannot be accepted without a complete, current, scope-bound external inventory manifest');

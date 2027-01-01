@@ -16,6 +16,8 @@ const INVENTORY_STORE_KINDS = new Set([
   'LEARNING_ARTIFACT', 'EXTERNAL_PROVIDER', 'REPLICA', 'BACKUP',
 ]);
 const SAFE_INVENTORY_REFERENCE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/;
+const SAFE_ARTIFACT_REFERENCE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
+const MAX_SOURCE_RESULT_ARTIFACT_BYTES = 16 * 1024 * 1024;
 const SHA256 = /^[a-f0-9]{64}$/;
 const KEY_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
 const SIGNATURE = /^[A-Za-z0-9_-]{86}$/;
@@ -30,7 +32,7 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
   let manifest;
   try { manifest = JSON.parse(bytes.toString('utf8')); } catch { fail('evidence is not valid JSON'); }
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)
-    || manifest.schema !== 'factoryos.external-store-inventory/v2'
+    || manifest.schema !== 'factoryos.external-store-inventory/v3'
     || typeof manifest.tenant_id !== 'string' || manifest.tenant_id.toLowerCase() !== tenantId.toLowerCase()
     || manifest.category_code !== body.category_code
     || typeof manifest.manifest_id !== 'string' || !UUID.test(manifest.manifest_id)) {
@@ -108,6 +110,7 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
 
   const seen = new Set();
   const collectionRuns = new Set();
+  const resultArtifactReferences = new Set();
   for (const source of manifest.sources) {
     if (!source || typeof source !== 'object' || Array.isArray(source)
       || !INVENTORY_SOURCE_KINDS.includes(source.source_kind) || seen.has(source.source_kind)) {
@@ -122,6 +125,10 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
       || !Number.isSafeInteger(source.pages_fetched) || source.pages_fetched < 1 || source.pages_fetched > 100000
       || !Number.isSafeInteger(source.item_count) || source.item_count < 0
       || typeof source.result_sha256 !== 'string' || !SHA256.test(source.result_sha256)
+      || typeof source.result_artifact_reference !== 'string' || !SAFE_ARTIFACT_REFERENCE.test(source.result_artifact_reference)
+      || resultArtifactReferences.has(source.result_artifact_reference)
+      || !Number.isSafeInteger(source.result_artifact_size_bytes) || source.result_artifact_size_bytes < 1
+      || source.result_artifact_size_bytes > MAX_SOURCE_RESULT_ARTIFACT_BYTES
       || source.scope_sha256 !== scopeDigest
       || typeof source.attestation_key_id !== 'string' || !KEY_ID.test(source.attestation_key_id)
       || typeof source.attestation_owner_reference !== 'string' || !SAFE_INVENTORY_REFERENCE.test(source.attestation_owner_reference)
@@ -129,6 +136,7 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
       fail('discovery source is incomplete or not bound to the declared scope');
     }
     collectionRuns.add(source.collection_run_reference);
+    resultArtifactReferences.add(source.result_artifact_reference);
     const startedAt = validTime(source.started_at);
     const completedAt = validTime(source.completed_at);
     if (startedAt === null || completedAt === null || completedAt < startedAt) {
@@ -148,7 +156,7 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
       fail('source receipt signature is not canonical');
     }
     const receiptClaims = JSON.stringify({
-      schema: 'factoryos.external-store-inventory-source-receipt/v1',
+      schema: 'factoryos.external-store-inventory-source-receipt/v2',
       attestationKeyId: source.attestation_key_id,
       attestationOwnerReference: source.attestation_owner_reference,
       tenantId: tenantId.toLowerCase(),
@@ -162,6 +170,8 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
       pagesFetched: source.pages_fetched,
       itemCount: source.item_count,
       resultSha256: source.result_sha256,
+      resultArtifactReference: source.result_artifact_reference,
+      resultArtifactSizeBytes: source.result_artifact_size_bytes,
       scopeSha256: source.scope_sha256,
       startedAt: source.started_at,
       completedAt: source.completed_at,

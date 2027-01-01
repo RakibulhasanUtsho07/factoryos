@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -63,7 +63,7 @@ function createExternalInventoryManifest(tenantId: string, categoryCode: string)
     region_references: ['region.ci.primary'],
   };
   const scopeSha256 = digestExternalStoreInventoryScope(scope);
-  const manifestId = '17000000-0000-4000-8000-000000000001';
+  const manifestId = randomUUID();
   const sources = REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.map((sourceKind) => {
     const collector = inventoryCollectorKeys.get(sourceKind)!;
     const receipt = {
@@ -74,7 +74,9 @@ function createExternalInventoryManifest(tenantId: string, categoryCode: string)
       pagination_exhausted: true,
       pages_fetched: 1,
       item_count: 0,
-      result_sha256: createHash('sha256').update(sourceKind).digest('hex'),
+      result_sha256: createHash('sha256').update(Buffer.from('[]', 'utf8')).digest('hex'),
+      result_artifact_reference: 'evidence.inventory-source.' + sourceKind.toLowerCase() + '.' + manifestId.replaceAll('-', ''),
+      result_artifact_size_bytes: Buffer.byteLength('[]', 'utf8'),
       scope_sha256: scopeSha256,
       started_at: now,
       completed_at: now,
@@ -85,6 +87,10 @@ function createExternalInventoryManifest(tenantId: string, categoryCode: string)
     receipt.attestation_signature = sign(null, Buffer.from(canonicalizeExternalStoreInventorySourceReceipt(
       receipt, { tenantId, categoryCode, manifestId },
     ), 'utf8'), collector.privateKey).toString('base64url');
+    const sourceResultPath = join(backupEvidenceRoot, receipt.result_artifact_reference);
+    chmodSync(backupEvidenceRoot, 0o755);
+    writeFileSync(sourceResultPath, Buffer.from('[]', 'utf8'), { mode: 0o444 });
+    chmodSync(sourceResultPath, 0o444);
     return receipt;
   });
   return {
@@ -645,6 +651,28 @@ describe('SaasTenantPropagationService external saga', () => {
     await expect(service.propagateErasure(tenant, propagationExecutor, requestId, {
       expected_version: 4, reason: 'Collector signature must bind the source receipt values',
       idempotency_key: 'external-propagation-source-receipt-tamper',
+    })).rejects.toThrow('UNCLASSIFIED_EXTERNAL_STORE coverage lacks a complete, current, scope-bound external inventory manifest');
+    expect(adapterMocks.every((adapter) => adapter.prepare.mock.calls.length === 0)).toBe(true);
+    expect(adapterMocks.every((adapter) => adapter.erase.mock.calls.length === 0)).toBe(true);
+  });
+
+  it('blocks propagation when a persisted source-result artifact changes after collector signing', async () => {
+    const sentinel = externalCopyCoverageRows.find((row) => row.store_kind === UNCLASSIFIED_EXTERNAL_STORE_KIND);
+    if (!sentinel) throw new Error('Unclassified external-store coverage fixture is missing');
+    const manifestPath = join(backupEvidenceRoot, String(sentinel.evidence_reference));
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+      sources: Array<{ result_artifact_reference: string }>;
+    };
+    const resultPath = join(backupEvidenceRoot, manifest.sources[0]!.result_artifact_reference);
+    chmodSync(backupEvidenceRoot, 0o755);
+    chmodSync(resultPath, 0o644);
+    writeFileSync(resultPath, Buffer.from('tampered provider query result', 'utf8'), { mode: 0o644 });
+    chmodSync(resultPath, 0o444);
+    chmodSync(backupEvidenceRoot, 0o555);
+
+    await expect(service.propagateErasure(tenant, propagationExecutor, requestId, {
+      expected_version: 4, reason: 'Raw collector result artifacts must remain byte-identical to their signed digest',
+      idempotency_key: 'external-propagation-source-result-artifact-tamper',
     })).rejects.toThrow('UNCLASSIFIED_EXTERNAL_STORE coverage lacks a complete, current, scope-bound external inventory manifest');
     expect(adapterMocks.every((adapter) => adapter.prepare.mock.calls.length === 0)).toBe(true);
     expect(adapterMocks.every((adapter) => adapter.erase.mock.calls.length === 0)).toBe(true);

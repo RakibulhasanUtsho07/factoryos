@@ -22,7 +22,7 @@ import { REQUIRED_BACKUP_COPY_CLASSES, S3_BACKUP_COPY_CLASS_ADAPTER_KEY } from '
 import { verifyBackupCopyClassEvidenceAttestation, type BackupCopyClassEvidenceAttestationPayload,
   verifyExternalCopyCoverageEvidenceAttestation, type ExternalCopyCoverageEvidenceAttestationPayload } from './backup-copy-class-evidence-attestation';
 import { BackupCopyClassEvidenceArtifactReader } from './backup-copy-class-evidence-artifact-reader';
-import { validateExternalStoreInventoryManifest } from './external-store-inventory-manifest';
+import { validateExternalStoreInventoryManifest, verifyExternalStoreInventorySourceArtifacts } from './external-store-inventory-manifest';
 import { validatePostgresqlWalPitrInventoryManifest } from './postgresql-wal-pitr-inventory-manifest';
 import type {
   SaasExternalPropagationContext, SaasExternalPropagationDeleteReceipt,
@@ -1703,7 +1703,10 @@ export class SaasTenantPropagationService {
           decision.evidence_reference, decision.evidence_sha256,
         );
         try {
-          validateExternalStoreInventoryManifest(inventoryArtifact.bytes, decision.tenant_id, category);
+          const manifest = validateExternalStoreInventoryManifest(inventoryArtifact.bytes, decision.tenant_id, category);
+          await verifyExternalStoreInventorySourceArtifacts(
+            manifest, this.backupEvidenceArtifactReader, decision.evidence_reference,
+          );
         } catch (error) {
           if (error instanceof ServiceUnavailableException) throw error;
           throw new ConflictException('UNCLASSIFIED_EXTERNAL_STORE coverage lacks a complete, current, scope-bound external inventory manifest for ' + category);

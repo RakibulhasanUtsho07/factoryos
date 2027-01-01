@@ -824,6 +824,41 @@ jobs:
           PGSERVICE
           chmod 600 "$RUNNER_TEMP/factoryos-recovery.pg_service.conf"
           erasure_ledger_sha256="$(sha256sum scripts/recovery/ci-erasure-tombstone-ledger.jsonl | awk '{print $1}')"
+          erasure_ledger_time_utc="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+          erasure_ledger_trusted_key_id="ci-erasure-ledger-source-v1"
+          erasure_ledger_manifest="$recovery_evidence_dir/ci-erasure-ledger.manifest.json"
+          erasure_ledger_signature="$recovery_evidence_dir/ci-erasure-ledger.manifest.sig"
+          erasure_ledger_public_key="$recovery_evidence_dir/ci-erasure-ledger.public.pem"
+          erasure_ledger_trusted_key_sha256="$(node --input-type=module - "$erasure_ledger_manifest" "$erasure_ledger_signature" "$erasure_ledger_public_key" "$erasure_ledger_sha256" "$erasure_ledger_time_utc" <<'NODE'
+          import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+          import { writeFileSync } from 'node:fs';
+          const [manifestPath, signaturePath, publicKeyPath, ledgerSha256, generatedAt] = process.argv.slice(2);
+          const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+          const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' });
+          const manifest = {
+            schema: 'factoryos.dr-erasure-ledger-attestation/v1',
+            key_id: 'ci-erasure-ledger-source-v1',
+            ledger_reference: 'ci-erasure-ledger-fixture-v1',
+            ledger_sha256: ledgerSha256,
+            scope: 'GLOBAL_TENANT_ERASURE_TOMBSTONES',
+            coverage_from_utc: '1970-01-01T00:00:00Z',
+            coverage_through_utc: generatedAt,
+            generated_at_utc: generatedAt,
+            entry_count: 1,
+            tenant_count: 1,
+            enumeration_complete: true,
+            pagination_exhausted: true,
+            source_reference: 'ci-privacy-control-plane-fixture-v1',
+          };
+          const manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+          const signatureBytes = Buffer.from(sign(null, manifestBytes, privateKey).toString('base64url') + '\n');
+          writeFileSync(manifestPath, manifestBytes, { mode: 0o600 });
+          writeFileSync(signaturePath, signatureBytes, { mode: 0o600 });
+          writeFileSync(publicKeyPath, publicKeyPem, { mode: 0o600 });
+          process.stdout.write(createHash('sha256')
+            .update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex'));
+          NODE
+          )"
           export FACTORYOS_CI_EXPECTED_ERASURE_LEDGER_SHA256="$erasure_ledger_sha256"
           psql "postgresql://postgres@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 \
             -c 'CREATE DATABASE factoryos_recovery_restore_test_ci'
@@ -844,7 +879,7 @@ jobs:
           FACTORYOS_RECOVERY_EVIDENCE_JSON="$recovery_evidence_dir/ci-restore-receipt.json" \
           FACTORYOS_CANDIDATE_MIGRATION_MANIFEST=scripts/recovery/ci-candidate-migrations.txt \
           FACTORYOS_RECOVERY_WATERMARK_SQL=scripts/recovery/ci-recovery-watermark.sql \
-          FACTORYOS_RECOVERY_EVENT_TIME_UTC="$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
+          FACTORYOS_RECOVERY_EVENT_TIME_UTC="$erasure_ledger_time_utc" \
           FACTORYOS_RECOVERY_OPERATOR="GitHub Actions CI" \
           FACTORYOS_RECOVERY_APPROVER="Automated CI contract" \
           FACTORYOS_CANDIDATE_SHA="$GITHUB_SHA" \
@@ -852,6 +887,11 @@ jobs:
           FACTORYOS_RESTORE_ERASURE_VERIFY_SQL="$GITHUB_WORKSPACE/scripts/recovery/ci-erasure-tombstone-verify.sql" \
           FACTORYOS_RESTORE_ERASURE_LEDGER_REFERENCE=ci-erasure-ledger-fixture-v1 \
           FACTORYOS_RESTORE_ERASURE_LEDGER_SHA256="$erasure_ledger_sha256" \
+          FACTORYOS_RESTORE_ERASURE_LEDGER_MANIFEST="$erasure_ledger_manifest" \
+          FACTORYOS_RESTORE_ERASURE_LEDGER_SIGNATURE="$erasure_ledger_signature" \
+          FACTORYOS_RESTORE_ERASURE_LEDGER_PUBLIC_KEY="$erasure_ledger_public_key" \
+          FACTORYOS_RESTORE_ERASURE_LEDGER_TRUSTED_KEY_ID="$erasure_ledger_trusted_key_id" \
+          FACTORYOS_RESTORE_ERASURE_LEDGER_TRUSTED_KEY_SHA256="$erasure_ledger_trusted_key_sha256" \
           bash scripts/recovery/postgres-backup-restore-rehearsal.sh
           rm -rf "$recovery_home"
           rm -f "$RUNNER_TEMP/factoryos-ci-recovery-key.params" "$RUNNER_TEMP/factoryos-recovery.pg_service.conf"
@@ -886,6 +926,15 @@ jobs:
           assert.equal(receipt.verification.erasureReplayStatus, 'PASS');
           assert.equal(receipt.verification.erasureReplayLedgerReference, 'ci-erasure-ledger-fixture-v1');
           assert.equal(receipt.verification.erasureReplayLedgerSha256, process.env.FACTORYOS_CI_EXPECTED_ERASURE_LEDGER_SHA256);
+          assert.equal(receipt.verification.erasureLedgerScope, 'GLOBAL_TENANT_ERASURE_TOMBSTONES');
+          assert.equal(receipt.verification.erasureLedgerSignatureStatus, 'VALID_PINNED_ED25519_SIGNER');
+          assert.equal(receipt.verification.erasureLedgerEnumerationStatus, 'COMPLETE_PAGINATION_EXHAUSTED');
+          assert.equal(receipt.verification.erasureLedgerEntryCount, 1);
+          assert.equal(receipt.verification.erasureLedgerTenantCount, 1);
+          assert.equal(receipt.verification.erasureLedgerVerifiedTenantCount, 1);
+          assert.match(receipt.verification.erasureLedgerSignerFingerprint, /^[a-f0-9]{64}$/);
+          assert.match(receipt.verification.erasureLedgerManifestSha256, /^[a-f0-9]{64}$/);
+          assert.match(receipt.verification.erasureLedgerSignatureSha256, /^[a-f0-9]{64}$/);
           assert.equal(receipt.verification.erasureReplayRequests, 1);
           assert.equal(receipt.verification.erasureVerificationRequests, 1);
           assert.equal(receipt.verification.erasureVerificationResiduals, 0);

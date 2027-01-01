@@ -478,12 +478,12 @@ test('external copy-coverage decisions require trusted signatures and exact sour
   assert.ok(inventoryManifest.includes('EXTERNAL_STORE_INVENTORY_SOURCE_RECEIPT_SCHEMA'));
   assert.ok(inventoryManifest.includes('FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON'));
   assert.ok(inventoryManifest.includes('canonicalizeExternalStoreInventorySourceReceipt'));
-  assert.ok(sourceReceiptSigner.includes('factoryos.external-store-inventory-source-receipt/v1'));
+  assert.ok(sourceReceiptSigner.includes('factoryos.external-store-inventory-source-receipt/v2'));
   assert.ok(sourceReceiptSigner.includes('pagination_exhausted'));
   assert.ok(sourceReceiptSignerTest.includes('valid Ed25519 signature'));
   assert.ok(sourceReceiptSignerTest.includes('rejects incomplete pagination'));
   assert.ok(sourceTrustExample.includes('FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON=[]'));
-  assert.ok(inventoryEvidenceDoc.includes('factoryos.external-store-inventory/v2'));
+  assert.ok(inventoryEvidenceDoc.includes('factoryos.external-store-inventory/v3'));
   assert.ok(inventoryEvidenceDoc.includes('Independently trusted source receipts'));
   assert.ok(inventoryEvidenceDoc.includes('does **not** independently call cloud provider APIs'));
   assert.ok(propagation.includes('validateExternalStoreInventoryManifest'));
@@ -643,4 +643,48 @@ test('finance retention is backed by a registered, bounded, read-only ledger inv
   assert.match(contract, /immutable DELETE guard is missing for finance ledger relation/);
   assert.match(contract, /p\.prosrc ILIKE '%RAISE EXCEPTION%'/);
   assert.match(env, /FACTORYOS_FINANCE_RETENTION_MODE=INVENTORY_ONLY/);
+});
+
+
+test('external inventory source result artifacts are independently signed and read back before erasure acceptance', async () => {
+  const manifest = await readRepoFile('services/api/src/saas/external-store-inventory-manifest.ts');
+  const manifestTests = await readRepoFile('services/api/src/saas/external-store-inventory-manifest.spec.ts');
+  const coverage = await readRepoFile('services/api/src/saas/saas-tenant-external-copy-coverage.service.ts');
+  const propagation = await readRepoFile('services/api/src/saas/saas-tenant-propagation.service.ts');
+  const collectorSigner = await readRepoFile('scripts/security/sign-external-store-inventory-source-receipt.mjs');
+  const collectorTests = await readRepoFile('scripts/security/sign-external-store-inventory-source-receipt.test.mjs');
+  const ownerSigner = await readRepoFile('scripts/security/sign-external-copy-coverage-evidence.mjs');
+  const ownerTests = await readRepoFile('scripts/security/sign-external-copy-coverage-evidence.test.mjs');
+  const evidenceDoc = await readRepoFile('docs/external-store-inventory-evidence.md');
+  const runbook = await readRepoFile(RUNBOOK);
+  const postgresWorkflow = await readRepoFile('.github/workflows/api-postgres-ci.yml');
+
+  assert.ok(manifest.includes('factoryos.external-store-inventory/v3'));
+  assert.ok(manifest.includes('factoryos.external-store-inventory-source-receipt/v2'));
+  assert.match(manifest, /result_artifact_reference/);
+  assert.match(manifest, /result_artifact_size_bytes/);
+  assert.ok(manifest.includes('MAX_SOURCE_RESULT_ARTIFACT_BYTES = 16 * 1024 * 1024'));
+  assert.match(manifest, /verifyExternalStoreInventorySourceArtifacts/);
+  assert.ok(manifest.includes('reader.verifyArtifact(reference, source.result_sha256)'));
+  assert.match(manifestTests, /independently reads every source result artifact/);
+  assert.match(manifestTests, /rejects changed source bytes, wrong byte counts and manifest self-reference/);
+  assert.match(coverage, /await verifyExternalStoreInventorySourceArtifacts/);
+  assert.match(propagation, /await verifyExternalStoreInventorySourceArtifacts/);
+  assert.match(collectorSigner, /--result-artifact-file/);
+  assert.match(collectorSigner, /result_sha256 does not match the exact persisted query-result artifact bytes/);
+  assert.match(collectorSigner, /O_NOFOLLOW/);
+  assert.match(collectorSigner, /modePolicy === 'read-only'/);
+  assert.match(collectorTests, /digest or byte count that does not match/);
+  assert.match(collectorTests, /rejects writable or symlinked result artifacts and exposed private keys/);
+  assert.ok(ownerSigner.includes('factoryos.external-store-inventory/v3'));
+  assert.ok(ownerSigner.includes('factoryos.external-store-inventory-source-receipt/v2'));
+  assert.match(ownerSigner, /resultArtifactSizeBytes/);
+  assert.ok(ownerTests.includes('factoryos.external-store-inventory/v3'));
+  assert.match(evidenceDoc, /re-reads all seven source result artifacts/);
+  assert.match(evidenceDoc, /result_artifact_size_bytes/);
+  assert.match(runbook, /API re-reads all seven raw result artifacts/);
+  assert.ok(postgresWorkflow.includes('factoryos.dr-erasure-ledger-attestation/v1'));
+  assert.match(postgresWorkflow, /FACTORYOS_RESTORE_ERASURE_LEDGER_MANIFEST/);
+  assert.match(postgresWorkflow, /FACTORYOS_RESTORE_ERASURE_LEDGER_TRUSTED_KEY_SHA256/);
+  assert.match(postgresWorkflow, /coverage_through_utc: generatedAt/);
 });

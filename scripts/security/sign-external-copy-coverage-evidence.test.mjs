@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign, verify } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 
-const script = resolve('scripts/security/sign-external-copy-coverage-evidence.mjs');
+const script = resolve(dirname(fileURLToPath(import.meta.url)), 'sign-external-copy-coverage-evidence.mjs');
 const tenantId = '28000000-0000-4000-8000-000000000001';
 const inventorySourceKinds = [
   'TENANT_SCOPE_CATALOG', 'RESOURCE_TYPE_CATALOG', 'IAM_WRITER_PRINCIPALS',
@@ -16,7 +17,7 @@ const inventorySourceKinds = [
 
 function sourceReceiptClaims(receipt, context) {
   return JSON.stringify({
-    schema: 'factoryos.external-store-inventory-source-receipt/v1',
+    schema: 'factoryos.external-store-inventory-source-receipt/v2',
     attestationKeyId: receipt.attestation_key_id,
     attestationOwnerReference: receipt.attestation_owner_reference,
     tenantId: context.tenantId.toLowerCase(),
@@ -30,6 +31,8 @@ function sourceReceiptClaims(receipt, context) {
     pagesFetched: receipt.pages_fetched,
     itemCount: receipt.item_count,
     resultSha256: receipt.result_sha256,
+    resultArtifactReference: receipt.result_artifact_reference,
+    resultArtifactSizeBytes: receipt.result_artifact_size_bytes,
     scopeSha256: receipt.scope_sha256,
     startedAt: receipt.started_at,
     completedAt: receipt.completed_at,
@@ -66,6 +69,8 @@ function completeInventoryEvidence(categoryCode = 'BUSINESS_DATA') {
       pages_fetched: 1,
       item_count: 0,
       result_sha256: createHash('sha256').update(sourceKind).digest('hex'),
+      result_artifact_reference: 'artifact.' + sourceKind.toLowerCase(),
+      result_artifact_size_bytes: sourceKind.length,
       scope_sha256: scopeSha256,
       started_at: now,
       completed_at: now,
@@ -81,7 +86,7 @@ function completeInventoryEvidence(categoryCode = 'BUSINESS_DATA') {
   });
   return {
     bytes: Buffer.from(JSON.stringify({
-      schema: 'factoryos.external-store-inventory/v2',
+      schema: 'factoryos.external-store-inventory/v3',
       manifest_id: manifestId,
       tenant_id: tenantId,
       category_code: categoryCode,

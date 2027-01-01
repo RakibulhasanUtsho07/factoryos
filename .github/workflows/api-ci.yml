@@ -187,6 +187,12 @@ jobs:
           node --check ../../scripts/performance/observability-slo-policy.mjs
           npm run test:recovery:contract
           node --test ../../scripts/security/production-security-config.test.mjs
+      - name: Validate external inventory source artifact signatures and read-back
+        run: |
+          node --check scripts/security/sign-external-store-inventory-source-receipt.mjs
+          node --check scripts/security/sign-external-copy-coverage-evidence.mjs
+          node --check scripts/audit/external-erasure-copy-retention-contract.test.mjs
+          node --test scripts/security/sign-external-store-inventory-source-receipt.test.mjs scripts/security/sign-external-copy-coverage-evidence.test.mjs scripts/audit/external-erasure-copy-retention-contract.test.mjs
       - name: Lint API
         working-directory: services/api
         run: npm run lint
