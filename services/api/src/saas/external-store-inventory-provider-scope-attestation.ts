@@ -420,6 +420,13 @@ export function validateExternalInventoryProviderScopeAttestations(
   return manifest.provider_scope_attestations as ExternalInventoryProviderScopeAttestation[];
 }
 
+function assertAllowedFields(value: Record<string, unknown>, allowed: string[], label: string): void {
+  const fields = new Set(allowed);
+  if (Object.keys(value).some((field) => !fields.has(field))) {
+    throw new Error(label + ' contains unsupported fields; provider credentials and opaque session tokens are not permitted');
+  }
+}
+
 function parseArtifact(bytes: Buffer, name: string): Record<string, unknown> {
   let parsed: unknown;
   try { parsed = JSON.parse(bytes.toString('utf8')) as unknown; } catch {
@@ -472,6 +479,7 @@ export async function verifyExternalInventoryProviderScopeArtifacts(
     }
 
     const identity = decoded.get('provider identity')!;
+    assertAllowedFields(identity, ['schema','provider_reference','principal_reference','principal_type','session_reference','identity_verified','provider_request_reference','observed_at'], 'provider identity');
     if (identity.schema !== EXTERNAL_INVENTORY_PROVIDER_IDENTITY_SCHEMA
       || identity.provider_reference !== attestation.provider_reference
       || identity.principal_reference !== attestation.principal_reference
@@ -484,6 +492,7 @@ export async function verifyExternalInventoryProviderScopeArtifacts(
     timestamp(identity.observed_at, 'provider identity observed_at', Date.now());
 
     const permissions = decoded.get('read-only permissions')!;
+    assertAllowedFields(permissions, ['schema','provider_reference','principal_reference','evaluator_reference','evaluated_scope_sha256','evaluation_complete','decision','effective_read_action_count','effective_write_actions','wildcard_write_grants','unresolved_permission_edges','policy_snapshot_sha256','evaluated_at'], 'read-only permission');
     if (permissions.schema !== EXTERNAL_INVENTORY_READ_ONLY_PERMISSION_SCHEMA
       || permissions.provider_reference !== attestation.provider_reference
       || permissions.principal_reference !== attestation.principal_reference
@@ -502,6 +511,7 @@ export async function verifyExternalInventoryProviderScopeArtifacts(
     timestamp(permissions.evaluated_at, 'permission evaluation evaluated_at', Date.now());
 
     const enumeration = decoded.get('scope enumeration')!;
+    assertAllowedFields(enumeration, ['schema','provider_reference','enumeration_complete','pagination_exhausted','pages_fetched','account_references','project_references','region_references','resource_count','enumerator_reference','observed_at'], 'scope enumeration');
     if (enumeration.schema !== EXTERNAL_INVENTORY_SCOPE_ENUMERATION_SCHEMA
       || enumeration.provider_reference !== attestation.provider_reference
       || enumeration.enumeration_complete !== true || enumeration.pagination_exhausted !== true
@@ -521,6 +531,7 @@ export async function verifyExternalInventoryProviderScopeArtifacts(
     timestamp(enumeration.observed_at, 'scope enumeration observed_at', Date.now());
 
     const audit = decoded.get('provider audit')!;
+    assertAllowedFields(audit, ['schema','provider_reference','principal_reference','audit_coverage_complete','audit_source_reference','coverage_start_utc','coverage_end_utc','events','event_count','write_event_count'], 'provider audit');
     if (audit.schema !== EXTERNAL_INVENTORY_PROVIDER_AUDIT_SCHEMA
       || audit.provider_reference !== attestation.provider_reference
       || audit.principal_reference !== attestation.principal_reference
@@ -541,6 +552,7 @@ export async function verifyExternalInventoryProviderScopeArtifacts(
     for (const eventValue of audit.events) {
       const event = object(eventValue);
       if (!event) throw new Error('provider audit event must be an object');
+      assertAllowedFields(event, ['collection_run_reference','request_reference','operation'], 'provider audit event');
       const runReference = safeReference(event.collection_run_reference, 'audit.event.collection_run_reference');
       safeReference(event.request_reference, 'audit.event.request_reference');
       if (!sourceRuns.includes(runReference) || !READ_ONLY_AUDIT_OPERATIONS.has(String(event.operation))) {
