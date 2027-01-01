@@ -121,6 +121,19 @@ function sampleEvidence() {
       erasureReplayLedgerReference: 'external-ledger-prod-2026-10-20',
       erasureReplayLedgerSha256: 'd'.repeat(64),
       erasureReplayLedgerWatermarkUtc: '2026-10-20T10:01:00Z',
+      erasureLedgerScope: 'GLOBAL_TENANT_ERASURE_TOMBSTONES',
+      erasureLedgerSourceReference: 'privacy-control-plane-prod-v1',
+      erasureLedgerSigningKeyId: 'dr-ledger-source-v1',
+      erasureLedgerSignerFingerprint: '9'.repeat(64),
+      erasureLedgerManifestSha256: '7'.repeat(64),
+      erasureLedgerSignatureSha256: '8'.repeat(64),
+      erasureLedgerCoverageFromUtc: '2026-10-20T09:00:00Z',
+      erasureLedgerCoverageThroughUtc: '2026-10-20T10:01:00Z',
+      erasureLedgerGeneratedAtUtc: '2026-10-20T10:01:05Z',
+      erasureLedgerEntryCount: 3,
+      erasureLedgerTenantCount: 1,
+      erasureLedgerSignatureStatus: 'VALID_PINNED_ED25519_SIGNER',
+      erasureLedgerEnumerationStatus: 'COMPLETE_PAGINATION_EXHAUSTED',
       erasureReplayRequests: 3,
       erasureReplayResiduals: 0,
       erasureVerificationRequests: 3,
@@ -178,6 +191,19 @@ test('evidence writer records measured outcomes without claiming operator sign-o
       FACTORYOS_DR_ERASURE_LEDGER_REFERENCE: 'external-ledger-prod-2026-10-20',
       FACTORYOS_DR_ERASURE_LEDGER_SHA256: 'd'.repeat(64),
       FACTORYOS_DR_ERASURE_LEDGER_WATERMARK_UTC: '2026-10-20T10:01:00Z',
+      FACTORYOS_DR_ERASURE_LEDGER_SCOPE: 'GLOBAL_TENANT_ERASURE_TOMBSTONES',
+      FACTORYOS_DR_ERASURE_LEDGER_SOURCE_REFERENCE: 'privacy-control-plane-prod-v1',
+      FACTORYOS_DR_ERASURE_LEDGER_KEY_ID: 'dr-ledger-source-v1',
+      FACTORYOS_DR_ERASURE_LEDGER_SIGNER_FINGERPRINT: '9'.repeat(64),
+      FACTORYOS_DR_ERASURE_LEDGER_MANIFEST_SHA256: '7'.repeat(64),
+      FACTORYOS_DR_ERASURE_LEDGER_SIGNATURE_SHA256: '8'.repeat(64),
+      FACTORYOS_DR_ERASURE_LEDGER_COVERAGE_FROM_UTC: '2026-10-20T09:00:00Z',
+      FACTORYOS_DR_ERASURE_LEDGER_COVERAGE_THROUGH_UTC: '2026-10-20T10:01:00Z',
+      FACTORYOS_DR_ERASURE_LEDGER_GENERATED_AT_UTC: '2026-10-20T10:01:05Z',
+      FACTORYOS_DR_ERASURE_LEDGER_ENTRY_COUNT: '3',
+      FACTORYOS_DR_ERASURE_LEDGER_TENANT_COUNT: '1',
+      FACTORYOS_DR_ERASURE_LEDGER_SIGNATURE_STATUS: 'VALID_PINNED_ED25519_SIGNER',
+      FACTORYOS_DR_ERASURE_LEDGER_ENUMERATION_STATUS: 'COMPLETE_PAGINATION_EXHAUSTED',
       FACTORYOS_DR_ERASURE_REPLAYED_REQUESTS: '3',
       FACTORYOS_DR_ERASURE_REPLAY_RESIDUALS: '0',
       FACTORYOS_DR_ERASURE_VERIFIED_REQUESTS: '3',
@@ -212,6 +238,12 @@ test('evidence writer records measured outcomes without claiming operator sign-o
     assert.equal(receipt.verification.apiReadinessStatus, 'PASS');
     assert.equal(receipt.verification.erasureReplayStatus, 'PASS');
     assert.equal(receipt.verification.erasureReplayLedgerSha256, 'd'.repeat(64));
+    assert.equal(receipt.verification.erasureLedgerScope, 'GLOBAL_TENANT_ERASURE_TOMBSTONES');
+    assert.equal(receipt.verification.erasureLedgerSignerFingerprint, '9'.repeat(64));
+    assert.equal(receipt.verification.erasureLedgerManifestSha256, '7'.repeat(64));
+    assert.equal(receipt.verification.erasureLedgerSignatureStatus, 'VALID_PINNED_ED25519_SIGNER');
+    assert.equal(receipt.verification.erasureLedgerEntryCount, 3);
+    assert.equal(receipt.verification.erasureLedgerTenantCount, 1);
     assert.equal(receipt.verification.erasureReplayRequests, 3);
     assert.equal(receipt.verification.erasureReplayResiduals, 0);
     assert.equal(receipt.verification.erasureVerificationRequests, 3);
@@ -649,6 +681,9 @@ test('DR release-gate workflow verifies signed approved backup, Environment revi
   assert.match(workflow, /FACTORYOS_DR_BACKUP_SIGNER_FINGERPRINT/);
   assert.match(workflow, /FACTORYOS_BACKUP_SOURCE_MODE=APPROVED_ARTIFACT/);
   assert.match(script, /verify-approved-postgres-backup\.mjs/);
+  assert.match(script, /verify-erasure-tombstone-ledger\.mjs/);
+  assert.match(workflow, /FACTORYOS_DR_ERASURE_LEDGER_TRUSTED_KEY_SHA256/);
+  assert.match(workflow, /ERASURE_LEDGER_MANIFEST_INPUT/);
   assert.match(workflow, /actions\/runs\/\$GITHUB_RUN_ID\/approvals/);
   assert.match(workflow, /verify-dr-environment-approval\.mjs/);
   assert.match(workflow, /FACTORYOS_DR_SECURE_TMPDIR/);
