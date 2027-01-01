@@ -745,7 +745,8 @@ test('external inventory source results and pagination page chains are signed an
   assert.match(providerScopeSignerTests, /refuses audit evidence that does not cover every source collection run/);
   assert.match(evidenceDoc, /Manifest v5 requires four separately persisted evidence files/);
   assert.match(evidenceDoc, /FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON/);
-  assert.match(runbook, /revalidates the page chains/);
+  assert.ok(runbook.includes('API re-reads all seven result artifacts, seven pagination-proof artifacts and all four provider evidence artifacts per provider'));
+  assert.ok(runbook.includes('validates their content'));
   assert.ok(runbook.includes('one-way request/next-cursor digest'));
   assert.ok(runbook.includes('final null continuation cursor'));
   assert.ok(runbook.includes('exactly one independent provider-scope attestation for each provider reference'));
