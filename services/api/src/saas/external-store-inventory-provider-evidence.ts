@@ -81,6 +81,8 @@ export interface ExternalStoreInventoryProviderPage {
   read_only_access_verified: boolean;
   query_sha256: string;
   audit_reference: string;
+  /** Scopes whose provider catalog segment was observed on this page, including empty catalogs. */
+  scopes_covered: ExternalStoreInventoryProviderScope[];
   items: Array<{ scope: ExternalStoreInventoryProviderScope; reference: string; value: Record<string, unknown> }>;
   next_page_token: string | null;
 }
@@ -484,6 +486,9 @@ async function captureSource(
   let token: string | null = null;
   let requestCursorSha = externalInventoryInitialCursorDigest();
   const seenTokens = new Set<string>();
+  const allowedScopeKeys = new Set(scopes.map(scopeKey));
+  const coveredScopeKeys = new Set<string>();
+  const pageCountByScope = new Map<string, number>();
 
   do {
     if (budgets.pages.total >= budgets.pages.maximum) return fail('external inventory exceeded its global page budget');
@@ -502,8 +507,26 @@ async function captureSource(
     }
     const auditReference = safeReference(page.audit_reference, kind + ' provider query audit reference');
     auditReferences.add(auditReference);
+    if (!Array.isArray(page.scopes_covered) || page.scopes_covered.length < 1) {
+      return fail(kind + ' page must identify at least one provider scope covered by this query page');
+    }
+    const pageScopeKeys = new Set<string>();
+    for (const rawScope of page.scopes_covered) {
+      const pageScopeKey = scopeKey(normalizeScope(rawScope));
+      if (!allowedScopeKeys.has(pageScopeKey) || pageScopeKeys.has(pageScopeKey)) {
+        return fail(kind + ' page scope coverage is outside the authoritative scope set or duplicated');
+      }
+      pageScopeKeys.add(pageScopeKey);
+      coveredScopeKeys.add(pageScopeKey);
+      const scopePageCount = (pageCountByScope.get(pageScopeKey) ?? 0) + 1;
+      pageCountByScope.set(pageScopeKey, scopePageCount);
+      if (scopePageCount > bounds.maxPages) return fail(kind + ' exceeded its per-provider-scope page limit');
+    }
     if (!Array.isArray(page.items) || page.items.length > bounds.pageSize) {
       return fail(kind + ' page items must be an array no larger than the requested page size');
+    }
+    if (page.items.some((item) => !isRecord(item) || !pageScopeKeys.has(scopeKey(normalizeScope(item.scope))))) {
+      return fail(kind + ' page contains an item outside the page scope coverage declaration');
     }
     const items = normalizeItems(page.items, scopes, kind, referenceSet);
     const dataBytes = Buffer.from(canonicalJson(items) + '\n', 'utf8');
@@ -545,6 +568,10 @@ async function captureSource(
     token = next;
   } while (token !== null);
 
+  if (coveredScopeKeys.size !== allowedScopeKeys.size
+    || [...allowedScopeKeys].some((key) => !coveredScopeKeys.has(key))) {
+    return fail(kind + ' provider pagination completed without covering every authoritative account/project/region scope');
+  }
   if (pagesFetched < 1) return fail(kind + ' did not produce any provider pages');
   const resultBytes = Buffer.concat(pageBytes);
   const resultDigest = sha256(resultBytes);
@@ -710,6 +737,10 @@ export async function scanExternalStoreInventoryResidualsIndependently(
   const verificationReference = safeReference(input.verification_reference, 'verification_reference');
   const inventoryPrincipal = safeReference(input.inventory_collector_principal_reference, 'inventory collector principal');
   const deletionPrincipal = safeReference(input.deletion_executor_principal_reference, 'deletion executor principal');
+  if (!Array.isArray(input.archive_writer_principal_references)
+    || input.archive_writer_principal_references.length > MAX_REFERENCE_SET) {
+    return fail('archive writer principal list is malformed or exceeds its bound');
+  }
   const archivePrincipals = input.archive_writer_principal_references.map((item) =>
     safeReference(item, 'archive writer principal'));
   const forbiddenPrincipals = new Set([inventoryPrincipal, deletionPrincipal, ...archivePrincipals]);
@@ -735,7 +766,11 @@ export async function scanExternalStoreInventoryResidualsIndependently(
   }
   const candidates = new Map<string, ExternalStoreInventoryResidualIdentity>();
   for (const raw of input.candidate_identities) {
-    const normalized = normalizeResidualIdentity(raw, raw.source_kind);
+    if (!isRecord(raw) || typeof raw.source_kind !== 'string'
+      || !EXTERNAL_STORE_INVENTORY_PROVIDER_SOURCE_KINDS.includes(raw.source_kind as ExternalStoreInventoryProviderSourceKind)) {
+      return fail('independent residual candidate has an unsupported source kind');
+    }
+    const normalized = normalizeResidualIdentity(raw, raw.source_kind as ExternalStoreInventoryProviderSourceKind);
     if (!expectedProviderScopes.some((scope) => scopeKey(scope) === scopeKey(normalized.scope))) {
       return fail('residual candidate is outside the expected provider scope');
     }
