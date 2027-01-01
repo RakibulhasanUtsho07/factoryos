@@ -99,6 +99,7 @@ const receipt = {
     erasureLedgerGeneratedAtUtc: required('FACTORYOS_DR_ERASURE_LEDGER_GENERATED_AT_UTC'),
     erasureLedgerEntryCount: numberOrNull('FACTORYOS_DR_ERASURE_LEDGER_ENTRY_COUNT'),
     erasureLedgerTenantCount: numberOrNull('FACTORYOS_DR_ERASURE_LEDGER_TENANT_COUNT'),
+    erasureLedgerVerifiedTenantCount: numberOrNull('FACTORYOS_DR_ERASURE_LEDGER_VERIFIED_TENANT_COUNT'),
     erasureLedgerSignatureStatus: required('FACTORYOS_DR_ERASURE_LEDGER_SIGNATURE_STATUS') ?? 'NOT_RUN',
     erasureLedgerEnumerationStatus: required('FACTORYOS_DR_ERASURE_LEDGER_ENUMERATION_STATUS') ?? 'NOT_RUN',
     erasureReplayRequests: numberOrNull('FACTORYOS_DR_ERASURE_REPLAYED_REQUESTS'),
