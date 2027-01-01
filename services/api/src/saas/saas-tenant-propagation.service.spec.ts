@@ -245,7 +245,7 @@ describe('SaasTenantPropagationService', () => {
     );
     expect(result.run.status).toBe('PARTIAL');
     expect(database.transaction).toHaveBeenCalledWith(expect.any(Function), {
-      tenantId, userId: propagationExecutor, isolationLevel: 'REPEATABLE READ', readOnly: true,
+      tenant, userId: propagationExecutor, isolationLevel: 'REPEATABLE READ', readOnly: true,
     });
     const requestVersionQuery = clientQuery.mock.calls.find((call) => String(call[0]).includes('FROM saas_tenant_data_erasure_requests'));
     expect(requestVersionQuery?.[1]).toEqual([tenant, requestId, 1]);
@@ -285,7 +285,7 @@ describe('SaasTenantPropagationService', () => {
     );
     expect(result.resource).toMatchObject({ resourceId, identityDigest: 'f'.repeat(64) });
     expect(database.transaction).toHaveBeenCalledWith(expect.any(Function), {
-      tenantId, userId: propagationExecutor, isolationLevel: 'REPEATABLE READ', readOnly: true,
+      tenant, userId: propagationExecutor, isolationLevel: 'REPEATABLE READ', readOnly: true,
     });
     expect(result.events.items[0]).toMatchObject({ outcomeCode: 'VERIFIED', residualCount: '0' });
     expect(JSON.stringify(result)).not.toContain('resourceReference');
