@@ -1,4 +1,5 @@
 import { ServiceUnavailableException } from '@nestjs/common';
+import { jest } from '@jest/globals';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import {
   canonicalizeExternalStoreInventorySourceReceipt,
