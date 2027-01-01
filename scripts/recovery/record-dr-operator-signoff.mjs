@@ -108,6 +108,10 @@ if (args.decision === 'PASS') {
   const approvedBackupCreatedAt = utcEpochSeconds(evidence.backup?.approvedBackupCreatedAtUtc);
   const erasureLedgerWatermark = utcEpochSeconds(evidence.verification?.erasureReplayLedgerWatermarkUtc);
   const erasureLedgerWatermarkMs = Date.parse(evidence.verification?.erasureReplayLedgerWatermarkUtc ?? '');
+  const erasureLedgerCoverageFrom = utcEpochSeconds(evidence.verification?.erasureLedgerCoverageFromUtc);
+  const erasureLedgerCoverageThrough = utcEpochSeconds(evidence.verification?.erasureLedgerCoverageThroughUtc);
+  const erasureLedgerGeneratedAt = utcEpochSeconds(evidence.verification?.erasureLedgerGeneratedAtUtc);
+  const restoredWatermarkMs = Date.parse(evidence.timestamps?.restoredWatermarkUtc ?? '');
   const eventAtMs = Date.parse(evidence.timestamps?.simulatedIncidentAtUtc ?? '');
   const finishedAtMs = Date.parse(evidence.timestamps?.finishedAtUtc ?? '');
   const candidateManifestPath = evidence.candidate?.migrationManifestPath;
@@ -158,6 +162,20 @@ if (args.decision === 'PASS') {
     ['restore-time erasure tombstone replay', evidence.verification?.erasureReplayStatus === 'PASS'],
     ['opaque erasure ledger reference', typeof evidence.verification?.erasureReplayLedgerReference === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{2,199}$/.test(evidence.verification.erasureReplayLedgerReference)],
     ['erasure ledger digest', /^[a-f0-9]{64}$/.test(evidence.verification?.erasureReplayLedgerSha256 ?? '')],
+    ['signed erasure ledger scope', evidence.verification?.erasureLedgerScope === 'GLOBAL_TENANT_ERASURE_TOMBSTONES'],
+    ['signed erasure ledger source reference', typeof evidence.verification?.erasureLedgerSourceReference === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{2,199}$/.test(evidence.verification.erasureLedgerSourceReference)],
+    ['signed erasure ledger key ID', typeof evidence.verification?.erasureLedgerSigningKeyId === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/.test(evidence.verification.erasureLedgerSigningKeyId)],
+    ['pinned Ed25519 signer fingerprint', /^[a-f0-9]{64}$/.test(evidence.verification?.erasureLedgerSignerFingerprint ?? '')],
+    ['signed erasure ledger manifest digest', /^[a-f0-9]{64}$/.test(evidence.verification?.erasureLedgerManifestSha256 ?? '')],
+    ['signed erasure ledger detached signature digest', /^[a-f0-9]{64}$/.test(evidence.verification?.erasureLedgerSignatureSha256 ?? '')],
+    ['erasure ledger signature status', evidence.verification?.erasureLedgerSignatureStatus === 'VALID_PINNED_ED25519_SIGNER'],
+    ['erasure ledger enumeration completeness', evidence.verification?.erasureLedgerEnumerationStatus === 'COMPLETE_PAGINATION_EXHAUSTED'],
+    ['signed erasure ledger entry count', Number.isSafeInteger(evidence.verification?.erasureLedgerEntryCount) && evidence.verification.erasureLedgerEntryCount >= 0 && evidence.verification.erasureReplayRequests <= evidence.verification.erasureLedgerEntryCount],
+    ['signed erasure ledger tenant count', Number.isSafeInteger(evidence.verification?.erasureLedgerTenantCount) && evidence.verification.erasureLedgerTenantCount >= 0 && evidence.verification.erasureLedgerTenantCount <= evidence.verification.erasureLedgerEntryCount],
+    ['erasure ledger coverage timestamps', erasureLedgerCoverageFrom !== null && erasureLedgerCoverageThrough !== null && erasureLedgerGeneratedAt !== null],
+    ['erasure ledger coverage includes restored snapshot', Number.isFinite(restoredWatermarkMs) && erasureLedgerCoverageFrom !== null && erasureLedgerCoverageFrom <= restoredWatermarkMs / 1000],
+    ['erasure ledger coverage watermark matches replay watermark', erasureLedgerCoverageThrough !== null && erasureLedgerWatermark !== null && erasureLedgerCoverageThrough === erasureLedgerWatermark],
+    ['signed erasure ledger generated during rehearsal', erasureLedgerGeneratedAt !== null && startedAt !== null && finishedAt !== null && erasureLedgerGeneratedAt >= startedAt && erasureLedgerGeneratedAt <= finishedAt],
     ['erasure replay SQL digest', /^[a-f0-9]{64}$/.test(evidence.verification?.erasureReplaySqlSha256 ?? '')],
     ['erasure verification SQL digest', /^[a-f0-9]{64}$/.test(evidence.verification?.erasureVerificationSqlSha256 ?? '')],
     ['read-only erasure verification method', evidence.verification?.erasureVerificationMethod === 'INDEPENDENT_READ_ONLY'],
