@@ -1,8 +1,8 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { ServiceUnavailableException } from '@nestjs/common';
 
-export const EXTERNAL_STORE_INVENTORY_MANIFEST_SCHEMA = 'factoryos.external-store-inventory/v2';
-export const EXTERNAL_STORE_INVENTORY_SOURCE_RECEIPT_SCHEMA = 'factoryos.external-store-inventory-source-receipt/v1';
+export const EXTERNAL_STORE_INVENTORY_MANIFEST_SCHEMA = 'factoryos.external-store-inventory/v3';
+export const EXTERNAL_STORE_INVENTORY_SOURCE_RECEIPT_SCHEMA = 'factoryos.external-store-inventory-source-receipt/v2';
 
 export const REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS = [
   'TENANT_SCOPE_CATALOG',
@@ -27,6 +27,7 @@ const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_SOURCE_COMPLETION_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
 const MAX_SOURCE_TRUSTED_KEYS = 200;
+const MAX_SOURCE_RESULT_ARTIFACT_BYTES = 16 * 1024 * 1024;
 
 export interface ExternalStoreInventoryScope {
   provider_references: string[];
@@ -44,12 +45,30 @@ export interface ExternalStoreInventorySourceReceipt {
   pages_fetched: number;
   item_count: number;
   result_sha256: string;
+  result_artifact_reference: string;
+  result_artifact_size_bytes: number;
   scope_sha256: string;
   started_at: string;
   completed_at: string;
   attestation_key_id: string;
   attestation_owner_reference: string;
   attestation_signature: string;
+}
+
+export interface ExternalStoreInventoryManifest {
+  schema: typeof EXTERNAL_STORE_INVENTORY_MANIFEST_SCHEMA;
+  manifest_id: string;
+  tenant_id: string;
+  category_code: string;
+  sources: ExternalStoreInventorySourceReceipt[];
+}
+
+export interface ExternalStoreInventorySourceArtifactReader {
+  verifyArtifact(reference: string, expectedDigest: string): Promise<{
+    reference: string;
+    sha256: string;
+    sizeBytes: number;
+  }>;
 }
 
 interface TrustedSourceKey {
@@ -133,6 +152,8 @@ export function canonicalizeExternalStoreInventorySourceReceipt(
     pagesFetched: source.pages_fetched,
     itemCount: source.item_count,
     resultSha256: source.result_sha256,
+    resultArtifactReference: source.result_artifact_reference,
+    resultArtifactSizeBytes: source.result_artifact_size_bytes,
     scopeSha256: source.scope_sha256,
     startedAt: source.started_at,
     completedAt: source.completed_at,
@@ -237,7 +258,7 @@ export function validateExternalStoreInventoryManifest(
   expectedCategoryCode: string,
   nowValue: Date | number = Date.now(),
   trustedSourceKeysJson: string | undefined = process.env.FACTORYOS_EXTERNAL_INVENTORY_SOURCE_TRUSTED_KEYS_JSON,
-): void {
+): ExternalStoreInventoryManifest {
   const now = nowValue instanceof Date ? nowValue.getTime() : nowValue;
   if (!Number.isFinite(now)) throw new Error('validation clock is invalid');
 
@@ -290,6 +311,7 @@ export function validateExternalStoreInventoryManifest(
   };
   const sources = new Map<string, Record<string, unknown>>();
   const collectionRuns = new Set<string>();
+  const resultArtifactReferences = new Set<string>();
   for (const candidate of manifest.sources) {
     const source = record(candidate) as (Record<string, unknown> & Partial<ExternalStoreInventorySourceReceipt>) | null;
     if (!source || typeof source.source_kind !== 'string'
@@ -316,6 +338,16 @@ export function validateExternalStoreInventoryManifest(
     if (typeof source.result_sha256 !== 'string' || !SHA256.test(source.result_sha256)) {
       throw new Error('each discovery source must include a SHA-256 result digest');
     }
+    const resultArtifactReference = safeReference(source.result_artifact_reference, 'result_artifact_reference');
+    if (resultArtifactReferences.has(resultArtifactReference)) {
+      throw new Error('each external inventory source must use a unique result artifact reference');
+    }
+    resultArtifactReferences.add(resultArtifactReference);
+    if (!Number.isSafeInteger(source.result_artifact_size_bytes)
+      || (source.result_artifact_size_bytes as number) < 1
+      || (source.result_artifact_size_bytes as number) > MAX_SOURCE_RESULT_ARTIFACT_BYTES) {
+      throw new Error('each discovery source result artifact must have a positive size no greater than 16 MiB');
+    }
     if (source.scope_sha256 !== scopeDigest) {
       throw new Error('each discovery source must bind to the complete inventory scope digest');
     }
@@ -332,5 +364,33 @@ export function validateExternalStoreInventoryManifest(
 
   for (const sourceKind of REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS) {
     if (!sources.has(sourceKind)) throw new Error('required external-store discovery source is missing: ' + sourceKind);
+  }
+
+  return manifest as unknown as ExternalStoreInventoryManifest;
+}
+
+/**
+ * Re-reads every collector's persisted raw query-result artifact from the deployment-owned
+ * read-only evidence root. The signed digest alone is not accepted as proof that those exact
+ * bytes are still present or unchanged. Result artifacts must be distinct from one another
+ * and from the outer inventory manifest artifact.
+ */
+export async function verifyExternalStoreInventorySourceArtifacts(
+  manifest: ExternalStoreInventoryManifest,
+  reader: ExternalStoreInventorySourceArtifactReader,
+  manifestArtifactReference: string,
+): Promise<void> {
+  const seen = new Set<string>();
+  for (const source of manifest.sources) {
+    const reference = safeReference(source.result_artifact_reference, 'result_artifact_reference');
+    if (reference === manifestArtifactReference || seen.has(reference)) {
+      throw new Error('source result artifacts must be distinct from the inventory manifest and each other');
+    }
+    seen.add(reference);
+    const result = await reader.verifyArtifact(reference, source.result_sha256);
+    if (result.reference !== reference || result.sha256 !== source.result_sha256
+      || result.sizeBytes !== source.result_artifact_size_bytes) {
+      throw new Error('source result artifact read-back does not match the signed digest and byte count for ' + source.source_kind);
+    }
   }
 }
