@@ -102,13 +102,13 @@ function providerGateway(options: {
       let scopesCovered: ExternalStoreInventoryProviderScope[];
       let items: Array<{ scope: ExternalStoreInventoryProviderScope; reference: string; value: Record<string, unknown> }>;
       if (options.nextPage && page_token === null) {
-        scopesCovered = [scopeA];
+        scopesCovered = options.pagesInBothScopes ? [scopeA, scopeB] : [scopeA];
         items = [{ scope: scopeA, reference: source_kind.toLowerCase() + '.resource.a', value: { enabled: true, scope: 'account-a' } }];
       } else if (options.nextPage && page_token !== null) {
         scopesCovered = [scopeB];
         items = [{ scope: scopeB, reference: source_kind.toLowerCase() + '.resource.b', value: { enabled: true, scope: 'account-b' } }];
       } else {
-        scopesCovered = options.missingScopeCoverage ? [scopeA] : [scopeA, scopeB];
+        scopesCovered = options.missingScopeCoverage || options.itemOutsidePageCoverage ? [scopeA] : [scopeA, scopeB];
         items = [
           { scope: scopeA, reference: source_kind.toLowerCase() + '.resource.a', value: { enabled: true, scope: 'account-a' } },
           { scope: scopeB, reference: options.duplicateItem ? source_kind.toLowerCase() + '.resource.a' : source_kind.toLowerCase() + '.resource.b',
@@ -349,7 +349,7 @@ describe('external-store provider-native inventory capture contract', () => {
 
   it('enforces bounded page, per-scope and global item limits', async () => {
     await expect(captureExternalStoreInventoryProvider(
-      providerGateway({ nextPage: true }),
+      providerGateway({ nextPage: true, pagesInBothScopes: true }),
       { ...captureInput(), max_pages_per_scope: 1 },
     )).rejects.toThrow(/per-provider-scope page limit/);
     await expect(captureExternalStoreInventoryProvider(
