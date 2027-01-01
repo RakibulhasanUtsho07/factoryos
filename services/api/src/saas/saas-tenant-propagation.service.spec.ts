@@ -203,7 +203,7 @@ describe('SaasTenantPropagationService', () => {
 
   it('returns tenant/request/run-scoped target receipts and a paginated resource digest inventory', async () => {
     const run = {
-      run_id: '16060000-0000-4000-8000-000000000002', status: 'PARTIAL',
+      run_id: '16060000-0000-4000-8000-000000000002', request_version: 1, status: 'PARTIAL',
       manifest_digest: null, target_count: 1, verified_targets: 0,
       planned_copies: '1', deleted_copies: '1', residual_copies: '0', failure_code: null,
       external_manifest: { version: 2, targetIds: ['target-main'], sourceManifest: { secret: 'not-for-readback' } },
@@ -282,6 +282,9 @@ describe('SaasTenantPropagationService', () => {
       tenant, propagationExecutor, requestId, '16060000-0000-4000-8000-000000000003', resourceId,
     );
     expect(result.resource).toMatchObject({ resourceId, identityDigest: 'f'.repeat(64) });
+    expect(database.transaction).toHaveBeenCalledWith(expect.any(Function), {
+      tenantId, userId: propagationExecutor, isolationLevel: 'REPEATABLE READ', readOnly: true,
+    });
     expect(result.events.items[0]).toMatchObject({ outcomeCode: 'VERIFIED', residualCount: '0' });
     expect(JSON.stringify(result)).not.toContain('resourceReference');
   });
@@ -302,7 +305,7 @@ describe('SaasTenantPropagationService', () => {
     clientQuery.mockImplementation(async (...args: unknown[]) => {
       const sql = String(args[0]);
       if (sql.includes('FROM saas_tenant_external_propagation_runs') && sql.includes('SELECT *')) return { rows: [{
-        run_id: runId, status: 'VERIFIED', manifest_digest: runDigest,
+        run_id: runId, request_version: 1, status: 'VERIFIED', manifest_digest: runDigest,
         target_count: 1, verified_targets: 1, planned_copies: '1', deleted_copies: '1',
         residual_copies: '0', failure_code: null,
         external_manifest: { targetIds: ['target-main'] },
