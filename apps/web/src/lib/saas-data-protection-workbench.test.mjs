@@ -180,7 +180,7 @@ test("client delegates authenticated requests to exact v2 routes and URL-encodes
   assert.equal(calls[1].path, "/v2/saas/data-retention/policies");
   assert.equal(calls[2].path, "/v2/saas/data-retention/legal-holds/" + id + "/release");
   assert.equal(calls[3].path, "/v2/saas/data-retention/erasure-requests/" + id + "/execute");
-  assert.equal(calls[4].path, "/v2/saas/data-retention/erasure-requests/" + id + "/propagation-runs");
+  assert.equal(calls[4].path, "/v2/saas/data-retention/erasure-requests/" + id + "/propagation-runs?limit=100");
   assert.equal(calls[5].path, "/v2/saas/data-retention/erasure-requests/" + id + "/propagation-runs/" + id + "/evidence?limit=100&offset=100");
   assert.equal(calls[6].path, "/v2/saas/data-retention/erasure-requests/" + id + "/propagation-runs/" + id + "/evidence/resources/" + id + "/events?limit=50&offset=10");
   assert.equal(calls[7].path, "/v2/saas/data-transfers/exports");
