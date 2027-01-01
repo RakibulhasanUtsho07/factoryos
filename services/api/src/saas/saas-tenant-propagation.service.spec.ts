@@ -353,6 +353,60 @@ describe('SaasTenantPropagationService', () => {
     });
   });
 
+
+  it('marks the whole-tenant evidence verified only for a complete digest-bound zero-residual chain', async () => {
+    const runId = '16060000-0000-4000-8000-000000000007';
+    const runDigest = 'a'.repeat(64);
+    const targetDigest = 'd'.repeat(64);
+    clientQuery.mockImplementation(async (...args: unknown[]) => {
+      const sql = String(args[0]);
+      if (sql.includes('FROM saas_tenant_external_propagation_runs') && sql.includes('SELECT *')) return { rows: [{
+        run_id: runId, request_version: 1, status: 'VERIFIED', manifest_digest: runDigest,
+        target_count: 1, verified_targets: 1, planned_copies: '1', deleted_copies: '1',
+        residual_copies: '0', failure_code: null, external_manifest: { targetIds: ['target-main'] },
+      }] };
+      if (sql.includes('FROM saas_tenant_data_erasure_requests')) return { rows: [{
+        status: 'VERIFIED', propagation_run_id: runId, propagation_manifest_digest: runDigest,
+        propagation_verified_at: '2027-01-01T00:03:00Z',
+      }] };
+      if (sql.includes('FROM saas_tenant_external_propagation_receipts')) return { rows: [{
+        target_id: 'target-main', store_kind: 'OBJECT_STORAGE', attempt_no: 1, status: 'VERIFIED',
+        outcome_code: 'COMPLETED', manifest_kind: 'RESOURCE_IDENTITIES', resource_class: 'OBJECT',
+        adapter_version: '1.0.0', planned_copies: '1', deleted_copies: '1', residual_copies: '0',
+        manifest_digest: targetDigest, verified_manifest_digest: targetDigest,
+        verification_reference: 'verify.ref.complete', provider_receipt_reference: 'provider.ref.complete',
+        residual_manifest: [], failure_code: null, policy_versions: {},
+        max_page_size: 100, max_batch_size: 50, created_at: '2027-01-01T00:00:00Z',
+        completed_at: '2027-01-01T00:01:00Z',
+      }] };
+      if (sql.includes('FROM saas_tenant_external_propagation_manifests') && sql.includes('GROUP BY m.id')) return { rows: [{
+        manifest_id: '16070000-0000-4000-8000-000000000007', target_id: 'target-main',
+        store_kind: 'OBJECT_STORAGE', adapter_key: 'object-store.v1', adapter_version: '1.0.0',
+        resource_class: 'OBJECT', manifest_digest: targetDigest, resource_count: 1, state: 'SEALED',
+        sealed_at: '2027-01-01T00:00:00Z', policy_versions: {}, prepared_count: 0,
+        delete_requested_count: 0, deleted_count: 0, verified_count: 1, verified_bound_count: 1,
+        blocked_count: 0, retained_count: 0, retryable_count: 0, missing_event_count: 0,
+      }] };
+      if (sql.includes('FROM saas_tenant_external_propagation_manifests m')
+        && sql.includes('i.resource_ordinal') && sql.includes('LIMIT $4 OFFSET $5')) return { rows: [{
+          manifest_id: '16070000-0000-4000-8000-000000000007', target_id: 'target-main',
+          resource_id: '16080000-0000-4000-8000-000000000007', resource_ordinal: 1,
+          resource_kind: 'OBJECT_VERSION', resource_identity_digest: 'f'.repeat(64),
+          latest_outcome: 'VERIFIED', latest_attempt_no: 1, latest_event_no: 4,
+          residual_count: '0', failure_code: null, last_event_at: '2027-01-01T00:02:00Z',
+        }] };
+      throw new Error('Unexpected complete-chain evidence query: ' + sql);
+    });
+
+    const result = await service.getPropagationRunEvidence(tenant, propagationExecutor, requestId, runId);
+    expect(result.verificationSummary).toMatchObject({
+      requestStatus: 'VERIFIED', requestBoundToThisRun: true,
+      targetReceiptCoverageComplete: true, perResourceEventCoverageComplete: true,
+      runTotalsMatchLatestReceipts: true, aggregatePlannedCopies: '1',
+      aggregateDeletedCopies: '1', aggregateResidualCopies: '0', wholeTenantErasureVerified: true,
+    });
+  });
+
   it('rejects unbounded propagation evidence pagination before querying tenant data', async () => {
     await expect(service.getPropagationRunEvidence(
       tenant, propagationExecutor, requestId, '16060000-0000-4000-8000-000000000006', '501', '0',
