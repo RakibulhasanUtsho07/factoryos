@@ -112,7 +112,7 @@ function providerGateway(options: {
         scopesCovered = options.missingScopeCoverage || options.itemOutsidePageCoverage ? [scopeA] : [scopeA, scopeB];
         items = [
           { scope: scopeA, reference: source_kind.toLowerCase() + '.resource.a', value: { enabled: true, scope: 'account-a' } },
-          { scope: scopeB, reference: options.duplicateItem ? source_kind.toLowerCase() + '.resource.a' : source_kind.toLowerCase() + '.resource.b',
+          { scope: options.duplicateItem ? scopeA : scopeB, reference: options.duplicateItem ? source_kind.toLowerCase() + '.resource.a' : source_kind.toLowerCase() + '.resource.b',
             value: options.sensitiveValue ? { secret_access_key: 'must-not-escape' } : { enabled: true, scope: 'account-b' } },
         ];
         if (options.itemOutsidePageCoverage) items = [items[1]!];
