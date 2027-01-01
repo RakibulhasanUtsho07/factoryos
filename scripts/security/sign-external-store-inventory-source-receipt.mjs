@@ -130,6 +130,15 @@ function validatePaginationProof(proofBytes, resultBytes, receipt) {
   try { proof = JSON.parse(proofBytes.toString('utf8')); } catch {
     throw new Error('--pagination-proof-file must contain valid JSON');
   }
+  const allowedProofFields = new Set([
+    'schema', 'tenant_id', 'category_code', 'manifest_id', 'source_kind', 'source_reference',
+    'collection_run_reference', 'scope_sha256', 'query_sha256', 'result_artifact_reference',
+    'result_sha256', 'result_size_bytes', 'pagination_exhausted', 'total_pages', 'total_items', 'pages',
+  ]);
+  if (!proof || typeof proof !== 'object' || Array.isArray(proof)
+    || Object.keys(proof).some((field) => !allowedProofFields.has(field))) {
+    throw new Error('pagination proof contains unsupported fields; raw continuation tokens are not allowed');
+  }
   const expected = {
     schema: 'factoryos.external-store-inventory-pagination-proof/v1',
     tenant_id: receipt.tenant_id.toLowerCase(),
@@ -163,7 +172,15 @@ function validatePaginationProof(proofBytes, resultBytes, receipt) {
   let itemCount = 0;
   for (let index = 0; index < proof.pages.length; index += 1) {
     const page = proof.pages[index];
-    if (!page || typeof page !== 'object' || Array.isArray(page) || page.page_number !== index + 1) {
+    const allowedPageFields = new Set([
+      'page_number', 'request_cursor_sha256', 'next_cursor_sha256', 'response_offset_bytes',
+      'response_size_bytes', 'response_sha256', 'item_count',
+    ]);
+    if (!page || typeof page !== 'object' || Array.isArray(page)
+      || Object.keys(page).some((field) => !allowedPageFields.has(field))) {
+      throw new Error('pagination proof page contains unsupported fields; raw continuation tokens are not allowed');
+    }
+    if (page.page_number !== index + 1) {
       throw new Error('pagination proof page numbers must be contiguous and start at one');
     }
     if (page.request_cursor_sha256 !== expectedCursor) {
