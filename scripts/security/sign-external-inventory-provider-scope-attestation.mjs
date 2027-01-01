@@ -186,12 +186,24 @@ function validateProviderEvidence(attestation, manifest, artifacts) {
     throw new Error('attestation account/project/region references exceed the global manifest scope');
   }
   const providerScopeSha = scopeDigest(attestation.provider_reference, accounts, projects, regions);
-  if (attestation.provider_scope_sha256 !== providerScopeSha) throw new Error('provider_scope_sha256 does not match the canonical provider scope');
-  if (attestation.provider_scope_sha256 !== providerScopeSha) {
+  if (typeof attestation.provider_scope_sha256 !== 'string' || !SHA256.test(attestation.provider_scope_sha256)
+    || attestation.provider_scope_sha256 !== providerScopeSha) {
     throw new Error('provider_scope_sha256 does not match the canonical provider scope');
   }
   const sourceRuns = referenceArray(manifest.sources.map((source) => source.collection_run_reference), 'manifest source collection runs');
   const attestedRuns = referenceArray(attestation.source_collection_run_references, 'source_collection_run_references');
+  const sourceKinds = manifest.sources.map((source) => source.source_kind);
+  if (new Set(sourceKinds).size !== REQUIRED_SOURCE_KINDS.length
+    || REQUIRED_SOURCE_KINDS.some((kind) => !sourceKinds.includes(kind))) {
+    throw new Error('Manifest must contain exactly one receipt for every required discovery source kind');
+  }
+  for (const source of manifest.sources) {
+    const started = timestamp(source.started_at, 'source.started_at', now);
+    const completed = timestamp(source.completed_at, 'source.completed_at', now);
+    if (completed < started || started < generatedAt - 24 * 60 * 60 * 1000 || completed > generatedAt + MAX_CLOCK_SKEW_MS) {
+      throw new Error('source collection run timestamps are invalid or stale');
+    }
+  }
   if (JSON.stringify(sourceRuns) !== JSON.stringify(attestedRuns)) {
     throw new Error('attestation must cover every collection_run_reference in the seven signed source receipts');
   }
