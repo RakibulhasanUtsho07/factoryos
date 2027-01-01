@@ -106,6 +106,57 @@ function MultiCategories({ value, onChange, label }: { value: string[]; onChange
   </div></fieldset>;
 }
 
+function PropagationHistoryPanel({
+  kind, data, busy, canReadRetention, onInspectRun, onInspectResource, onNextPage, onBackToRuns, onBackToEvidence,
+}: {
+  kind: ErasureHistoryState["kind"]; data: unknown; busy: boolean; canReadRetention: boolean;
+  onInspectRun: (runId: string) => void; onInspectResource: (resourceId: string) => void;
+  onNextPage: () => void; onBackToRuns: () => void; onBackToEvidence: () => void;
+}) {
+  if (kind === "EXECUTION") return <JsonPanel title="Erasure execution history" data={data} />;
+  if (kind === "PROPAGATION") {
+    const runs = list(data, "items");
+    return <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3">
+      <div><p className="text-xs font-bold text-slate-900">External propagation runs</p><p className="mt-1 text-[10px] leading-4 text-slate-500">Inspect target receipts, sealed resource inventories and per-resource verification state. Source export manifests and raw provider resource references are withheld.</p></div>
+      {runs.length ? <div className="space-y-2">{runs.map((run, index) => <div key={valueOf(run.runId, String(index))} className="rounded-lg border border-slate-200 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2"><strong className="font-mono text-[10px]">{valueOf(run.runId)}</strong><Status value={run.status} /></div>
+        <p className="mt-1 text-[10px] text-slate-600">Targets {valueOf(run.targetCount)} · Verified {valueOf(run.verifiedTargets)} · Deleted {valueOf(run.deletedCopies)}/{valueOf(run.plannedCopies)} · Residual {valueOf(run.residualCopies)} · {valueOf(run.failureCode, "No failure code")}</p>
+        <button type="button" className={SECONDARY + " mt-2"} disabled={busy || !canReadRetention} onClick={() => onInspectRun(valueOf(run.runId))}>Inspect zero-residual evidence</button>
+      </div>)}</div> : <Empty>No external propagation runs were returned.</Empty>}
+    </div>;
+  }
+  if (kind === "EVIDENCE") {
+    const evidence = row(data); const run = row(evidence.run); const receipts = list(evidence.receiptAttempts);
+    const manifests = list(evidence.manifests); const resourcePage = row(evidence.resources); const resources = list(resourcePage.items);
+    return <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-bold text-slate-900">External erasure forensic evidence</p><p className="mt-1 font-mono text-[10px] text-slate-500">{valueOf(run.runId)}</p></div><Status value={run.status} /></div>
+      <div className="grid gap-2 sm:grid-cols-4">
+        <Metric label="Targets verified" value={valueOf(run.verifiedTargets) + "/" + valueOf(run.targetCount)} hint="Latest target receipts" />
+        <Metric label="Planned" value={valueOf(run.plannedCopies)} hint="Provider resource copies" />
+        <Metric label="Deleted" value={valueOf(run.deletedCopies)} hint="Provider-reported copies" />
+        <Metric label="Residual" value={valueOf(run.residualCopies)} hint="Must be zero to finalize" />
+      </div>
+      <div><p className="mb-2 text-xs font-bold">Immutable target receipt attempts</p>{receipts.length ? <div className="overflow-x-auto"><table className="w-full min-w-[680px] text-left text-[10px]"><thead className="text-slate-500"><tr><th className="p-2">Target</th><th className="p-2">Attempt</th><th className="p-2">Outcome</th><th className="p-2">Deleted / planned</th><th className="p-2">Residual</th><th className="p-2">Failure</th></tr></thead><tbody className="divide-y divide-slate-100">{receipts.map((receipt, index) => <tr key={valueOf(receipt.targetId) + "-" + valueOf(receipt.attemptNo, String(index))}><td className="p-2 font-mono">{valueOf(receipt.targetId)}</td><td className="p-2">{valueOf(receipt.attemptNo)}</td><td className="p-2"><Status value={receipt.outcomeCode} /></td><td className="p-2 tabular-nums">{valueOf(receipt.deletedCopies)} / {valueOf(receipt.plannedCopies)}</td><td className="p-2 tabular-nums">{valueOf(receipt.residualCopies)}</td><td className="p-2">{valueOf(receipt.failureCode, "—")}</td></tr>)}</tbody></table></div> : <Empty>No target receipts are recorded.</Empty>}</div>
+      <div><p className="mb-2 text-xs font-bold">Sealed resource manifests</p>{manifests.length ? <div className="space-y-2">{manifests.map((manifest, index) => <div key={valueOf(manifest.manifestId, String(index))} className="rounded-lg border border-slate-200 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2"><strong className="text-[10px]">{valueOf(manifest.targetId)} · {valueOf(manifest.resourceClass)}</strong><Status value={manifest.state} /></div>
+        <p className="mt-1 break-all font-mono text-[9px] text-slate-500">{valueOf(manifest.manifestDigest)}</p>
+        <p className="mt-1 text-[10px] text-slate-600">Resources {valueOf(manifest.resourceCount)} · Verified {valueOf(row(manifest.latestResourceOutcomes).verified)} · Retryable {valueOf(row(manifest.latestResourceOutcomes).failedRetryable)} · Missing events {valueOf(row(manifest.latestResourceOutcomes).missing)}</p>
+      </div>)}</div> : <Empty>No sealed resource manifests exist for this run.</Empty>}</div>
+      <div><div className="mb-2 flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-bold">Per-resource latest states</p><p className="text-[10px] text-slate-500">Showing {resources.length} of {valueOf(resourcePage.totalCount)} · raw references hidden</p></div>
+        {resources.length ? <div className="overflow-x-auto"><table className="w-full min-w-[700px] text-left text-[10px]"><thead className="text-slate-500"><tr><th className="p-2">Target / ordinal</th><th className="p-2">Resource kind</th><th className="p-2">Identity SHA-256</th><th className="p-2">Latest</th><th className="p-2">Attempt</th><th className="p-2">History</th></tr></thead><tbody className="divide-y divide-slate-100">{resources.map((resource, index) => <tr key={valueOf(resource.resourceId, String(index))}><td className="p-2">{valueOf(resource.targetId)} / {valueOf(resource.ordinal)}</td><td className="p-2">{valueOf(resource.resourceKind)}</td><td className="max-w-48 truncate p-2 font-mono">{valueOf(resource.identityDigest)}</td><td className="p-2"><Status value={resource.latestOutcome ?? "MISSING"} /></td><td className="p-2">{valueOf(resource.latestAttemptNo)}</td><td className="p-2"><button type="button" className={SECONDARY} disabled={busy || !canReadRetention} onClick={() => onInspectResource(valueOf(resource.resourceId))}>View events</button></td></tr>)}</tbody></table></div> : <Empty>No resource-level identities have been recorded.</Empty>}
+        {resourcePage.hasMore === true ? <button type="button" className={SECONDARY + " mt-2"} disabled={busy || !canReadRetention} onClick={onNextPage}>Load next resource page</button> : null}
+      </div>
+      <button type="button" className={SECONDARY} disabled={busy} onClick={onBackToRuns}>Back to propagation runs</button>
+    </div>;
+  }
+  const history = row(data); const resource = row(history.resource); const events = list(row(history.events).items);
+  return <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3">
+    <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-bold">Per-resource immutable event history</p><p className="mt-1 break-all font-mono text-[9px] text-slate-500">SHA-256 {valueOf(resource.identityDigest)}</p></div><Status value={resource.resourceKind} /></div>
+    {events.length ? <div className="overflow-x-auto"><table className="w-full min-w-[650px] text-left text-[10px]"><thead className="text-slate-500"><tr><th className="p-2">Attempt / event</th><th className="p-2">Outcome</th><th className="p-2">Residual</th><th className="p-2">Failure</th><th className="p-2">Recorded</th></tr></thead><tbody className="divide-y divide-slate-100">{events.map((event, index) => <tr key={valueOf(event.attemptNo) + "-" + valueOf(event.eventNo, String(index))}><td className="p-2">{valueOf(event.attemptNo)} / {valueOf(event.eventNo)}</td><td className="p-2"><Status value={event.outcomeCode} /></td><td className="p-2">{valueOf(event.residualCount)}</td><td className="p-2">{valueOf(event.failureCode, "—")}</td><td className="p-2">{dateOf(event.createdAt)}</td></tr>)}</tbody></table></div> : <Empty>No events were returned for this resource.</Empty>}
+    <button type="button" className={SECONDARY} disabled={busy} onClick={onBackToEvidence}>Back to run evidence</button>
+  </div>;
+}
+
 const TABS: { id: Tab; label: string }[] = [
   { id: "OVERVIEW", label: "Overview" },
   { id: "RETENTION", label: "Retention & Holds" },
@@ -535,7 +586,42 @@ export default function SaasDataProtectionWorkbenchPage() {
               {!canPropagate ? <p className="text-[10px] text-slate-500">Propagation requires saas.data_retention.propagate.</p> : null}
             </div>
           </div>
-          {currentErasureRunRows !== null ? <JsonPanel title="Erasure history response" data={currentErasureRunRows} /> : null}
+          {currentErasureRunState ? <PropagationHistoryPanel
+            kind={currentErasureRunState.kind} data={currentErasureRunRows} busy={busy} canReadRetention={canReadRetention}
+            onInspectRun={(runId) => void perform("External propagation evidence", async () => {
+              const requestId = currentErasureRunState.requestId!;
+              const value = await api().getPropagationRunEvidence(requestId, runId);
+              setErasureRunRows({ factoryId: activeFactoryId, kind: "EVIDENCE", data: value, requestId, runId });
+              return value;
+            }, false)}
+            onInspectResource={(resourceId) => void perform("Per-resource event history", async () => {
+              const requestId = currentErasureRunState.requestId!; const runId = currentErasureRunState.runId!;
+              const value = await api().listPropagationResourceEvents(requestId, runId, resourceId);
+              setErasureRunRows({ factoryId: activeFactoryId, kind: "RESOURCE_EVENTS", data: value, requestId, runId, resourceId });
+              return value;
+            }, false)}
+            onNextPage={() => void perform("Next resource evidence page", async () => {
+              const requestId = currentErasureRunState.requestId!; const runId = currentErasureRunState.runId!;
+              const evidence = row(currentErasureRunState.data); const page = row(evidence.resources);
+              const offset = Number(page.offset ?? 0) + Number(page.limit ?? 100);
+              const value = await api().getPropagationRunEvidence(requestId, runId, Number(page.limit ?? 100), offset);
+              const next = row(value); const resources = row(next.resources);
+              setErasureRunRows({ factoryId: activeFactoryId, kind: "EVIDENCE", data: { ...next, resources: { ...resources, items: [...list(page.items), ...list(resources.items)] } }, requestId, runId });
+              return value;
+            }, false)}
+            onBackToRuns={() => void perform("Reload propagation runs", async () => {
+              const requestId = currentErasureRunState.requestId!;
+              const value = await api().listPropagationRuns(requestId);
+              setErasureRunRows({ factoryId: activeFactoryId, kind: "PROPAGATION", data: value, requestId });
+              return value;
+            }, false)}
+            onBackToEvidence={() => void perform("Reload propagation evidence", async () => {
+              const requestId = currentErasureRunState.requestId!; const runId = currentErasureRunState.runId!;
+              const value = await api().getPropagationRunEvidence(requestId, runId);
+              setErasureRunRows({ factoryId: activeFactoryId, kind: "EVIDENCE", data: value, requestId, runId });
+              return value;
+            }, false)}
+          /> : null}
         </div> : null}
       </Panel>
     </div> : null}
