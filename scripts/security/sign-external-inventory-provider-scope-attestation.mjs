@@ -146,7 +146,7 @@ function validateProviderEvidence(attestation, manifest, artifacts) {
     'schema', 'provider_reference', 'principal_reference', 'principal_type', 'session_reference',
     'account_references', 'project_references', 'region_references', 'provider_scope_sha256',
     'identity_artifact_reference', 'permission_artifact_reference',
-    'enumeration_artifact_reference', 'audit_artifact_reference', 'attested_at',
+    'enumeration_artifact_reference', 'audit_artifact_reference', 'source_collection_run_references', 'attested_at',
     'attestation_key_id', 'attestation_owner_reference',
   ]);
   if (Object.keys(attestation).some((field) => !allowedAttestationFields.has(field))) {
