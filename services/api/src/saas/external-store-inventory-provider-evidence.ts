@@ -193,6 +193,7 @@ export interface ExternalStoreInventoryResidualProviderPage {
   scope: ExternalStoreInventoryProviderScope;
   principal_reference: string;
   read_only_access_verified: boolean;
+  write_permissions_absent: boolean;
   audit_reference: string;
   items: Array<{
     resource_reference: string;
