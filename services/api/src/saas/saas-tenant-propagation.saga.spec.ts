@@ -13,6 +13,9 @@ import {
   canonicalizeExternalStoreInventorySourceReceipt, digestExternalStoreInventoryScope,
   EXTERNAL_STORE_INVENTORY_MANIFEST_SCHEMA, REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS,
 } from './external-store-inventory-manifest';
+import {
+  EXTERNAL_STORE_INVENTORY_PAGINATION_PROOF_SCHEMA, externalInventoryInitialCursorDigest,
+} from './external-store-inventory-pagination-proof';
 import { canonicalizeBackupCopyClassEvidenceAttestation, type BackupCopyClassEvidenceAttestationPayload,
   canonicalizeExternalCopyCoverageEvidenceAttestation, type ExternalCopyCoverageEvidenceAttestationPayload } from './backup-copy-class-evidence-attestation';
 import { canonicalizePostgresqlWalPitrSourceReceipt, POSTGRESQL_WAL_PITR_INVENTORY_SCHEMA,
@@ -66,6 +69,37 @@ function createExternalInventoryManifest(tenantId: string, categoryCode: string)
   const manifestId = randomUUID();
   const sources = REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS.map((sourceKind) => {
     const collector = inventoryCollectorKeys.get(sourceKind)!;
+    const resultBytes = Buffer.from('[]', 'utf8');
+    const resultSha256 = createHash('sha256').update(resultBytes).digest('hex');
+    const resultArtifactReference = 'evidence.inventory-source.' + sourceKind.toLowerCase() + '.' + manifestId.replaceAll('-', '');
+    const paginationProofReference = 'evidence.inventory-pagination.' + sourceKind.toLowerCase() + '.' + manifestId.replaceAll('-', '');
+    const querySha256 = createHash('sha256').update('synthetic-read-only-query:' + sourceKind).digest('hex');
+    const proofBytes = Buffer.from(JSON.stringify({
+      schema: EXTERNAL_STORE_INVENTORY_PAGINATION_PROOF_SCHEMA,
+      tenant_id: tenantId.toLowerCase(),
+      category_code: categoryCode,
+      manifest_id: manifestId.toLowerCase(),
+      source_kind: sourceKind,
+      source_reference: 'discovery.ci.' + sourceKind.toLowerCase(),
+      collection_run_reference: 'collector-run.ci.' + sourceKind.toLowerCase(),
+      scope_sha256: scopeSha256,
+      query_sha256: querySha256,
+      result_artifact_reference: resultArtifactReference,
+      result_sha256: resultSha256,
+      result_size_bytes: resultBytes.length,
+      pagination_exhausted: true,
+      total_pages: 1,
+      total_items: 0,
+      pages: [{
+        page_number: 1,
+        request_cursor_sha256: externalInventoryInitialCursorDigest(),
+        next_cursor_sha256: null,
+        response_offset_bytes: 0,
+        response_size_bytes: resultBytes.length,
+        response_sha256: resultSha256,
+        item_count: 0,
+      }],
+    }), 'utf8');
     const receipt = {
       source_kind: sourceKind,
       source_reference: 'discovery.ci.' + sourceKind.toLowerCase(),
@@ -74,9 +108,13 @@ function createExternalInventoryManifest(tenantId: string, categoryCode: string)
       pagination_exhausted: true,
       pages_fetched: 1,
       item_count: 0,
-      result_sha256: createHash('sha256').update(Buffer.from('[]', 'utf8')).digest('hex'),
-      result_artifact_reference: 'evidence.inventory-source.' + sourceKind.toLowerCase() + '.' + manifestId.replaceAll('-', ''),
-      result_artifact_size_bytes: Buffer.byteLength('[]', 'utf8'),
+      result_sha256: resultSha256,
+      result_artifact_reference: resultArtifactReference,
+      result_artifact_size_bytes: resultBytes.length,
+      query_sha256: querySha256,
+      pagination_proof_reference: paginationProofReference,
+      pagination_proof_sha256: createHash('sha256').update(proofBytes).digest('hex'),
+      pagination_proof_size_bytes: proofBytes.length,
       scope_sha256: scopeSha256,
       started_at: now,
       completed_at: now,
@@ -87,10 +125,13 @@ function createExternalInventoryManifest(tenantId: string, categoryCode: string)
     receipt.attestation_signature = sign(null, Buffer.from(canonicalizeExternalStoreInventorySourceReceipt(
       receipt, { tenantId, categoryCode, manifestId },
     ), 'utf8'), collector.privateKey).toString('base64url');
-    const sourceResultPath = join(backupEvidenceRoot, receipt.result_artifact_reference);
     chmodSync(backupEvidenceRoot, 0o755);
-    writeFileSync(sourceResultPath, Buffer.from('[]', 'utf8'), { mode: 0o444 });
+    const sourceResultPath = join(backupEvidenceRoot, receipt.result_artifact_reference);
+    writeFileSync(sourceResultPath, resultBytes, { mode: 0o444 });
     chmodSync(sourceResultPath, 0o444);
+    const paginationProofPath = join(backupEvidenceRoot, receipt.pagination_proof_reference);
+    writeFileSync(paginationProofPath, proofBytes, { mode: 0o444 });
+    chmodSync(paginationProofPath, 0o444);
     return receipt;
   });
   return {
