@@ -507,6 +507,20 @@ describe('external-store inventory manifest', () => {
     }
   });
 
+  it('rejects unknown provider-scope fields that could smuggle credentials or session tokens', () => {
+    const base = manifest();
+    const smuggled = {
+      ...base,
+      provider_scope_attestations: base.provider_scope_attestations.map((attestation) => ({
+        ...attestation,
+        raw_session_token: 'must-never-be-persisted',
+      })),
+    };
+    expect(() => validateExternalStoreInventoryManifest(
+      Buffer.from(JSON.stringify(smuggled)), tenant, 'BUSINESS_DATA',
+    )).toThrow(/provider credentials and opaque session tokens are not permitted/);
+  });
+
   it('rejects provider-scope claim tampering and incomplete account/project/region coverage', () => {
     const base = manifest();
     const tampered = {
