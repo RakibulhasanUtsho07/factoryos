@@ -220,6 +220,7 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)
       || typeof entry.keyId !== 'string' || !KEY_ID.test(entry.keyId)
       || typeof entry.ownerReference !== 'string' || !SAFE_INVENTORY_REFERENCE.test(entry.ownerReference)
+      || entry.ownerReference.includes('://') || /(secret|password|credential|access[-_]?key|token)/i.test(entry.ownerReference)
       || !Array.isArray(entry.providerReferences) || entry.providerReferences.length < 1
       || entry.providerReferences.some((provider) => typeof provider !== 'string' || !SAFE_INVENTORY_REFERENCE.test(provider)
         || provider.includes('://') || /(secret|password|credential|access[-_]?key|token)/i.test(provider))
@@ -311,6 +312,7 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
     ];
     for (const [kind, reference, sha, size] of artifacts) {
       if (typeof reference !== 'string' || !SAFE_ARTIFACT_REFERENCE.test(reference)
+        || /(secret|password|credential|access[-_]?key|token)/i.test(reference)
         || reference === body.evidence_reference || providerArtifacts.has(reference)
         || typeof sha !== 'string' || !SHA256.test(sha)
         || !Number.isSafeInteger(size) || size < 1 || size > MAX_PAGINATION_PROOF_ARTIFACT_BYTES) {
