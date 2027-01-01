@@ -248,7 +248,18 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
   const providerArtifacts = new Set(resultArtifactReferences);
   const sourceRuns = [...collectionRuns].sort();
   for (const attestation of scopeAttestations) {
+    const allowedAttestationFields = new Set([
+      'schema', 'provider_reference', 'principal_reference', 'principal_type', 'session_reference',
+      'account_references', 'project_references', 'region_references', 'provider_scope_sha256',
+      'identity_artifact_reference', 'identity_artifact_sha256', 'identity_artifact_size_bytes',
+      'permission_artifact_reference', 'permission_artifact_sha256', 'permission_artifact_size_bytes',
+      'enumeration_artifact_reference', 'enumeration_artifact_sha256', 'enumeration_artifact_size_bytes',
+      'audit_artifact_reference', 'audit_artifact_sha256', 'audit_artifact_size_bytes',
+      'source_collection_run_references', 'attested_at', 'attestation_key_id',
+      'attestation_owner_reference', 'attestation_signature',
+    ]);
     if (!attestation || typeof attestation !== 'object' || Array.isArray(attestation)
+      || Object.keys(attestation).some((field) => !allowedAttestationFields.has(field))
       || attestation.schema !== 'factoryos.external-store-inventory-provider-scope-attestation/v1'
       || typeof attestation.provider_reference !== 'string'
       || !normalizedScope.provider_references.includes(attestation.provider_reference)
@@ -311,6 +322,8 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
     if (typeof attestation.attestation_key_id !== 'string' || !KEY_ID.test(attestation.attestation_key_id)
       || typeof attestation.attestation_owner_reference !== 'string'
       || !SAFE_INVENTORY_REFERENCE.test(attestation.attestation_owner_reference)
+      || attestation.attestation_owner_reference.includes('://')
+      || /(secret|password|credential|access[-_]?key|token)/i.test(attestation.attestation_owner_reference)
       || typeof attestation.attestation_signature !== 'string' || !SIGNATURE.test(attestation.attestation_signature)) {
       fail('provider-scope attestation signing metadata is invalid');
     }
