@@ -134,6 +134,8 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
       || typeof source.pagination_proof_reference !== 'string'
       || !SAFE_ARTIFACT_REFERENCE.test(source.pagination_proof_reference)
       || source.pagination_proof_reference === source.result_artifact_reference
+      || source.result_artifact_reference === body.evidence_reference
+      || source.pagination_proof_reference === body.evidence_reference
       || resultArtifactReferences.has(source.pagination_proof_reference)
       || typeof source.pagination_proof_sha256 !== 'string' || !SHA256.test(source.pagination_proof_sha256)
       || !Number.isSafeInteger(source.pagination_proof_size_bytes) || source.pagination_proof_size_bytes < 1
