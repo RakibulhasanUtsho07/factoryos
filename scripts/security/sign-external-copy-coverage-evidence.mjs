@@ -136,6 +136,8 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
       || source.pagination_proof_reference === source.result_artifact_reference
       || source.result_artifact_reference === body.evidence_reference
       || source.pagination_proof_reference === body.evidence_reference
+      || /(secret|password|credential|access[-_]?key|token)/i.test(source.result_artifact_reference)
+      || /(secret|password|credential|access[-_]?key|token)/i.test(source.pagination_proof_reference)
       || resultArtifactReferences.has(source.pagination_proof_reference)
       || typeof source.pagination_proof_sha256 !== 'string' || !SHA256.test(source.pagination_proof_sha256)
       || !Number.isSafeInteger(source.pagination_proof_size_bytes) || source.pagination_proof_size_bytes < 1
@@ -265,9 +267,11 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
       || !normalizedScope.provider_references.includes(attestation.provider_reference)
       || coveredProviders.has(attestation.provider_reference)
       || typeof attestation.principal_reference !== 'string' || !SAFE_INVENTORY_REFERENCE.test(attestation.principal_reference)
+      || /(secret|password|credential|access[-_]?key|token)/i.test(attestation.principal_reference)
       || typeof attestation.principal_type !== 'string'
       || !['FEDERATED_ROLE','IAM_ROLE','SERVICE_PRINCIPAL','WORKLOAD_IDENTITY','MANAGED_IDENTITY'].includes(attestation.principal_type)
-      || typeof attestation.session_reference !== 'string' || !SAFE_INVENTORY_REFERENCE.test(attestation.session_reference)) {
+      || typeof attestation.session_reference !== 'string' || !SAFE_INVENTORY_REFERENCE.test(attestation.session_reference)
+      || /(secret|password|credential|access[-_]?key|token)/i.test(attestation.session_reference)) {
       fail('provider-scope attestation identity or provider binding is invalid');
     }
     coveredProviders.add(attestation.provider_reference);
