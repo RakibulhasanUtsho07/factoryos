@@ -683,7 +683,7 @@ test('external inventory source result artifacts are independently signed and re
   assert.match(evidenceDoc, /re-reads all seven source result artifacts/);
   assert.match(evidenceDoc, /result_artifact_size_bytes/);
   assert.match(runbook, /API re-reads all seven raw result artifacts/);
-  assert.match(postgresWorkflow, /factoryos\\.dr-erasure-ledger-attestation\\/v1/);
+  assert.ok(postgresWorkflow.includes('factoryos.dr-erasure-ledger-attestation/v1'));
   assert.match(postgresWorkflow, /FACTORYOS_RESTORE_ERASURE_LEDGER_MANIFEST/);
   assert.match(postgresWorkflow, /FACTORYOS_RESTORE_ERASURE_LEDGER_TRUSTED_KEY_SHA256/);
   assert.match(postgresWorkflow, /coverage_through_utc: generatedAt/);
