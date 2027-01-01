@@ -675,6 +675,8 @@ test('external inventory source results and pagination page chains are signed an
   assert.ok(paginationProof.includes('factoryos.external-store-inventory-pagination-proof/v1'));
   assert.match(paginationProof, /cursor chain contains a gap, replay or reordered page/);
   assert.match(paginationProof, /final page must have a null next_cursor_sha256/);
+  assert.match(paginationProof, /raw continuation tokens are not allowed/);
+  assert.match(paginationProofTests, /plaintext cursor\/token fields/);
   assert.match(paginationProof, /response byte ranges must cover the complete result artifact/);
   assert.match(paginationProofTests, /rejects repeated or stalled cursors/);
   assert.match(paginationProofTests, /rejects byte-range gaps, overlap, trailing bytes and page response digest tampering/);
@@ -684,6 +686,8 @@ test('external inventory source results and pagination page chains are signed an
   assert.match(collectorSigner, /--pagination-proof-file/);
   assert.ok(collectorSigner.includes('factoryos.external-store-inventory-source-receipt/v3'));
   assert.match(collectorSigner, /validatePaginationProof/);
+  assert.match(collectorSigner, /raw continuation tokens are not allowed/);
+  assert.match(collectorTests, /plaintext cursor tokens in collector proof signatures/);
   assert.match(collectorSigner, /final page must have a null next_cursor_sha256/);
   assert.match(collectorTests, /verifies pagination proof digest and terminal-page semantics before signing/);
   assert.match(collectorTests, /pagination-proof-file has unsafe file permissions/);
