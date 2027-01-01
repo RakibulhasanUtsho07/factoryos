@@ -670,9 +670,13 @@ test('external store provider-native capture and independent residual scan remai
   assert.match(providerEvidence, /every authoritative account\/project\/region scope/);
   assert.match(providerEvidence, /externalInventoryInitialCursorDigest/);
   assert.match(providerEvidence, /pagination_proof_bytes/);
+  assert.match(providerEvidence, /MAX_RESULT_ARTIFACT_BYTES/);
+  assert.match(providerEvidence, /MAX_PAGINATION_PROOF_PAGES/);
+  assert.match(providerEvidence, /before buffering another page/);
   assert.match(providerEvidence, /unsigned_source_receipt/);
   assert.match(providerEvidence, /attestation_key_id/);
   assert.match(providerEvidence, /attestation_owner_reference/);
+  assert.match(providerEvidence, /unsignedSourceReceipt/);
   assert.ok(providerEvidence.includes('captured.unsigned_source_receipt.pagination_proof_sha256 = captured.pagination_proof_sha256'));
   assert.match(providerEvidence, /source_receipts_signable: false/);
   assert.match(providerEvidence, /manifest_eligible: false/);
