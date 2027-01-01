@@ -246,7 +246,8 @@ function loadTrustedScopeKeys(
       || typeof entry.ownerReference !== 'string' || !REFERENCE.test(entry.ownerReference)
       || entry.ownerReference.includes('://') || /(secret|password|credential|access[-_]?key|token)/i.test(entry.ownerReference)
       || !Array.isArray(entry.providerReferences) || entry.providerReferences.length < 1
-      || entry.providerReferences.some((provider) => typeof provider !== 'string' || !REFERENCE.test(provider))
+      || entry.providerReferences.some((provider) => typeof provider !== 'string' || !REFERENCE.test(provider)
+        || provider.includes('://') || /(secret|password|credential|access[-_]?key|token)/i.test(provider))
       || new Set(entry.providerReferences).size !== entry.providerReferences.length
       || typeof entry.publicKeyPem !== 'string' || entry.publicKeyPem.length > 4096
       || !entry.publicKeyPem.includes('-----BEGIN PUBLIC KEY-----') || entry.publicKeyPem.includes('PRIVATE KEY')
@@ -301,17 +302,6 @@ function verifyScopeAttestationSignature(
   }
 }
 
-function providerSliceScope(
-  attestation: ExternalInventoryProviderScopeAttestation,
-  manifest: ManifestLike,
-): { provider_reference: string; account_references: string[]; project_references: string[]; region_references: string[] } {
-  return {
-    provider_reference: attestation.provider_reference,
-    account_references: attestation.account_references,
-    project_references: attestation.project_references,
-    region_references: attestation.region_references,
-  };
-}
 
 export function validateExternalInventoryProviderScopeAttestations(
   manifestValue: unknown,
@@ -339,6 +329,12 @@ export function validateExternalInventoryProviderScopeAttestations(
   const coveredAccounts = new Set<string>();
   const coveredProjects = new Set<string>();
   const coveredRegions = new Set<string>();
+  for (const source of manifest.sources) {
+    for (const reference of [source.result_artifact_reference, source.pagination_proof_reference]) {
+      safeArtifactReference(reference, 'source artifact reference');
+      seenArtifacts.add(reference);
+    }
+  }
   for (const candidate of manifest.provider_scope_attestations) {
     const attestation = object(candidate) as (Record<string, unknown> & Partial<ExternalInventoryProviderScopeAttestation>) | null;
     if (!attestation) throw new Error('provider-scope attestation must be an object');
