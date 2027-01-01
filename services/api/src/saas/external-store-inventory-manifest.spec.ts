@@ -465,6 +465,80 @@ describe('external-store inventory manifest', () => {
     )).toThrow(/10,000-page proof limit/);
   });
 
+  it('requires one separately trusted provider-scope attestation per provider', () => {
+    const base = manifest();
+    const missing = { ...base, provider_scope_attestations: [] };
+    expect(() => validateExternalStoreInventoryManifest(
+      Buffer.from(JSON.stringify(missing)), tenant, 'BUSINESS_DATA',
+    )).toThrow(/exactly one independent provider-scope attestation/);
+
+    const prior = process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
+    try {
+      process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = '[]';
+      expect(() => validateExternalStoreInventoryManifest(
+        Buffer.from(JSON.stringify(base)), tenant, 'BUSINESS_DATA',
+      )).toThrow(ServiceUnavailableException);
+    } finally {
+      if (prior === undefined) delete process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
+      else process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = prior;
+    }
+  });
+
+  it('rejects provider-scope attesters that reuse a collector key or are trusted for another provider', () => {
+    const base = manifest();
+    const prior = process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
+    try {
+      process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = JSON.stringify([{
+        keyId: 'scope.alias.collector',
+        ownerReference: 'owner.scope.alias',
+        providerReferences: ['provider.aws-account-001'],
+        publicKeyPem: collectorKeys.get(REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS[0])!.publicKey
+          .export({ type: 'spki', format: 'pem' }).toString(),
+      }]);
+      expect(() => validateExternalStoreInventoryManifest(
+        Buffer.from(JSON.stringify(base)), tenant, 'BUSINESS_DATA',
+      )).toThrow(/keys distinct from source collectors/);
+
+      process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = JSON.stringify([{
+        keyId: 'scope.wrong-provider',
+        ownerReference: providerScopeOwner,
+        providerReferences: ['provider.other'],
+        publicKeyPem: providerScopeKeyPair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+      }]);
+      expect(() => validateExternalStoreInventoryManifest(
+        Buffer.from(JSON.stringify(base)), tenant, 'BUSINESS_DATA',
+      )).toThrow(/not independently trusted for/);
+    } finally {
+      if (prior === undefined) delete process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON;
+      else process.env.FACTORYOS_EXTERNAL_INVENTORY_SCOPE_TRUSTED_KEYS_JSON = prior;
+    }
+  });
+
+  it('rejects provider-scope claim tampering and incomplete account/project/region coverage', () => {
+    const base = manifest();
+    const tampered = {
+      ...base,
+      provider_scope_attestations: base.provider_scope_attestations.map((attestation) => ({
+        ...attestation,
+        principal_reference: 'principal.changed.after-signing',
+      })),
+    };
+    expect(() => validateExternalStoreInventoryManifest(
+      Buffer.from(JSON.stringify(tampered)), tenant, 'BUSINESS_DATA',
+    )).toThrow(/signature does not match its claims/);
+
+    const incomplete = {
+      ...base,
+      provider_scope_attestations: base.provider_scope_attestations.map((attestation) => ({
+        ...attestation,
+        region_references: [],
+      })),
+    };
+    expect(() => validateExternalStoreInventoryManifest(
+      Buffer.from(JSON.stringify(incomplete)), tenant, 'BUSINESS_DATA',
+    )).toThrow(/do not cover the complete declared account\/project\/region scope/);
+  });
+
   it('independently reads every source result artifact and matches digest and byte count', async () => {
     const validated = validateExternalStoreInventoryManifest(
       Buffer.from(JSON.stringify(manifest())), tenant, 'BUSINESS_DATA',
