@@ -1,8 +1,9 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { ServiceUnavailableException } from '@nestjs/common';
+import { validateExternalStoreInventoryPaginationProof } from './external-store-inventory-pagination-proof';
 
-export const EXTERNAL_STORE_INVENTORY_MANIFEST_SCHEMA = 'factoryos.external-store-inventory/v3';
-export const EXTERNAL_STORE_INVENTORY_SOURCE_RECEIPT_SCHEMA = 'factoryos.external-store-inventory-source-receipt/v2';
+export const EXTERNAL_STORE_INVENTORY_MANIFEST_SCHEMA = 'factoryos.external-store-inventory/v4';
+export const EXTERNAL_STORE_INVENTORY_SOURCE_RECEIPT_SCHEMA = 'factoryos.external-store-inventory-source-receipt/v3';
 
 export const REQUIRED_EXTERNAL_INVENTORY_SOURCE_KINDS = [
   'TENANT_SCOPE_CATALOG',
@@ -48,6 +49,10 @@ export interface ExternalStoreInventorySourceReceipt {
   result_sha256: string;
   result_artifact_reference: string;
   result_artifact_size_bytes: number;
+  query_sha256: string;
+  pagination_proof_reference: string;
+  pagination_proof_sha256: string;
+  pagination_proof_size_bytes: number;
   scope_sha256: string;
   started_at: string;
   completed_at: string;
@@ -65,10 +70,11 @@ export interface ExternalStoreInventoryManifest {
 }
 
 export interface ExternalStoreInventorySourceArtifactReader {
-  verifyArtifact(reference: string, expectedDigest: string): Promise<{
+  readVerifiedArtifact(reference: string, expectedDigest: string): Promise<{
     reference: string;
     sha256: string;
     sizeBytes: number;
+    bytes: Buffer;
   }>;
 }
 
@@ -155,6 +161,10 @@ export function canonicalizeExternalStoreInventorySourceReceipt(
     resultSha256: source.result_sha256,
     resultArtifactReference: source.result_artifact_reference,
     resultArtifactSizeBytes: source.result_artifact_size_bytes,
+    querySha256: source.query_sha256,
+    paginationProofReference: source.pagination_proof_reference,
+    paginationProofSha256: source.pagination_proof_sha256,
+    paginationProofSizeBytes: source.pagination_proof_size_bytes,
     scopeSha256: source.scope_sha256,
     startedAt: source.started_at,
     completedAt: source.completed_at,
@@ -352,6 +362,22 @@ export function validateExternalStoreInventoryManifest(
       || (source.result_artifact_size_bytes as number) > MAX_SOURCE_RESULT_ARTIFACT_BYTES) {
       throw new Error('each discovery source result artifact must have a positive size no greater than 16 MiB');
     }
+    if (typeof source.query_sha256 !== 'string' || !SHA256.test(source.query_sha256)) {
+      throw new Error('each discovery source must bind to a canonical query SHA-256 digest');
+    }
+    if (typeof source.pagination_proof_reference !== 'string'
+      || !SAFE_ARTIFACT_REFERENCE.test(source.pagination_proof_reference)
+      || source.pagination_proof_reference === resultArtifactReference
+      || resultArtifactReferences.has(source.pagination_proof_reference)) {
+      throw new Error('each discovery source must use a unique opaque pagination proof artifact reference');
+    }
+    resultArtifactReferences.add(source.pagination_proof_reference);
+    if (typeof source.pagination_proof_sha256 !== 'string' || !SHA256.test(source.pagination_proof_sha256)
+      || !Number.isSafeInteger(source.pagination_proof_size_bytes)
+      || (source.pagination_proof_size_bytes as number) < 1
+      || (source.pagination_proof_size_bytes as number) > MAX_SOURCE_RESULT_ARTIFACT_BYTES) {
+      throw new Error('each pagination proof artifact must include a SHA-256 digest and positive size no greater than 16 MiB');
+    }
     if (source.scope_sha256 !== scopeDigest) {
       throw new Error('each discovery source must bind to the complete inventory scope digest');
     }
@@ -385,19 +411,35 @@ export async function verifyExternalStoreInventorySourceArtifacts(
   manifestArtifactReference: string,
 ): Promise<void> {
   const seen = new Set<string>();
+  const context = {
+    tenantId: manifest.tenant_id,
+    categoryCode: manifest.category_code,
+    manifestId: manifest.manifest_id,
+  };
   for (const source of manifest.sources) {
-    if (typeof source.result_artifact_reference !== 'string' || !SAFE_ARTIFACT_REFERENCE.test(source.result_artifact_reference)) {
-      throw new Error('result_artifact_reference must be an opaque single-component artifact ID');
+    const references = [
+      { reference: source.result_artifact_reference, digest: source.result_sha256, size: source.result_artifact_size_bytes, label: 'source result' },
+      { reference: source.pagination_proof_reference, digest: source.pagination_proof_sha256, size: source.pagination_proof_size_bytes, label: 'pagination proof' },
+    ];
+    let resultBytes: Buffer | undefined;
+    let proofBytes: Buffer | undefined;
+    for (const artifact of references) {
+      if (typeof artifact.reference !== 'string' || !SAFE_ARTIFACT_REFERENCE.test(artifact.reference)) {
+        throw new Error(artifact.label + ' artifact reference must be an opaque single-component artifact ID');
+      }
+      if (artifact.reference === manifestArtifactReference || seen.has(artifact.reference)) {
+        throw new Error('source result and pagination proof artifacts must be distinct from the inventory manifest and each other');
+      }
+      seen.add(artifact.reference);
+      const readBack = await reader.readVerifiedArtifact(artifact.reference, artifact.digest);
+      if (readBack.reference !== artifact.reference || readBack.sha256 !== artifact.digest
+        || readBack.sizeBytes !== artifact.size || readBack.bytes.length !== artifact.size) {
+        throw new Error(artifact.label + ' artifact read-back does not match the signed digest and byte count for ' + source.source_kind);
+      }
+      if (artifact.label === 'source result') resultBytes = readBack.bytes;
+      else proofBytes = readBack.bytes;
     }
-    const reference = source.result_artifact_reference;
-    if (reference === manifestArtifactReference || seen.has(reference)) {
-      throw new Error('source result artifacts must be distinct from the inventory manifest and each other');
-    }
-    seen.add(reference);
-    const result = await reader.verifyArtifact(reference, source.result_sha256);
-    if (result.reference !== reference || result.sha256 !== source.result_sha256
-      || result.sizeBytes !== source.result_artifact_size_bytes) {
-      throw new Error('source result artifact read-back does not match the signed digest and byte count for ' + source.source_kind);
-    }
+    if (!resultBytes || !proofBytes) throw new Error('source pagination proof read-back is incomplete');
+    validateExternalStoreInventoryPaginationProof(proofBytes, resultBytes, source, context);
   }
 }
