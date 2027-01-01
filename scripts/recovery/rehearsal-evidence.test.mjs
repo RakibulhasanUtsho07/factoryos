@@ -202,6 +202,7 @@ test('evidence writer records measured outcomes without claiming operator sign-o
       FACTORYOS_DR_ERASURE_LEDGER_GENERATED_AT_UTC: '2026-10-20T10:01:05Z',
       FACTORYOS_DR_ERASURE_LEDGER_ENTRY_COUNT: '3',
       FACTORYOS_DR_ERASURE_LEDGER_TENANT_COUNT: '1',
+      FACTORYOS_DR_ERASURE_LEDGER_VERIFIED_TENANT_COUNT: '1',
       FACTORYOS_DR_ERASURE_LEDGER_SIGNATURE_STATUS: 'VALID_PINNED_ED25519_SIGNER',
       FACTORYOS_DR_ERASURE_LEDGER_ENUMERATION_STATUS: 'COMPLETE_PAGINATION_EXHAUSTED',
       FACTORYOS_DR_ERASURE_REPLAYED_REQUESTS: '3',
@@ -244,6 +245,7 @@ test('evidence writer records measured outcomes without claiming operator sign-o
     assert.equal(receipt.verification.erasureLedgerSignatureStatus, 'VALID_PINNED_ED25519_SIGNER');
     assert.equal(receipt.verification.erasureLedgerEntryCount, 3);
     assert.equal(receipt.verification.erasureLedgerTenantCount, 1);
+    assert.equal(receipt.verification.erasureLedgerVerifiedTenantCount, 1);
     assert.equal(receipt.verification.erasureReplayRequests, 3);
     assert.equal(receipt.verification.erasureReplayResiduals, 0);
     assert.equal(receipt.verification.erasureVerificationRequests, 3);
