@@ -128,6 +128,7 @@ function PropagationHistoryPanel({
   if (kind === "EVIDENCE") {
     const evidence = row(data); const run = row(evidence.run); const receipts = list(evidence.receiptAttempts);
     const manifests = list(evidence.manifests); const resourcePage = row(evidence.resources); const resources = list(resourcePage.items);
+    const verification = row(evidence.verificationSummary);
     return <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-3">
       <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-bold text-slate-900">External erasure forensic evidence</p><p className="mt-1 font-mono text-[10px] text-slate-500">{valueOf(run.runId)}</p></div><Status value={run.status} /></div>
       <div className="grid gap-2 sm:grid-cols-4">
@@ -135,6 +136,11 @@ function PropagationHistoryPanel({
         <Metric label="Planned" value={valueOf(run.plannedCopies)} hint="Provider resource copies" />
         <Metric label="Deleted" value={valueOf(run.deletedCopies)} hint="Provider-reported copies" />
         <Metric label="Residual" value={valueOf(run.residualCopies)} hint="Must be zero to finalize" />
+      </div>
+      <div className="rounded-lg border border-slate-200 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-bold">Whole-tenant verification result</p><Status value={verification.wholeTenantErasureVerified === true ? "VERIFIED" : "NOT_VERIFIED"} /></div>
+        <p className="mt-1 text-[10px] leading-5 text-slate-600">Request {valueOf(verification.requestStatus)} · Request/run binding {verification.requestBoundToThisRun === true ? "valid" : "not verified"} · Target receipts {verification.targetReceiptCoverageComplete === true ? "complete" : "incomplete"} · Per-resource ledger {verification.perResourceEventCoverageComplete === true ? "complete" : "incomplete"} · Run totals {verification.runTotalsMatchLatestReceipts === true ? "match" : "do not match"}.</p>
+        <p className="mt-1 text-[10px] text-slate-500">A run-level VERIFIED label alone is insufficient. The request state, every target receipt, sealed manifest/resource events and aggregate counts are checked separately.</p>
       </div>
       <div><p className="mb-2 text-xs font-bold">Immutable target receipt attempts</p>{receipts.length ? <div className="overflow-x-auto"><table className="w-full min-w-[680px] text-left text-[10px]"><thead className="text-slate-500"><tr><th className="p-2">Target</th><th className="p-2">Attempt</th><th className="p-2">Outcome</th><th className="p-2">Deleted / planned</th><th className="p-2">Residual</th><th className="p-2">Failure</th></tr></thead><tbody className="divide-y divide-slate-100">{receipts.map((receipt, index) => <tr key={valueOf(receipt.targetId) + "-" + valueOf(receipt.attemptNo, String(index))}><td className="p-2 font-mono">{valueOf(receipt.targetId)}</td><td className="p-2">{valueOf(receipt.attemptNo)}</td><td className="p-2"><Status value={receipt.outcomeCode} /></td><td className="p-2 tabular-nums">{valueOf(receipt.deletedCopies)} / {valueOf(receipt.plannedCopies)}</td><td className="p-2 tabular-nums">{valueOf(receipt.residualCopies)}</td><td className="p-2">{valueOf(receipt.failureCode, "—")}</td></tr>)}</tbody></table></div> : <Empty>No target receipts are recorded.</Empty>}</div>
       <div><p className="mb-2 text-xs font-bold">Sealed resource manifests</p>{manifests.length ? <div className="space-y-2">{manifests.map((manifest, index) => <div key={valueOf(manifest.manifestId, String(index))} className="rounded-lg border border-slate-200 p-3">
