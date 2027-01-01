@@ -97,14 +97,17 @@ function providerGateway(options: {
         },
       }),
     listSourcePage: async ({ source_kind, provider_scope_sha256, query_sha256, page_token, page_size }) => {
-      const callKey = source_kind + ':' + (page_token === null ? 'first' : 'continuation');
+      const callKey = source_kind;
       const count = (calls.get(callKey) ?? 0) + 1;
       calls.set(callKey, count);
       const next = options.repeatToken ? 'cursor.repeat'
         : options.nextPage && page_token === null ? 'cursor.page.two' : null;
       let scopesCovered: ExternalStoreInventoryProviderScope[];
       let items: Array<{ scope: ExternalStoreInventoryProviderScope; reference: string; value: Record<string, unknown> }>;
-      if (options.nextPage && page_token === null) {
+      if (options.repeatToken && page_token !== null) {
+        scopesCovered = [scopeA, scopeB];
+        items = [];
+      } else if (options.nextPage && page_token === null) {
         scopesCovered = options.pagesInBothScopes ? [scopeA, scopeB] : [scopeA];
         items = [{ scope: scopeA, reference: source_kind.toLowerCase() + '.resource.a', value: { enabled: true, scope: 'account-a' } }];
       } else if (options.nextPage && page_token !== null) {
@@ -128,7 +131,7 @@ function providerGateway(options: {
         scopesCovered = [scopeA, scopeB];
       }
       if (options.sensitiveValue && !options.nextPage && !options.missingScopeCoverage && !options.oversizedPage) {
-        items = [{ scope: scopeA, reference: source_kind.toLowerCase() + '.secret', value: { secret_access_key: 'never-persist' } }];
+        items = [{ scope: scopeA, reference: source_kind.toLowerCase() + '.resource-secret-test', value: { secret_access_key: 'never-persist' } }];
         scopesCovered = [scopeA];
       }
       return {
