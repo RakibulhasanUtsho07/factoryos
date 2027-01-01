@@ -47,6 +47,8 @@ function scopeDiscovery(
   return {
     scopes: discoveredScopes,
     principal_reference: principal,
+    attestation_key_id: 'collector.external-inventory.v1',
+    attestation_owner_reference: 'owner.collector.external-inventory',
     discovery_reference: 'provider.discovery.organizations',
     discovery_audit_reference: 'audit.discovery.organizations',
     provider_policy_audit_reference: 'audit.iam.effective-policy',
@@ -237,6 +239,34 @@ describe('external-store provider-native inventory capture contract', () => {
     expect(capture.manifest_eligible).toBe(false);
     expect(capture.destructive_action_permitted).toBe(false);
     expect(capture.source_captures.every((source) => source.audit_references.length === 1)).toBe(true);
+    for (const source of capture.source_captures) {
+      const receipt = source.unsigned_source_receipt;
+      expect(receipt).toMatchObject({
+        tenant_id: tenantId,
+        category_code: 'BUSINESS_DATA',
+        manifest_id: manifestId,
+        source_kind: source.source_kind,
+        source_reference: source.source_reference,
+        collection_run_reference: source.collection_run_reference,
+        status: 'COMPLETE',
+        pagination_exhausted: true,
+        pages_fetched: source.pages_fetched,
+        item_count: source.item_count,
+        result_sha256: source.result_sha256,
+        result_artifact_reference: source.result_artifact_reference,
+        result_artifact_size_bytes: source.result_artifact_size_bytes,
+        query_sha256: source.query_sha256,
+        pagination_proof_reference: source.pagination_proof_reference,
+        pagination_proof_sha256: source.pagination_proof_sha256,
+        pagination_proof_size_bytes: source.pagination_proof_size_bytes,
+        scope_sha256: source.scope_sha256,
+        attestation_key_id: 'collector.external-inventory.v1',
+        attestation_owner_reference: 'owner.collector.external-inventory',
+      });
+      expect(receipt.attestation_signature).toBeUndefined();
+      expect(receipt.pagination_proof_sha256).toBe(digest(source.pagination_proof_bytes));
+      expect(receipt.pagination_proof_size_bytes).toBe(source.pagination_proof_bytes.length);
+    }
   });
 
   it('creates exact result and pagination proof bytes accepted by the v1 API page-chain validator', async () => {
