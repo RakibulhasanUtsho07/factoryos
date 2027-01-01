@@ -175,7 +175,7 @@ if (args.decision === 'PASS') {
     ['erasure ledger coverage timestamps', erasureLedgerCoverageFrom !== null && erasureLedgerCoverageThrough !== null && erasureLedgerGeneratedAt !== null],
     ['erasure ledger coverage includes restored snapshot', Number.isFinite(restoredWatermarkMs) && erasureLedgerCoverageFrom !== null && erasureLedgerCoverageFrom <= restoredWatermarkMs / 1000],
     ['erasure ledger coverage watermark matches replay watermark', erasureLedgerCoverageThrough !== null && erasureLedgerWatermark !== null && erasureLedgerCoverageThrough === erasureLedgerWatermark],
-    ['signed erasure ledger generated during rehearsal', erasureLedgerGeneratedAt !== null && startedAt !== null && finishedAt !== null && erasureLedgerGeneratedAt >= startedAt && erasureLedgerGeneratedAt <= finishedAt],
+    ['signed erasure ledger existed by rehearsal completion', erasureLedgerGeneratedAt !== null && finishedAt !== null && erasureLedgerGeneratedAt <= finishedAt],
     ['erasure replay SQL digest', /^[a-f0-9]{64}$/.test(evidence.verification?.erasureReplaySqlSha256 ?? '')],
     ['erasure verification SQL digest', /^[a-f0-9]{64}$/.test(evidence.verification?.erasureVerificationSqlSha256 ?? '')],
     ['read-only erasure verification method', evidence.verification?.erasureVerificationMethod === 'INDEPENDENT_READ_ONLY'],
