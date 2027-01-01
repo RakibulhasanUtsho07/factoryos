@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-import { createPrivateKey, sign } from 'node:crypto';
-import { lstatSync, readFileSync } from 'node:fs';
+import { createHash, createPrivateKey, sign } from 'node:crypto';
+import {
+  closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readFileSync,
+} from 'node:fs';
 
 const SOURCE_KINDS = new Set([
   'TENANT_SCOPE_CATALOG', 'RESOURCE_TYPE_CATALOG', 'IAM_WRITER_PRINCIPALS',
@@ -8,16 +10,18 @@ const SOURCE_KINDS = new Set([
   'RESTORE_AND_DR_PATHS', 'SECONDARY_EXTERNAL_STORES',
 ]);
 const SAFE_REFERENCE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/;
+const SAFE_ARTIFACT_REFERENCE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
 const KEY_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{3}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
 const MAX_INPUT_BYTES = 1024 * 1024;
+const MAX_RESULT_ARTIFACT_BYTES = 16 * 1024 * 1024;
 
 function usage() {
   throw new Error(
-    'Usage: node scripts/security/sign-external-store-inventory-source-receipt.mjs --receipt <source-receipt.json> --private-key-file <collector-ed25519-private.pem>',
+    'Usage: node scripts/security/sign-external-store-inventory-source-receipt.mjs --receipt <source-receipt.json> --result-artifact-file <persisted-query-result> --private-key-file <collector-ed25519-private.pem>',
   );
 }
 
@@ -29,16 +33,41 @@ function argumentsMap(argv) {
     if (!name?.startsWith('--') || !value || result.has(name)) usage();
     result.set(name, value);
   }
-  if (result.size !== 2 || !result.has('--receipt') || !result.has('--private-key-file')) usage();
+  const required = ['--receipt', '--result-artifact-file', '--private-key-file'];
+  if (result.size !== required.length || required.some((name) => !result.has(name))) usage();
   return result;
 }
 
-function readRegularFile(path, label) {
-  const metadata = lstatSync(path);
-  if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size < 1 || metadata.size > MAX_INPUT_BYTES) {
-    throw new Error(label + ' must be a regular, non-empty file no larger than 1 MiB');
+function readRegularFile(path, label, maxBytes, modePolicy = 'non-writable') {
+  const before = lstatSync(path);
+  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1
+    || before.size < 1 || before.size > maxBytes) {
+    throw new Error(label + ' must be a single-link regular, non-empty file within the size bound');
   }
-  return readFileSync(path);
+  const mode = before.mode & 0o777;
+  if ((mode & 0o022) !== 0 || (modePolicy === 'read-only' && (mode & 0o222) !== 0)
+    || (modePolicy === 'private' && (mode & 0o077) !== 0)) {
+    throw new Error(label + ' has unsafe file permissions');
+  }
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  const descriptor = openSync(path, flags);
+  try {
+    const opened = fstatSync(descriptor);
+    if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== before.dev
+      || opened.ino !== before.ino || opened.size !== before.size || opened.mode !== before.mode) {
+      throw new Error(label + ' changed between inspection and secure open');
+    }
+    const bytes = readFileSync(descriptor);
+    const after = fstatSync(descriptor);
+    if (after.dev !== opened.dev || after.ino !== opened.ino || after.size !== opened.size
+      || after.mtimeMs !== opened.mtimeMs || after.ctimeMs !== opened.ctimeMs
+      || after.mode !== opened.mode || after.nlink !== opened.nlink || bytes.length !== opened.size) {
+      throw new Error(label + ' changed while it was being read');
+    }
+    return bytes;
+  } finally {
+    closeSync(descriptor);
+  }
 }
 
 function requiredReference(value, field) {
@@ -60,7 +89,7 @@ function timestamp(value, field, now) {
 
 function canonicalClaims(receipt) {
   return JSON.stringify({
-    schema: 'factoryos.external-store-inventory-source-receipt/v1',
+    schema: 'factoryos.external-store-inventory-source-receipt/v2',
     attestationKeyId: receipt.attestation_key_id,
     attestationOwnerReference: receipt.attestation_owner_reference,
     tenantId: receipt.tenant_id.toLowerCase(),
@@ -74,13 +103,15 @@ function canonicalClaims(receipt) {
     pagesFetched: receipt.pages_fetched,
     itemCount: receipt.item_count,
     resultSha256: receipt.result_sha256,
+    resultArtifactReference: receipt.result_artifact_reference,
+    resultArtifactSizeBytes: receipt.result_artifact_size_bytes,
     scopeSha256: receipt.scope_sha256,
     startedAt: receipt.started_at,
     completedAt: receipt.completed_at,
   });
 }
 
-function validateReceipt(receipt) {
+function validateReceipt(receipt, resultArtifactBytes) {
   if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) {
     throw new Error('Source receipt must be a JSON object');
   }
@@ -96,6 +127,9 @@ function validateReceipt(receipt) {
   }
   requiredReference(receipt.source_reference, 'source_reference');
   requiredReference(receipt.collection_run_reference, 'collection_run_reference');
+  if (!SAFE_ARTIFACT_REFERENCE.test(receipt.result_artifact_reference ?? '')) {
+    throw new Error('result_artifact_reference must be an opaque single-component artifact ID');
+  }
   if (receipt.status !== 'COMPLETE' || receipt.pagination_exhausted !== true) {
     throw new Error('Only COMPLETE receipts with pagination_exhausted=true may be signed');
   }
@@ -105,6 +139,15 @@ function validateReceipt(receipt) {
   }
   if (!SHA256.test(receipt.result_sha256) || !SHA256.test(receipt.scope_sha256)) {
     throw new Error('result_sha256 and scope_sha256 must be lowercase SHA-256 digests');
+  }
+  if (!Number.isSafeInteger(receipt.result_artifact_size_bytes)
+    || receipt.result_artifact_size_bytes < 1 || receipt.result_artifact_size_bytes > MAX_RESULT_ARTIFACT_BYTES
+    || receipt.result_artifact_size_bytes !== resultArtifactBytes.length) {
+    throw new Error('result_artifact_size_bytes must match the persisted result file and be no greater than 16 MiB');
+  }
+  const actualResultDigest = createHash('sha256').update(resultArtifactBytes).digest('hex');
+  if (receipt.result_sha256 !== actualResultDigest) {
+    throw new Error('result_sha256 does not match the exact persisted query-result artifact bytes');
   }
   if (!KEY_ID.test(receipt.attestation_key_id)) throw new Error('attestation_key_id is invalid');
   requiredReference(receipt.attestation_owner_reference, 'attestation_owner_reference');
@@ -119,15 +162,19 @@ function validateReceipt(receipt) {
 
 function main() {
   const args = argumentsMap(process.argv.slice(2));
-  const receiptBytes = readRegularFile(args.get('--receipt'), '--receipt');
+  const receiptBytes = readRegularFile(args.get('--receipt'), '--receipt', MAX_INPUT_BYTES);
+  const resultArtifactBytes = readRegularFile(
+    args.get('--result-artifact-file'), '--result-artifact-file', MAX_RESULT_ARTIFACT_BYTES, 'read-only',
+  );
   let receipt;
   try {
     receipt = JSON.parse(receiptBytes.toString('utf8'));
   } catch {
     throw new Error('--receipt must contain valid JSON');
   }
-  validateReceipt(receipt);
-  const privateKey = createPrivateKey(readRegularFile(args.get('--private-key-file'), '--private-key-file').toString('utf8'));
+  validateReceipt(receipt, resultArtifactBytes);
+  const privateKeyBytes = readRegularFile(args.get('--private-key-file'), '--private-key-file', 8 * 1024, 'private');
+  const privateKey = createPrivateKey(privateKeyBytes.toString('utf8'));
   if (privateKey.asymmetricKeyType !== 'ed25519') {
     throw new Error('Source receipt signing key must be Ed25519');
   }
