@@ -396,7 +396,7 @@ test('PASS sign-off rejects incomplete or inconsistent signed erasure ledger pro
     [evidence => { evidence.verification.erasureLedgerEntryCount = 2; }, /signed erasure ledger entry count/],
     [evidence => { evidence.verification.erasureLedgerCoverageFromUtc = '2026-10-20T10:00:00Z'; }, /erasure ledger coverage includes restored snapshot/],
     [evidence => { evidence.verification.erasureLedgerCoverageThroughUtc = '2026-10-20T10:00:00Z'; }, /erasure ledger coverage watermark matches replay watermark/],
-    [evidence => { evidence.verification.erasureLedgerGeneratedAtUtc = '2026-10-20T09:57:00Z'; }, /signed erasure ledger generated during rehearsal/],
+    [evidence => { evidence.verification.erasureLedgerGeneratedAtUtc = '2026-10-20T10:03:00Z'; }, /signed erasure ledger existed by rehearsal completion/],
   ];
   for (const [mutate, expected] of mutations) {
     const directory = mkdtempSync(join(tmpdir(), 'factoryos-dr-signoff-ledger-provenance-'));
