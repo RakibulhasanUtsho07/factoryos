@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, verify } from 'node:crypto';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 
 const script = resolve('scripts/security/sign-external-store-inventory-source-receipt.mjs');
+const RESULT_ARTIFACT_BYTES = Buffer.from('provider-native query result', 'utf8');
 
 function fixture(overrides = {}) {
   const now = new Date().toISOString();
@@ -23,7 +24,9 @@ function fixture(overrides = {}) {
     pagination_exhausted: true,
     pages_fetched: 4,
     item_count: 23,
-    result_sha256: createHash('sha256').update('provider-native query result').digest('hex'),
+    result_sha256: createHash('sha256').update(RESULT_ARTIFACT_BYTES).digest('hex'),
+    result_artifact_reference: 'artifact.inventory.iam-writer-result-v1',
+    result_artifact_size_bytes: RESULT_ARTIFACT_BYTES.length,
     scope_sha256: createHash('sha256').update('canonical inventory scope').digest('hex'),
     started_at: now,
     completed_at: now,
@@ -35,7 +38,7 @@ function fixture(overrides = {}) {
 
 function canonicalClaims(receipt) {
   return JSON.stringify({
-    schema: 'factoryos.external-store-inventory-source-receipt/v1',
+    schema: 'factoryos.external-store-inventory-source-receipt/v2',
     attestationKeyId: receipt.attestation_key_id,
     attestationOwnerReference: receipt.attestation_owner_reference,
     tenantId: receipt.tenant_id.toLowerCase(),
@@ -49,23 +52,28 @@ function canonicalClaims(receipt) {
     pagesFetched: receipt.pages_fetched,
     itemCount: receipt.item_count,
     resultSha256: receipt.result_sha256,
+    resultArtifactReference: receipt.result_artifact_reference,
+    resultArtifactSizeBytes: receipt.result_artifact_size_bytes,
     scopeSha256: receipt.scope_sha256,
     startedAt: receipt.started_at,
     completedAt: receipt.completed_at,
   });
 }
 
-function invoke(directory, receipt, privateKeyPem) {
+function invoke(directory, receipt, privateKeyPem, artifactBytes = RESULT_ARTIFACT_BYTES, options = {}) {
   const receiptPath = join(directory, 'receipt.json');
   const keyPath = join(directory, 'collector-private.pem');
-  writeFileSync(receiptPath, JSON.stringify(receipt));
-  writeFileSync(keyPath, privateKeyPem);
+  const resultPath = join(directory, 'provider-result.json');
+  writeFileSync(receiptPath, JSON.stringify(receipt), { mode: 0o600 });
+  writeFileSync(keyPath, privateKeyPem, { mode: options.privateKeyMode ?? 0o600 });
+  writeFileSync(resultPath, artifactBytes, { mode: options.resultArtifactMode ?? 0o400 });
+  const selectedResultPath = options.resultArtifactPath ?? resultPath;
   return spawnSync(process.execPath, [
-    script, '--receipt', receiptPath, '--private-key-file', keyPath,
+    script, '--receipt', receiptPath, '--result-artifact-file', selectedResultPath, '--private-key-file', keyPath,
   ], { encoding: 'utf8' });
 }
 
-test('source receipt signer emits a valid Ed25519 signature over the manifest, source and collection claims', () => {
+test('source receipt signer binds a valid Ed25519 signature to the exact persisted result artifact bytes', () => {
   const directory = mkdtempSync(join(tmpdir(), 'factoryos-source-receipt-sign-'));
   try {
     const { publicKey, privateKey } = generateKeyPairSync('ed25519');
@@ -81,6 +89,9 @@ test('source receipt signer emits a valid Ed25519 signature over the manifest, s
       Buffer.from(signed.attestation_signature, 'base64url'),
     ), true);
     assert.equal(signed.collection_run_reference, receipt.collection_run_reference);
+    assert.equal(signed.result_artifact_reference, receipt.result_artifact_reference);
+    assert.equal(signed.result_artifact_size_bytes, RESULT_ARTIFACT_BYTES.length);
+    assert.equal(signed.result_sha256, createHash('sha256').update(RESULT_ARTIFACT_BYTES).digest('hex'));
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -126,6 +137,54 @@ test('source receipt signer rejects unsupported keys and already-signed input', 
   }
 });
 
+test('source receipt signer rejects a result digest or byte count that does not match the persisted query artifact', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'factoryos-source-receipt-result-mismatch-'));
+  try {
+    const { privateKey } = generateKeyPairSync('ed25519');
+    const key = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const digestMismatch = invoke(directory, fixture({ result_sha256: 'a'.repeat(64) }), key);
+    assert.notEqual(digestMismatch.status, 0);
+    assert.match(digestMismatch.stderr, /does not match the exact persisted query-result artifact bytes/);
+
+    const sizeMismatch = invoke(directory, fixture({ result_artifact_size_bytes: RESULT_ARTIFACT_BYTES.length + 1 }), key);
+    assert.notEqual(sizeMismatch.status, 0);
+    assert.match(sizeMismatch.stderr, /must match the persisted result file/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('source receipt signer rejects writable or symlinked result artifacts and exposed private keys', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'factoryos-source-receipt-result-file-policy-'));
+  try {
+    const { privateKey } = generateKeyPairSync('ed25519');
+    const key = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const writableResult = invoke(directory, fixture(), key, RESULT_ARTIFACT_BYTES, { resultArtifactMode: 0o600 });
+    assert.notEqual(writableResult.status, 0);
+    assert.match(writableResult.stderr, /result-artifact-file has unsafe file permissions/);
+
+    const keyMode = invoke(directory, fixture(), key, RESULT_ARTIFACT_BYTES, { privateKeyMode: 0o644 });
+    assert.notEqual(keyMode.status, 0);
+    assert.match(keyMode.stderr, /private-key-file has unsafe file permissions/);
+
+    const actualResultPath = join(directory, 'actual-provider-result.json');
+    const linkedResultPath = join(directory, 'provider-result-link.json');
+    writeFileSync(actualResultPath, RESULT_ARTIFACT_BYTES, { mode: 0o400 });
+    symlinkSync(actualResultPath, linkedResultPath);
+    const receiptPath = join(directory, 'receipt.json');
+    const keyPath = join(directory, 'collector-private.pem');
+    writeFileSync(receiptPath, JSON.stringify(fixture()), { mode: 0o600 });
+    writeFileSync(keyPath, key, { mode: 0o600 });
+    const symlinkResult = spawnSync(process.execPath, [
+      script, '--receipt', receiptPath, '--result-artifact-file', linkedResultPath, '--private-key-file', keyPath,
+    ], { encoding: 'utf8' });
+    assert.notEqual(symlinkResult.status, 0);
+    assert.match(symlinkResult.stderr, /single-link regular/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('source receipt signer refuses symlinked receipt files', () => {
   const directory = mkdtempSync(join(tmpdir(), 'factoryos-source-receipt-symlink-'));
   try {
@@ -136,8 +195,11 @@ test('source receipt signer refuses symlinked receipt files', () => {
     writeFileSync(keyPath, privateKey.export({ type: 'pkcs8', format: 'pem' }));
     writeFileSync(actualPath, JSON.stringify(fixture()));
     symlinkSync(actualPath, linkedPath);
+    const resultArtifactPath = join(directory, 'provider-result.json');
+    writeFileSync(resultArtifactPath, RESULT_ARTIFACT_BYTES, { mode: 0o400 });
     const result = spawnSync(process.execPath, [
-      script, '--receipt', linkedPath, '--private-key-file', keyPath,
+      script, '--receipt', linkedPath, '--result-artifact-file', resultArtifactPath,
+      '--private-key-file', keyPath,
     ], { encoding: 'utf8' });
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /regular, non-empty file/);
