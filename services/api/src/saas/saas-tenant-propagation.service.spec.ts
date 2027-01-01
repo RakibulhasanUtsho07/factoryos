@@ -206,7 +206,7 @@ describe('SaasTenantPropagationService', () => {
       run_id: '16060000-0000-4000-8000-000000000002', status: 'PARTIAL',
       manifest_digest: null, target_count: 1, verified_targets: 0,
       planned_copies: '1', deleted_copies: '1', residual_copies: '0', failure_code: null,
-      external_manifest: { version: 2, sourceManifest: { secret: 'not-for-readback' } },
+      external_manifest: { version: 2, targetIds: ['target-main'], sourceManifest: { secret: 'not-for-readback' } },
     };
     database.query.mockImplementation(async (...args: unknown[]) => {
       const sql = String(args[0]);
