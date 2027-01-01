@@ -18,6 +18,7 @@ const INVENTORY_STORE_KINDS = new Set([
 const SAFE_INVENTORY_REFERENCE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/;
 const SAFE_ARTIFACT_REFERENCE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
 const MAX_SOURCE_RESULT_ARTIFACT_BYTES = 16 * 1024 * 1024;
+const MAX_PAGINATION_PROOF_ARTIFACT_BYTES = 16 * 1024 * 1024;
 const SHA256 = /^[a-f0-9]{64}$/;
 const KEY_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
 const SIGNATURE = /^[A-Za-z0-9_-]{86}$/;
@@ -32,7 +33,7 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
   let manifest;
   try { manifest = JSON.parse(bytes.toString('utf8')); } catch { fail('evidence is not valid JSON'); }
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)
-    || manifest.schema !== 'factoryos.external-store-inventory/v3'
+    || manifest.schema !== 'factoryos.external-store-inventory/v4'
     || typeof manifest.tenant_id !== 'string' || manifest.tenant_id.toLowerCase() !== tenantId.toLowerCase()
     || manifest.category_code !== body.category_code
     || typeof manifest.manifest_id !== 'string' || !UUID.test(manifest.manifest_id)) {
@@ -111,6 +112,7 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
   const seen = new Set();
   const collectionRuns = new Set();
   const resultArtifactReferences = new Set();
+  const paginationProofReferences = new Set();
   for (const source of manifest.sources) {
     if (!source || typeof source !== 'object' || Array.isArray(source)
       || !INVENTORY_SOURCE_KINDS.includes(source.source_kind) || seen.has(source.source_kind)) {
@@ -129,6 +131,14 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
       || resultArtifactReferences.has(source.result_artifact_reference)
       || !Number.isSafeInteger(source.result_artifact_size_bytes) || source.result_artifact_size_bytes < 1
       || source.result_artifact_size_bytes > MAX_SOURCE_RESULT_ARTIFACT_BYTES
+      || typeof source.query_sha256 !== 'string' || !SHA256.test(source.query_sha256)
+      || typeof source.pagination_proof_reference !== 'string'
+      || !SAFE_ARTIFACT_REFERENCE.test(source.pagination_proof_reference)
+      || source.pagination_proof_reference === source.result_artifact_reference
+      || paginationProofReferences.has(source.pagination_proof_reference)
+      || typeof source.pagination_proof_sha256 !== 'string' || !SHA256.test(source.pagination_proof_sha256)
+      || !Number.isSafeInteger(source.pagination_proof_size_bytes) || source.pagination_proof_size_bytes < 1
+      || source.pagination_proof_size_bytes > MAX_PAGINATION_PROOF_ARTIFACT_BYTES
       || source.scope_sha256 !== scopeDigest
       || typeof source.attestation_key_id !== 'string' || !KEY_ID.test(source.attestation_key_id)
       || typeof source.attestation_owner_reference !== 'string' || !SAFE_INVENTORY_REFERENCE.test(source.attestation_owner_reference)
@@ -137,6 +147,7 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
     }
     collectionRuns.add(source.collection_run_reference);
     resultArtifactReferences.add(source.result_artifact_reference);
+    paginationProofReferences.add(source.pagination_proof_reference);
     const startedAt = validTime(source.started_at);
     const completedAt = validTime(source.completed_at);
     if (startedAt === null || completedAt === null || completedAt < startedAt) {
@@ -156,7 +167,7 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
       fail('source receipt signature is not canonical');
     }
     const receiptClaims = JSON.stringify({
-      schema: 'factoryos.external-store-inventory-source-receipt/v2',
+      schema: 'factoryos.external-store-inventory-source-receipt/v3',
       attestationKeyId: source.attestation_key_id,
       attestationOwnerReference: source.attestation_owner_reference,
       tenantId: tenantId.toLowerCase(),
@@ -172,6 +183,10 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
       resultSha256: source.result_sha256,
       resultArtifactReference: source.result_artifact_reference,
       resultArtifactSizeBytes: source.result_artifact_size_bytes,
+      querySha256: source.query_sha256,
+      paginationProofReference: source.pagination_proof_reference,
+      paginationProofSha256: source.pagination_proof_sha256,
+      paginationProofSizeBytes: source.pagination_proof_size_bytes,
       scopeSha256: source.scope_sha256,
       startedAt: source.started_at,
       completedAt: source.completed_at,
