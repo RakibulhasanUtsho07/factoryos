@@ -112,7 +112,6 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
   const seen = new Set();
   const collectionRuns = new Set();
   const resultArtifactReferences = new Set();
-  const paginationProofReferences = new Set();
   for (const source of manifest.sources) {
     if (!source || typeof source !== 'object' || Array.isArray(source)
       || !INVENTORY_SOURCE_KINDS.includes(source.source_kind) || seen.has(source.source_kind)) {
@@ -135,7 +134,7 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
       || typeof source.pagination_proof_reference !== 'string'
       || !SAFE_ARTIFACT_REFERENCE.test(source.pagination_proof_reference)
       || source.pagination_proof_reference === source.result_artifact_reference
-      || paginationProofReferences.has(source.pagination_proof_reference)
+      || resultArtifactReferences.has(source.pagination_proof_reference)
       || typeof source.pagination_proof_sha256 !== 'string' || !SHA256.test(source.pagination_proof_sha256)
       || !Number.isSafeInteger(source.pagination_proof_size_bytes) || source.pagination_proof_size_bytes < 1
       || source.pagination_proof_size_bytes > MAX_PAGINATION_PROOF_ARTIFACT_BYTES
@@ -147,7 +146,7 @@ function validateExternalInventoryManifest(bytes, body, tenantId) {
     }
     collectionRuns.add(source.collection_run_reference);
     resultArtifactReferences.add(source.result_artifact_reference);
-    paginationProofReferences.add(source.pagination_proof_reference);
+    resultArtifactReferences.add(source.pagination_proof_reference);
     const startedAt = validTime(source.started_at);
     const completedAt = validTime(source.completed_at);
     if (startedAt === null || completedAt === null || completedAt < startedAt) {
