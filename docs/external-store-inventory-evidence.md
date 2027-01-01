@@ -6,6 +6,8 @@ The `UNCLASSIFIED_EXTERNAL_STORE` coverage sentinel can be marked `NOT_APPLICABL
 
 The API validates the exact read-only manifest bytes at submission and independent ACCEPT review, then re-reads all seven source result artifacts from the same deployment-owned read-only evidence root at submission, review, propagation preflight, recovery and every provider checkpoint. It checks every artifact's reference, stable-file policy, exact byte count and computed SHA-256 against the collector-signed source receipt. Artifact IDs must be unique and cannot alias the outer manifest. The outer digest and Ed25519 owner attestation bind the manifest bytes to the tenant/category/store-kind/disposition claim; each collector signature binds the raw source-result artifact identity and digest.
 
+`result_artifact_reference` is one opaque filename component, not a path or URL. The API resolves it only inside `FACTORYOS_BACKUP_COPY_EVIDENCE_ROOT_DIR`; the expected file is `<evidence-root>/<result_artifact_reference>`. The same ID must be passed to the collector signer as `--result-artifact-file` by selecting that exact staged file. Each raw source result and the outer signed inventory manifest use distinct IDs in that same deployment-owned read-only root. Stage the raw source file, set it read-only, sign it, then publish the signed source receipt inside the outer manifest; changing or replacing the file afterwards makes subsequent API checks fail closed.
+
 ## Required manifest fields
 
 The manifest must include:
