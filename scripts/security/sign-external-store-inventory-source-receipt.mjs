@@ -240,7 +240,7 @@ function validateReceipt(receipt, resultArtifactBytes, paginationProofBytes) {
   if (receipt.status !== 'COMPLETE' || receipt.pagination_exhausted !== true) {
     throw new Error('Only COMPLETE receipts with pagination_exhausted=true may be signed');
   }
-  if (!Number.isSafeInteger(receipt.pages_fetched) || receipt.pages_fetched < 1 || receipt.pages_fetched > 100000
+  if (!Number.isSafeInteger(receipt.pages_fetched) || receipt.pages_fetched < 1 || receipt.pages_fetched > MAX_PAGINATION_PROOF_PAGES
     || !Number.isSafeInteger(receipt.item_count) || receipt.item_count < 0) {
     throw new Error('pages_fetched and item_count are outside supported bounds');
   }
