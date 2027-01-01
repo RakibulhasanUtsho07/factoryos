@@ -153,8 +153,11 @@ describe('external store inventory pagination proof', () => {
 
     const trailing = Buffer.concat([resultBytes, Buffer.from('unclaimed')]);
     const trailingSource = { ...source, result_artifact_size_bytes: trailing.length, result_sha256: digest(trailing) };
+    const trailingProof = JSON.parse(proof().toString('utf8'));
+    trailingProof.result_sha256 = trailingSource.result_sha256;
+    trailingProof.result_size_bytes = trailing.length;
     expect(() => validateExternalStoreInventoryPaginationProof(
-      proof(), trailing, trailingSource, context,
+      Buffer.from(JSON.stringify(trailingProof), 'utf8'), trailing, trailingSource, context,
     )).toThrow(/cover the complete result artifact/);
   });
 
