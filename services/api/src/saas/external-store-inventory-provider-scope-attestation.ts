@@ -284,6 +284,8 @@ function verifyScopeAttestationSignature(
 ): void {
   if (typeof attestation.attestation_key_id !== 'string' || !KEY_ID.test(attestation.attestation_key_id)
     || typeof attestation.attestation_owner_reference !== 'string' || !REFERENCE.test(attestation.attestation_owner_reference)
+      || attestation.attestation_owner_reference.includes('://')
+      || /(secret|password|credential|access[-_]?key|token)/i.test(attestation.attestation_owner_reference)
     || typeof attestation.attestation_signature !== 'string' || !SIGNATURE.test(attestation.attestation_signature)) {
     throw new Error('provider-scope attestation signing metadata is invalid');
   }
@@ -338,6 +340,16 @@ export function validateExternalInventoryProviderScopeAttestations(
   for (const candidate of manifest.provider_scope_attestations) {
     const attestation = object(candidate) as (Record<string, unknown> & Partial<ExternalInventoryProviderScopeAttestation>) | null;
     if (!attestation) throw new Error('provider-scope attestation must be an object');
+    assertAllowedFields(attestation, [
+      'schema', 'provider_reference', 'principal_reference', 'principal_type', 'session_reference',
+      'account_references', 'project_references', 'region_references', 'provider_scope_sha256',
+      'identity_artifact_reference', 'identity_artifact_sha256', 'identity_artifact_size_bytes',
+      'permission_artifact_reference', 'permission_artifact_sha256', 'permission_artifact_size_bytes',
+      'enumeration_artifact_reference', 'enumeration_artifact_sha256', 'enumeration_artifact_size_bytes',
+      'audit_artifact_reference', 'audit_artifact_sha256', 'audit_artifact_size_bytes',
+      'source_collection_run_references', 'attested_at', 'attestation_key_id',
+      'attestation_owner_reference', 'attestation_signature',
+    ], 'provider-scope attestation');
     if (attestation.schema !== EXTERNAL_INVENTORY_PROVIDER_SCOPE_ATTESTATION_SCHEMA) {
       throw new Error('provider-scope attestation schema is unsupported');
     }
